@@ -81,7 +81,8 @@ class WaitDeliveryOutcome(BaseModel):
 
     This DTO lives in the small wait contract leaf so API introspection never needs to
     import the durable runtime implementation. ``run_result`` is a WorkflowRunResult for
-    executed deliveries, kept as ``Any`` to preserve the leaf dependency direction.
+    executed deliveries and authentic committed duplicates. In-flight duplicates have no
+    result. Kept as ``Any`` to preserve the leaf dependency direction.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
@@ -102,6 +103,7 @@ class WaitDeliveryOutcome(BaseModel):
     refusal_reason: Optional[Literal[
         "definition_mismatch", "progress_unavailable", "accounting_unknown",
         "unsafe_recovery", "stale_claim",
+        "outcome_unpersistable",
     ]] = None
     retryable: bool = False
     accounting_uncertainty: Optional[AccountingUncertainty] = None
