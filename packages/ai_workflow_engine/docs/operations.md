@@ -334,6 +334,10 @@ their directories are fsynced before a manifest can acknowledge them. Keep the `
 directory together with its journal. Custom checkpoint adapters used for native progress must
 implement the existing port's `put_value(run_id, value)` and `load_value(run_id, digest)` methods
 with immutable, lossless, byte-free, per-run values and verified digest reads.
+`put_value` is idempotent/content-addressed, not a reference-count increment:
+the native writer may publish matching content once per run, reusing its returned
+digest only after successful publication. Differently encoding custom stores
+continue receiving every put. Reuse never replaces a claim fence or verified read.
 
 `FileWaitCoordinator` now stores `file-waits-v3` control metadata and immutable wait snapshot/
 definition/outcome bodies under `wait-values`, scoped to their registration incarnation. Claims, fences,

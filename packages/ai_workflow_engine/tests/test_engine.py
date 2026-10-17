@@ -1027,6 +1027,90 @@ def test_native_record_cpu_preserves_python_projection_byte_refusals(tmp_path, s
         assert not path.exists()
 
 
+def test_native_record_cpu_reuse_observes_in_place_changes_and_cold_integrity(tmp_path):
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    definition, snapshot = _native_cpu_fixture(2)
+    snapshot.node_outputs["isolated"] = {"nested": [{"count": 1}]}
+    path = tmp_path / "progress.jsonl"
+    store = JsonlCheckpointStore(path)
+    journal = CompiledProgressJournal(store)
+    journal.record(definition, snapshot)
+    prior = store.latest("cpu-run").data["machine"]["node_outputs"]["isolated"]
+    snapshot.node_outputs["isolated"]["nested"][0]["count"] = 2
+    journal.record(definition, snapshot)
+    saved = CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
+    assert json.loads(saved.data["snapshot_json"])["node_outputs"]["isolated"] == {"nested": [{"count": 2}]}
+    assert store.load_value("cpu-run", prior) == {"nested": [{"count": 1}]}
+    # Actual cold reads still authenticate content, regardless of a warm writer cache.
+    current = store.latest("cpu-run").data["machine"]["node_outputs"]["isolated"]
+    body = next(path.with_name(path.name + ".values").rglob(current))
+    body.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="integrity"):
+        CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
+
+
+@pytest.mark.parametrize("change", ["input", "goal", "definition", "bytes", "bytearray", "memoryview", "nan"])
+def test_native_record_cpu_reuse_retains_bindings_and_refuses_unsafe_changes(tmp_path, change):
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    definition, snapshot = _native_cpu_fixture(2)
+    snapshot.node_outputs["isolated"] = {"nested": [{"count": 1}]}
+    path = tmp_path / "progress.jsonl"
+    journal = CompiledProgressJournal(JsonlCheckpointStore(path))
+    journal.record(definition, snapshot)
+    before = path.read_bytes()
+    if change == "input":
+        snapshot.node_outputs["__input__"]["facts"][0]["index"] = 999
+    elif change == "goal":
+        snapshot.goal.objective = "changed goal"
+    elif change == "definition":
+        definition = definition.model_copy(update={"workflow_id": "different-definition"})
+    else:
+        values = {"bytes": b"unsafe", "bytearray": bytearray(b"unsafe"),
+                  "memoryview": memoryview(b"unsafe"), "nan": float("nan")}
+        snapshot.node_outputs["isolated"]["nested"][0]["count"] = values[change]
+    with pytest.raises(ValueError):
+        journal.record(definition, snapshot)
+    assert path.read_bytes() == before
+
+
+def test_native_record_cpu_reuse_is_run_scoped_and_requires_successful_matching_put(tmp_path):
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    class Port(InMemoryCheckpointStore):
+        calls = 0
+        fail = False
+        different = False
+
+        def put_value(self, run_id, value):
+            self.calls += 1
+            if self.fail:
+                raise OSError("publication failed")
+            digest = super().put_value(run_id, value)
+            return "different-encoding" if self.different else digest
+
+    port = Port()
+    journal = CompiledProgressJournal(port)
+    value = {"nested": [1, 2]}
+    first = journal._put("run-a", value)
+    assert journal._put("run-a", {"nested": [1, 2]}) == first
+    assert port.calls == 1
+    journal._put("run-b", value)
+    journal._put("run-a", value)  # Switching run drops the previous run's construction cache.
+    assert port.calls == 3
+    port.fail = True
+    with pytest.raises(OSError, match="publication failed"):
+        journal._put("run-c", value)
+    port.fail = False
+    journal._put("run-c", value)
+    assert port.calls == 5
+    port.different = True
+    assert journal._put("custom", value) == "different-encoding"
+    assert journal._put("custom", value) == "different-encoding"
+    assert port.calls == 7
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cost", ["retained_bytes", "latest_reads", "coordinator_usage_read_bytes"])
 @pytest.mark.parametrize("events_per_item", [6, 18])

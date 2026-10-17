@@ -594,8 +594,10 @@ class CompiledProgressJournal:
         if position not in {"before", "after"}:
             raise ValueError("native progress cursor position must be before or after")
         # Check the typed values BEFORE encoding: a JSON string must not launder bytes.
-        # Deliberately naive proposal for the B1 regression RED only; unreleased.
-        assert_byte_safe(snapshot, mode="persist", path="native_progress.snapshot")
+        # Exact plain JSON needs no projection to establish byte-freedom. User
+        # models retain the old Python projection, including excludes/serializers.
+        if not _plain_native_state(snapshot):
+            assert_byte_safe(snapshot.model_dump(), mode="persist", path="native_progress.snapshot")
         run_id = snapshot.run_context.workflow_id
         initial_input = snapshot.node_outputs.get("__input__", snapshot.payload)
         input_digest = self._digest(json.loads(TypeAdapter(Any).dump_json(initial_input)))
@@ -657,6 +659,7 @@ class CompiledProgressJournal:
         previous = self._previous
         if previous is None or previous.workflow_id != run_id:
             raise ValueError("native usage requires its preceding invocation checkpoint")
+        assert_checkpoint_payload_safe(usage.model_dump())
         data = {**previous.data,
                 "cursor": {"node_id": node_id, "position": "before"},
                 "pending_invocations": jsonable_checkpoint_data(pending_invocations),
