@@ -31,7 +31,7 @@ from ai_workflow_tools.toolsets import (
     bash_in_tools,
 )
 
-__version__ = "0.7.6"
+__version__ = "0.7.7"
 
 __all__ = [
     "TOOL_CATALOG",

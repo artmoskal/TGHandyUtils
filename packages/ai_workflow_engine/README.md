@@ -5,8 +5,8 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.7` is the release candidate.**
-> `engine-v0.12.5` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.8` is the release candidate.**
+> `engine-v0.12.7` remains the current release; do not re-pin until the candidate is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
@@ -24,7 +24,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > Adoption is fresh: new consumers start on the current contract; existing consumers re-adopt the
 > current surface rather than migrate state.
 >
-> **v0.12.7 native continuation source candidate.** Optional gated fanout commits validated items before
+> **v0.12.8 native continuation source candidate.** Optional gated fanout commits validated items before
 > the batch finishes; native private progress resumes only unfinished work through the existing
 > durable claim owner. Supported `FileWaitCoordinator` composes a claim-fenced checkpoint store.
 > Original numeric caps/known accounting persist; unknown capped history refuses retryably by
@@ -34,11 +34,13 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.7`, tools `0.7.6`, viewer `0.4.6`; tools/viewer changes are release
+> Candidate matrix: engine `0.12.8`, tools `0.7.7`, viewer `0.4.7`; tools/viewer changes are release
 > identity only so rebuilding under the new source epoch never changes bytes under an old version.
-> This successor authenticates saved-definition bytes before hydration, recovers committed waits
-> before opening observation, and stores native values once behind compact v2 progress/control
-> metadata. Use a fresh private wait/progress namespace; keep 0.12.5 data on its matching release.
+> This successor also recovers a committed delivery's full result or next full wait handle after
+> a caller-save loss: redeliver the original handle AND exact event, without effect replay.
+> In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
+> file-waits-v3 control metadata; native progress remains v2. Use a fresh private wait namespace;
+> keep older waits on their matching release. See [the recovery contract](docs/operations.md#lost-delivery-response-or-application-save).
 >
 > **v0.12.4 released delta.** Tools recognizes bounded Claude quota/capacity failure diagnostics
 > without retaining provider prose or inferring reset timestamps. Engine `0.12.4`, tools `0.7.3`,
@@ -255,17 +257,17 @@ the packages their product needs. Building from source is a producer operation, 
 verification. The exact producer and consumer commands are in
 [`docs/operations.md`](docs/operations.md#release-artifacts-and-verification-v0122).
 The required pre-install door, once the candidate is published, is
-`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.7`.
+`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.8`.
 
 Candidate matrix:
 
 | Package | Install when |
 |---|---|
-| `ai-workflow-engine==0.12.7` | Always. Core builder, executor, memory, waits, observation writer. |
-| `ai-workflow-tools==0.7.6` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
-| `ai-workflow-viewer==0.4.6` | A developer or product service renders observation bundles. |
+| `ai-workflow-engine==0.12.8` | Always. Core builder, executor, memory, waits, observation writer. |
+| `ai-workflow-tools==0.7.7` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
+| `ai-workflow-viewer==0.4.7` | A developer or product service renders observation bundles. |
 
-Do not install this matrix until `engine-v0.12.7` is cut. Until then, consumers remain on their
+Do not install this matrix until `engine-v0.12.8` is cut. Until then, consumers remain on their
 verified prior release.
 
 Record the engine tag, source commit, and wheel SHA-256 in the consumer repository. A tag already

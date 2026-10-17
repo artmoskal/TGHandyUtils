@@ -107,7 +107,7 @@ engine suspension
 - Persist the complete `WaitHandle`, including `registration_id`; `wait_id` is an index, not
   authority to resume a registration incarnation.
 - Run the external clock/ingress that calls `due(now)` and `stalled(now)`.
-- Redeliver the same accepted `event_id` after a crashed claimant.
+- Redeliver the same accepted `event_id`, kind and payload after a crashed claimant or lost caller save.
 - Cancel dead work explicitly with `engine.cancel_wait`.
 - Make external effects idempotent using `wait_idempotency`.
 - Alert on coordinator integrity errors, failed waits, stalled leases, and scheduler silence.
@@ -121,10 +121,45 @@ engine suspension
 - Seal the durable snapshot against direct `resume` bypass.
 - Deduplicate accepted event identity and enforce one active lease claimant.
 - Bound recovery attempts and validate the stored machine digest.
-- Record terminal outcome and repair observation markers on redelivery.
+- Atomically record the full public delivery result with the terminal transition; recover it and repair observation markers on redelivery.
 
 The guarantee is deduplicated acceptance plus one active claimant plus at-least-once recovery. It is
 not exactly-once business execution.
+
+### Lost delivery response or application save
+
+Persist the full original handle and event in the product outbox. If delivery completed but the
+caller lost the response or its database save, call the SAME public door with those exact values:
+
+```python
+delivery = await engine.deliver_wait_event(saved_full_handle, saved_event)
+if delivery.run_result is not None:
+    result = delivery.run_result  # executed OR authentic committed duplicate
+    # Save result.status/output, or result.wait_handle in FULL when waiting again.
+```
+
+A committed duplicate returns the original `WorkflowRunResult`'s public JSON meaning, including
+trace/node results and the full successor handle (registration identity included). It does not run
+capabilities, models or publication effects to discover that result. A duplicate whose claim is
+still in flight has `run_result=None`; a different late event gets a terminal report with no result.
+Old `wait_status="completed"` alone does not mean the workflow completed: its result may instead
+require user input at another wait. Inspect `run_result.status`. Keep the original event ID/kind/
+payload; reusing its ID with changed content refuses before mutation. The matching definition,
+model bindings and registration remain required even for result readback.
+
+Custom coordinators implement `complete(..., outcome=WaitDeliveryCommit)` and
+`fail(..., outcome=WaitDeliveryCommit)` in their existing claim/version transaction, and return it
+as `WaitClaimOutcome.committed_outcome` ONLY for the authentic committed duplicate. The envelope
+binds wait/registration/run/workflow/definition/event kind/payload and contains byte-free public
+result JSON. Administrative transitions without a resumed result remain terminal reports, not
+fabricated workflow results. Run the updated distinct-instance conformance kit.
+
+Raw bytes or unsupported result values return a typed retryable `outcome_unpersistable` refusal
+before terminal completion; accepted output is never silently dropped/stringified. The original
+claim remains visible until its normal lease expires. Correct the capability's byte-free result
+contract, then use ordinary same-event fenced recovery within original attempt/accounting limits;
+retryable does not grant a fresh cap, permission to replay unsafe effects, or an immediate reclaim.
+Missing/corrupt committed outcome values refuse, never fall back to a trace or re-execution.
 
 An abrupt process death before handle exposure is not an observed cancellation. The committed
 registration remains pending and visible, and an exact retry of the same machine recovers the same
@@ -300,13 +335,13 @@ directory together with its journal. Custom checkpoint adapters used for native 
 implement the existing port's `put_value(run_id, value)` and `load_value(run_id, digest)` methods
 with immutable, lossless, byte-free, per-run values and verified digest reads.
 
-`FileWaitCoordinator` now stores `file-waits-v2` control metadata and immutable wait snapshot/
-definition bodies under `wait-values`, scoped to their registration incarnation. Claims, fences,
+`FileWaitCoordinator` now stores `file-waits-v3` control metadata and immutable wait snapshot/
+definition/outcome bodies under `wait-values`, scoped to their registration incarnation. Claims, fences,
 enumeration and health read control metadata only; explicit loads and delivery validate exact body
 bytes. Later transitions do not rewrite bodies. Missing, corrupt or foreign bodies refuse before
 claim without failing the wait. Keep the complete private directory, including orphan values left
 by interrupted writes: those are retained disk, not accepted work. There is no automatic pruning.
-New adapters refuse pre-v2 file storage and pre-v2 native journals before claiming; use their
+New adapters refuse pre-v3 file storage and pre-v2 native journals before claiming; use their
 matching historical installed engine and adapter to finish existing waits. There is no importer,
 on-read conversion or compatibility bridge. A storage-format refusal may raise an actionable
 `ValueError` before a delivery outcome is produced; no record/receipt/attempt is changed.
@@ -477,7 +512,7 @@ An engine release is ready only when:
 Framework requests and post-adoption feedback close through
 [`extension-lifecycle.md`](extension-lifecycle.md).
 
-## Release Artifacts And Verification (v0.12.7)
+## Release Artifacts And Verification (v0.12.8)
 
 Two roles, two identities. A consumer NEVER rebuilds as verification: the **annotated tag identifies
 source**, while the **published release directory identifies artifact bytes**. A release tag
@@ -519,17 +554,17 @@ Create the annotated tag with the exact source-only format enforced by `tagged_s
 copy test counts, smoke results, wheel hashes, or other dynamic evidence into the annotation:
 
 ```bash
-TAG=engine-v0.12.7
+TAG=engine-v0.12.8
 SOURCE="$(git rev-parse HEAD)"
 git tag -a "$TAG" \
   -m "$TAG" \
   -m "Source: $SOURCE" \
-  -m "Matrix: ai-workflow-engine 0.12.7 / ai-workflow-tools 0.7.6 / ai-workflow-viewer 0.4.6" \
+  -m "Matrix: ai-workflow-engine 0.12.8 / ai-workflow-tools 0.7.7 / ai-workflow-viewer 0.4.7" \
   -m "Artifact bytes and gate evidence are identified only by the verified release directory."
 ```
 
 ```bash
-TAG=engine-v0.12.7
+TAG=engine-v0.12.8
 BUILD_A=/tmp/engine-build-a
 BUILD_B=/tmp/engine-build-b
 GATE=/tmp/engine-gate
@@ -566,21 +601,21 @@ PYTHONPATH="$(dirname "$IDENTITY")" "$BUILDER_PYTHON" -c \
   --log "$OUT/smoke.log" --cwd "$GATE" --timeout-s 900 -- \
   "$BUILDER_PYTHON" "$TOOL" smoke-installed --venv-dir "$OUT/smoke-venv" \
   --work-dir "$OUT/smoke-work" \
-  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.7-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.6-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.6-py3-none-any.whl"
+  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.8-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.7-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.7-py3-none-any.whl"
 
 "$BUILDER_PYTHON" "$TOOL" assemble --repo "$BUILD_A" --tag "$TAG" \
   --bundle-dir "$OUT/bundle" --uri-base "file:///approved-cache/$TAG/" \
   --build-evidence "$OUT/build.json" --second-build-evidence "$OUT/build-b.json" \
   --test-evidence "$OUT/test.json" \
   --smoke-evidence "$OUT/smoke.json" \
-  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.7-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.6-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.6-py3-none-any.whl" \
-  --second-wheel "$OUT/wheels-b/ai_workflow_engine-0.12.7-py3-none-any.whl" \
-  --second-wheel "$OUT/wheels-b/ai_workflow_tools-0.7.6-py3-none-any.whl" \
-  --second-wheel "$OUT/wheels-b/ai_workflow_viewer-0.4.6-py3-none-any.whl"
+  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.8-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.7-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.7-py3-none-any.whl" \
+  --second-wheel "$OUT/wheels-b/ai_workflow_engine-0.12.8-py3-none-any.whl" \
+  --second-wheel "$OUT/wheels-b/ai_workflow_tools-0.7.7-py3-none-any.whl" \
+  --second-wheel "$OUT/wheels-b/ai_workflow_viewer-0.4.7-py3-none-any.whl"
 "$BUILDER_PYTHON" "$TOOL" verify-bundle --dir "$OUT/bundle"
 ```
 
@@ -704,10 +739,10 @@ another previously trusted source, place them together, and use that trusted ver
 invoking `pip`:
 
 ```bash
-BUNDLE=/path/to/downloaded/engine-v0.12.7
-TRUSTED=/path/to/trusted/engine-v0.12.7-verifier
+BUNDLE=/path/to/downloaded/engine-v0.12.8
+TRUSTED=/path/to/trusted/engine-v0.12.8-verifier
 python3 "$TRUSTED/release_artifacts.py" verify-bundle --dir "$BUNDLE"
-python -m pip install "$BUNDLE/ai_workflow_engine-0.12.7-py3-none-any.whl"
+python -m pip install "$BUNDLE/ai_workflow_engine-0.12.8-py3-none-any.whl"
 ```
 
 The verifier requires the exact manifest inventory, safely refuses traversal/symlink/FIFO/device

@@ -1350,7 +1350,7 @@ def test_actual_historical_wait_survives_new_release_refusal_and_old_release_del
     # immutable published code, not a guessed historical definition/serializer.
     script = r'''
 import asyncio, importlib.util, json, sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 if sys.argv[1]:
     sys.path.insert(0, sys.argv[1])
@@ -1601,8 +1601,23 @@ from ai_workflow_engine import (
     WaitEvent, WaitHandle, WorkflowBuilder, WorkflowEngineBuilder, WorkflowGoal,
 )
 root, phase, chained, native = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1", sys.argv[4] == "1"
-now = lambda: datetime(2026, 10, 17, 12, tzinfo=timezone.utc)
-coordinator = FileWaitCoordinator(root / "waits", clock=now)
+now = lambda: datetime(2026, 10, 17, 12, tzinfo=timezone.utc) + (timedelta(seconds=301) if phase == "recover-before" else timedelta())
+class CrashAtCommit(FileWaitCoordinator):
+    async def complete(self, *args, **kwargs):
+        if phase == "crash-before-terminal":
+            replace = os.replace
+            def crash_before_pointer(source, destination):
+                if Path(destination) == self._path:
+                    print(json.dumps(kwargs["outcome"].result), flush=True)
+                    os._exit(48)
+                return replace(source, destination)
+            os.replace = crash_before_pointer
+        result = await super().complete(*args, **kwargs)
+        if phase == "crash-after-terminal":
+            print(json.dumps(kwargs["outcome"].result), flush=True)
+            os._exit(49)
+        return result
+coordinator = CrashAtCommit(root / "waits", clock=now)
 builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
 builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(root / "obs")))
 if native:
@@ -1631,7 +1646,7 @@ builder.register_workflow(flow.step("finish").step("expired").build())
 engine = builder.build()
 async def main():
     event = WaitEvent(kind="signal", event_id="accepted-first-event", payload={"continue": "original"})
-    if phase == "crash":
+    if phase.startswith("crash"):
         initial = await engine.run("delivery-outcome-loss", {"input": "same"}, goal=WorkflowGoal(
             goal_id="delivery-outcome-goal", workflow_type="delivery-outcome-loss",
             objective="recover the actual committed delivery outcome", metadata={"run_id": root.name}))
@@ -1646,8 +1661,9 @@ async def main():
         os._exit(47)
     handle = WaitHandle.model_validate_json((root / "old-handle.json").read_text())
     outcome = await engine.deliver_wait_event(handle, event)
-    assert outcome.kind == "duplicate", outcome
+    assert outcome.kind == ("executed" if phase == "recover-before" else "duplicate"), outcome
     assert outcome.run_result is not None, "committed delivery result/next full handle lost after caller-save failure"
+    assert outcome.terminal_observation == "recorded", outcome
     recovered = outcome.run_result
     assert recovered.status == ("requires_user_input" if chained else "completed")
     if chained:
@@ -1664,7 +1680,7 @@ asyncio.run(main())
 
 @pytest.mark.parametrize("native", [False, True], ids=["ordinary-durable", "native-progress"])
 @pytest.mark.parametrize("chained", [False, True], ids=["final-result", "next-full-handle"])
-def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_path, native, chained):
+def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_path, native, chained, request):
     """A duplicate is recoverable truth, not an effect replay or a guessed final status."""
     def phase(name):
         return subprocess.run(
@@ -1680,10 +1696,65 @@ def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_pa
     recovered = phase("recover")
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     assert json.loads(recovered.stdout.splitlines()[-1]) == original
+    control = json.loads((tmp_path / "waits" / "coordinator.json").read_text())
+    handle = json.loads((tmp_path / "old-handle.json").read_text())
+    digest = control["outcomes"][handle["wait_id"]]["digest"]
+    body = next((tmp_path / "waits" / "wait-values").rglob(digest))
+    request.node.user_properties.append(("committed_outcome_bytes", body.stat().st_size))
     effects = [json.loads(line) for line in (tmp_path / "effects.jsonl").read_text().splitlines()]
     assert Counter(effects) == {"answered": 2 if chained else 1, "publish": 1}
     if not chained:
         assert (tmp_path / "effects.jsonl").read_text().splitlines() == effects_before
+
+
+@pytest.mark.parametrize("boundary,code", [("before", 48), ("after", 49)])
+@pytest.mark.parametrize("chained", [False, True], ids=["final", "next-handle"])
+def test_real_process_loss_on_each_side_of_atomic_outcome_commit(tmp_path, boundary, code, chained):
+    def phase(name):
+        return subprocess.run([sys.executable, "-c", _DELIVERY_OUTCOME_LOSS_PROGRAM,
+            str(tmp_path), name, str(int(chained)), "1"], capture_output=True, text=True, timeout=30)
+
+    crashed = phase(f"crash-{boundary}-terminal")
+    assert crashed.returncode == code, crashed.stdout + crashed.stderr
+    original = json.loads(crashed.stdout.splitlines()[-1])
+    control_path = tmp_path / "waits" / "coordinator.json"
+    control = json.loads(control_path.read_text())
+    old = json.loads((tmp_path / "old-handle.json").read_text())["wait_id"]
+    assert control["records"][old]["status"] == ("claimed" if boundary == "before" else "completed")
+    assert (old in control.get("outcomes", {})) is (boundary == "after")
+    bodies_before = {p: p.read_bytes() for p in (tmp_path / "waits" / "wait-values").rglob("*") if p.is_file()}
+    recovered = phase(f"recover-{boundary}")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    # Before the pointer commits, native progress recovers accepted work under a new
+    # fenced attempt. After it commits, the exact original public result is read back.
+    result = json.loads(recovered.stdout.splitlines()[-1])
+    if boundary == "after":
+        assert result == original
+    else:
+        assert result["status"] == original["status"]
+        assert result["output"] == original["output"]
+        assert result["wait_handle"] == original["wait_handle"]
+    assert all(p.read_bytes() == data for p, data in bodies_before.items()), "orphans are retained, never accepted as cursors"
+    effects = [json.loads(line) for line in (tmp_path / "effects.jsonl").read_text().splitlines()]
+    assert Counter(effects) == {"answered": 2 if chained else 1, "publish": 1}
+
+
+def test_public_recovery_of_missing_committed_body_refuses_without_effect_replay(tmp_path):
+    def phase(name):
+        return subprocess.run([sys.executable, "-c", _DELIVERY_OUTCOME_LOSS_PROGRAM,
+            str(tmp_path), name, "0", "1"], capture_output=True, text=True, timeout=30)
+
+    assert phase("crash").returncode == 47
+    control = tmp_path / "waits" / "coordinator.json"
+    before_control = control.read_bytes()
+    state = json.loads(before_control)
+    old = json.loads((tmp_path / "old-handle.json").read_text())["wait_id"]
+    next((tmp_path / "waits" / "wait-values").rglob(state["outcomes"][old]["digest"])).unlink()
+    before_effects = (tmp_path / "effects.jsonl").read_bytes()
+    refused = phase("recover")
+    assert refused.returncode != 0 and "progress_unavailable" in refused.stderr
+    assert control.read_bytes() == before_control
+    assert (tmp_path / "effects.jsonl").read_bytes() == before_effects
 
 
 def _outcome_fixture(tmp_path, adapter):
@@ -1786,7 +1857,7 @@ async def test_committed_outcome_integrity_refuses_without_control_mutation(tmp_
 
 
 @pytest.mark.parametrize("adapter", ["memory", "file"])
-@pytest.mark.parametrize("field", ["registration_id", "run_id", "definition_digest", "event_digest", "event_kind"])
+@pytest.mark.parametrize("field", ["wait_id", "registration_id", "run_id", "workflow_id", "definition_digest", "event_digest", "event_kind"])
 async def test_outcome_commit_identity_refusal_is_atomic(tmp_path, adapter, field):
     coordinator = _outcome_fixture(tmp_path, adapter)()
     record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
@@ -1798,6 +1869,21 @@ async def test_outcome_commit_identity_refusal_is_atomic(tmp_path, adapter, fiel
     duplicate = await coordinator.claim_event(record.wait_id, event,
         registration_id=receipt.registration_id, lease_until=_NOW)
     assert duplicate.kind == "duplicate" and duplicate.committed_outcome is None
+    await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_stale_claim_cannot_publish_an_outcome_body_or_terminal_state(tmp_path, adapter):
+    coordinator = _outcome_fixture(tmp_path, adapter)()
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    before = await coordinator.get(record.wait_id)
+    files = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    with pytest.raises(ValueError, match="stale claimant"):
+        await coordinator.complete(record.wait_id,
+            claim.model_copy(update={"wait_version": claim.wait_version + 1}),
+            resolution_kind="signal", outcome=committed)
+    assert await coordinator.get(record.wait_id) == before
+    assert {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()} == files
     await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
 
 

@@ -669,7 +669,14 @@ persist that handle, including its opaque `registration_id`. The one continuatio
 `await engine.deliver_wait_event(handle, event)` → typed
 `WaitDeliveryOutcome` (`executed|duplicate|already_processing|not_accepted|terminal|
 rejected|attempts_exhausted`, plus `terminal_observation=recorded|failed|skipped` — a
-failed evidence write is visible and repaired by any redelivery). `wait_id` is a deterministic
+failed evidence write is visible and repaired by any redelivery). From the v0.12.8 source
+candidate, the terminal claim and its full public result are committed atomically: redelivering
+the original handle and EXACT accepted event recovers the original `WorkflowRunResult`, including
+a next full `WaitHandle`, without execution. In-flight duplicates have no result; different late
+events remain terminal reports. Event identity binds kind AND payload. Inspect result.status,
+not the old wait's completed status. Fresh file-waits-v3 storage is required; older waits stay
+on their matching release, no importer. Unsupported byte-bearing results refuse retryably before
+completion without relaxing the original lease/claim/accounting/attempt limits. `wait_id` is a deterministic
 lookup identity, not delivery authority; stale/reconstructed handles cannot deliver into a new
 registration incarnation. Observed cancellation or handled failure before handle exposure
 atomically settles the engine-owned registration attempt; abrupt process death remains recoverable

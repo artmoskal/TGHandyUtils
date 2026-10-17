@@ -1604,6 +1604,22 @@ async def test_inflight_duplicate_has_no_result_but_committed_duplicate_recovers
     assert calls == ["resume"]
 
 
+async def test_committed_result_readback_requires_matching_definition_without_mutating_terminal_wait():
+    shared = {}
+    matching, coordinator = _delivery_engine(shared)
+    initial = await matching.run("durable_flow", {})
+    event = WaitEvent(kind="signal", event_id="matching-release", payload="approved")
+    executed = await matching.deliver_wait_event(initial.wait_handle, event)
+    changed, _ = _delivery_engine(shared, gates=("gate", "changed"))
+    before = await coordinator.get(initial.wait_handle.wait_id)
+    refused = await changed.deliver_wait_event(initial.wait_handle, event)
+    assert refused.retryable and refused.refusal_reason == "definition_mismatch"
+    assert refused.run_result is None
+    assert await coordinator.get(initial.wait_handle.wait_id) == before
+    recovered = await matching.deliver_wait_event(initial.wait_handle, event)
+    assert recovered.run_result.model_dump(mode="json") == executed.run_result.model_dump(mode="json")
+
+
 @pytest.mark.parametrize("raw", [b"raw", bytearray(b"raw"), memoryview(b"raw")])
 async def test_unpersistable_delivery_result_is_typed_retryable_and_not_terminalized(raw):
     from datetime import datetime, timedelta, timezone
@@ -2731,6 +2747,7 @@ async def test_redelivery_after_resume_failed_never_writes_colliding_evidence(tm
         handle, {"kind": "signal", "event_id": "evt-1", "payload": "go"}
     )
     assert out2.kind == "duplicate"
+    assert out2.run_result.model_dump(mode="json") == out1.run_result.model_dump(mode="json")
     assert out2.terminal_observation == "recorded", (
         "the redelivery confirms existing evidence — typed, not re-written"
     )
