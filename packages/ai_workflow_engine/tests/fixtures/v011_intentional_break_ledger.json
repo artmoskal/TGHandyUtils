@@ -2,6 +2,38 @@
  "comment": "Latest-only current-contract intentional-break ledger, introduced in v0.11 and carried into v0.12. The ONLY paths on which the sealed current-contract fixture may change at reseal. Every entry names its removal-manifest row. The sealer prints and refuses any fixture delta whose path matches no entry; the provenance record hashes this file so ledger edits are tamper-evident.",
  "entries": [
  {
+  "path_prefix": "public.exports.WaitDeliveryCommit",
+  "match": "exact",
+  "reason": "Agreed durable outcome P1 573c9b98: closed event-bound completion envelope enables committed result/full-handle readback without execution",
+  "manifest_row": "DURABLE-OUTCOME-P1-573c9b98",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 durable delivery outcome public-surface seal: four exact paths, no corpus delta"
+ },
+ {
+  "path_prefix": "public.schemas.WaitDeliveryCommit",
+  "match": "exact",
+  "reason": "Agreed durable outcome P1 573c9b98: closed event-bound completion envelope enables committed result/full-handle readback without execution",
+  "manifest_row": "DURABLE-OUTCOME-P1-573c9b98",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 durable delivery outcome public-surface seal: four exact paths, no corpus delta"
+ },
+ {
+  "path_prefix": "public.schemas.WaitDeliveryOutcome.description",
+  "match": "exact",
+  "reason": "Agreed durable outcome P1 573c9b98: committed duplicate has the original result; an in-flight duplicate still has none",
+  "manifest_row": "DURABLE-OUTCOME-P1-573c9b98",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 durable delivery outcome public-surface seal: four exact paths, no corpus delta"
+ },
+ {
+  "path_prefix": "public.schemas.WaitDeliveryOutcome.properties.refusal_reason.anyOf[0].enum",
+  "match": "exact",
+  "reason": "Agreed durable outcome P1 573c9b98 and 21:06 disposition: typed recoverable outcome_unpersistable refusal before terminal commit",
+  "manifest_row": "DURABLE-OUTCOME-P1-573c9b98",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 durable delivery outcome public-surface seal: four exact paths, no corpus delta"
+ },
+ {
   "path_prefix": "public.exports.AccountingUncertainty",
   "match": "exact",
   "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
