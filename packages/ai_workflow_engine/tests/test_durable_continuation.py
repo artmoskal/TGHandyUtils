@@ -1350,7 +1350,7 @@ def test_actual_historical_wait_survives_new_release_refusal_and_old_release_del
     # immutable published code, not a guessed historical definition/serializer.
     script = r'''
 import asyncio, importlib.util, json, sys
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 if sys.argv[1]:
     sys.path.insert(0, sys.argv[1])
@@ -1593,7 +1593,7 @@ def test_observed_registration_recovery_rejects_symlinks_before_reconciliation(t
 
 _DELIVERY_OUTCOME_LOSS_PROGRAM = r'''
 import asyncio, json, os, sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from pydantic import BaseModel
 from ai_workflow_engine import (
@@ -1650,7 +1650,7 @@ async def main():
         initial = await engine.run("delivery-outcome-loss", {"input": "same"}, goal=WorkflowGoal(
             goal_id="delivery-outcome-goal", workflow_type="delivery-outcome-loss",
             objective="recover the actual committed delivery outcome", metadata={"run_id": root.name}))
-        assert initial.wait_handle is not None
+        assert initial.wait_handle is not None, initial
         (root / "old-handle.json").write_text(initial.wait_handle.model_dump_json())
         outcome = await engine.deliver_wait_event(initial.wait_handle, event)
         assert outcome.kind == "executed" and outcome.run_result is not None
