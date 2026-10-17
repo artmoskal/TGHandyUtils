@@ -1673,6 +1673,10 @@ async def main():
             kind="signal", event_id="accepted-second-event", payload={"continue": "next"}))
         assert final.kind == "executed" and final.run_result.status == "completed"
         assert final.run_result.output == {"published": True, "source": "accepted-work"}
+    from ai_workflow_viewer import FileEventSource
+    grouped = FileEventSource(root / "obs").read_group(root.name)
+    assert grouped.status == "completed", grouped
+    assert [segment.segment_index for segment in grouped.segments] == ([0, 1, 2] if chained else [0, 1])
     print(recovered.model_dump_json(), flush=True)
 asyncio.run(main())
 '''

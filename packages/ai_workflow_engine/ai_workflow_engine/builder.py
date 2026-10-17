@@ -765,6 +765,10 @@ class WorkflowEngine:
             # included) — model_copy or other validator-skipping constructions cannot smuggle
             # a conflicting identity through the public resume door.
             snapshot = MachineSnapshot.model_validate(snapshot.model_dump())
+        # Native recovery may replace this with a cursor from an uncommitted delivery
+        # attempt. Its progress position is not a NEW logical observation segment:
+        # retries of this authenticated suspension keep the same origin/index.
+        resume_origin_index = snapshot.segment_index
         definition = self.workflows.get(snapshot.workflow_id)
         if definition is None:
             raise KeyError(
@@ -877,7 +881,7 @@ class WorkflowEngine:
             )
 
             logical_run_id = str(context.run_context.workflow_id)
-            child_index = int(snapshot.segment_index or 0) + 1
+            child_index = int(resume_origin_index or 0) + 1
             delivery = (
                 event_payload.get("__wait_delivery__") if isinstance(event_payload, dict) else None
             )
