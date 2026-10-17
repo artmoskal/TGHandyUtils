@@ -1591,5 +1591,100 @@ def test_observed_registration_recovery_rejects_symlinks_before_reconciliation(t
     assert not (tmp_path / "handle.json").exists()
 
 
+_DELIVERY_OUTCOME_LOSS_PROGRAM = r'''
+import asyncio, json, os, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from pydantic import BaseModel
+from ai_workflow_engine import (
+    DurableWaitPolicy, FileWaitCoordinator, JsonlCheckpointStore, ObservationConfig,
+    WaitEvent, WaitHandle, WorkflowBuilder, WorkflowEngineBuilder, WorkflowGoal,
+)
+root, phase, chained, native = Path(sys.argv[1]), sys.argv[2], sys.argv[3] == "1", sys.argv[4] == "1"
+now = lambda: datetime(2026, 10, 17, 12, tzinfo=timezone.utc)
+coordinator = FileWaitCoordinator(root / "waits", clock=now)
+builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(root / "obs")))
+if native:
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
+def record(name):
+    with (root / "effects.jsonl").open("a") as output:
+        output.write(json.dumps(name) + "\n")
+class Gate(BaseModel):
+    status: str
+def gate(context, payload):
+    event = context.metadata.get("resume_event")
+    if event is not None:
+        record("answered")
+    return Gate(status="answered" if event is not None else "pending")
+def finish(context, payload):
+    record("publish")
+    return {"published": True, "source": "accepted-work"}
+builder.register_capability("first", gate, kind="human")
+builder.register_capability("second", gate, kind="human")
+builder.register_capability("finish", finish, kind="deterministic")
+builder.register_capability("expired", lambda context, payload: {"expired": True})
+flow = WorkflowBuilder("delivery-outcome-loss").wait("first", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+if chained:
+    flow.wait("second", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+builder.register_workflow(flow.step("finish").step("expired").build())
+engine = builder.build()
+async def main():
+    event = WaitEvent(kind="signal", event_id="accepted-first-event", payload={"continue": "original"})
+    if phase == "crash":
+        initial = await engine.run("delivery-outcome-loss", {"input": "same"}, goal=WorkflowGoal(
+            goal_id="delivery-outcome-goal", workflow_type="delivery-outcome-loss",
+            objective="recover the actual committed delivery outcome", metadata={"run_id": root.name}))
+        assert initial.wait_handle is not None
+        (root / "old-handle.json").write_text(initial.wait_handle.model_dump_json())
+        outcome = await engine.deliver_wait_event(initial.wait_handle, event)
+        assert outcome.kind == "executed" and outcome.run_result is not None
+        assert outcome.run_result.status == ("requires_user_input" if chained else "completed")
+        # Parent stdout is an assertion oracle only; recovery never reads it or saves
+        # the result/next handle. The application only retained its OLD handle/event.
+        print(outcome.run_result.model_dump_json(), flush=True)
+        os._exit(47)
+    handle = WaitHandle.model_validate_json((root / "old-handle.json").read_text())
+    outcome = await engine.deliver_wait_event(handle, event)
+    assert outcome.kind == "duplicate", outcome
+    assert outcome.run_result is not None, "committed delivery result/next full handle lost after caller-save failure"
+    recovered = outcome.run_result
+    assert recovered.status == ("requires_user_input" if chained else "completed")
+    if chained:
+        assert recovered.wait_handle is not None and recovered.snapshot is None
+        assert recovered.wait_handle.suspended_node == "second"
+        final = await engine.deliver_wait_event(recovered.wait_handle, WaitEvent(
+            kind="signal", event_id="accepted-second-event", payload={"continue": "next"}))
+        assert final.kind == "executed" and final.run_result.status == "completed"
+        assert final.run_result.output == {"published": True, "source": "accepted-work"}
+    print(recovered.model_dump_json(), flush=True)
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize("native", [False, True], ids=["ordinary-durable", "native-progress"])
+@pytest.mark.parametrize("chained", [False, True], ids=["final-result", "next-full-handle"])
+def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_path, native, chained):
+    """A duplicate is recoverable truth, not an effect replay or a guessed final status."""
+    def phase(name):
+        return subprocess.run(
+            [sys.executable, "-c", _DELIVERY_OUTCOME_LOSS_PROGRAM, str(tmp_path), name,
+             str(int(chained)), str(int(native))],
+            capture_output=True, text=True, timeout=30,
+        )
+
+    crashed = phase("crash")
+    assert crashed.returncode == 47, crashed.stdout + crashed.stderr
+    original = json.loads(crashed.stdout.splitlines()[-1])
+    effects_before = (tmp_path / "effects.jsonl").read_text().splitlines()
+    recovered = phase("recover")
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    assert json.loads(recovered.stdout.splitlines()[-1]) == original
+    effects = [json.loads(line) for line in (tmp_path / "effects.jsonl").read_text().splitlines()]
+    assert Counter(effects) == {"answered": 2 if chained else 1, "publish": 1}
+    if not chained:
+        assert (tmp_path / "effects.jsonl").read_text().splitlines() == effects_before
+
+
 if __name__ == "__main__":
     asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))
