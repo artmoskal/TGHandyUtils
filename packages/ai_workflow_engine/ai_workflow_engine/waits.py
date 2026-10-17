@@ -17,6 +17,8 @@ terminal status — a passed deadline proves nothing about timeout processing.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Optional, Protocol, Union, runtime_checkable
@@ -25,6 +27,7 @@ from pydantic import model_validator, AwareDatetime, BaseModel, ConfigDict, Fiel
 
 __all__ = [
     "WaitClaimOutcome",
+    "WaitDeliveryCommit",
     "WaitCoordinator",
     "WaitRegistrationAbortOutcome",
     "WaitRegistrationSettlementError",
@@ -267,6 +270,48 @@ class WaitClaim(BaseModel):
     lease_expires_at: Optional[AwareDatetime] = None
 
 
+def wait_event_digest(event: WaitEvent) -> str:
+    """Bind kind AND payload, not merely the caller's deduplication key."""
+    event = WaitEvent.model_validate(_stored_model_data(event))
+    encoded = json.dumps(event.model_dump(mode="json"), sort_keys=True,
+                         separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+class WaitDeliveryCommit(BaseModel):
+    """Executor-independent, byte-free public result bound to one accepted event.
+
+    Adapters commit this envelope and the terminal transition in ONE transaction.
+    It is not a trace cursor and cannot authorize another execution.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    wait_id: str
+    registration_id: str
+    run_id: str
+    workflow_id: str
+    definition_digest: str
+    event_id: str
+    event_kind: ResolutionKind
+    event_digest: str
+    result: Dict[str, Any]
+
+    @field_validator("result")
+    @classmethod
+    def _public_json_only(cls, value):
+        from ai_workflow_engine.byte_safety import assert_byte_safe
+
+        assert_byte_safe(value, mode="persist", path="wait_outcome.result")
+        # No fallback serializer, stringification, NaN conversion or dropped fields.
+        json.dumps(value, separators=(",", ":"), allow_nan=False)
+        return value
+
+    def content_digest(self) -> str:
+        return hashlib.sha256(json.dumps(self.model_dump(mode="json"),
+            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
 class WaitClaimOutcome(BaseModel):
     """W3.1: typed result of an atomic claim attempt — never an untyped error for losers.
 
@@ -291,6 +336,7 @@ class WaitClaimOutcome(BaseModel):
     ]
     record: WaitRecord
     claim: Optional[WaitClaim] = None
+    committed_outcome: Optional[WaitDeliveryCommit] = None
 
 
 class WaitRegistrationAbortOutcome(BaseModel):
@@ -402,10 +448,12 @@ class WaitCoordinator(Protocol):
         reason: str,
     ) -> WaitRegistrationAbortOutcome: ...
 
-    async def complete(self, wait_id: str, claim: WaitClaim, *, resolution_kind: str) -> WaitRecord: ...
+    async def complete(self, wait_id: str, claim: WaitClaim, *, resolution_kind: str,
+                       outcome: Optional[WaitDeliveryCommit] = None) -> WaitRecord: ...
 
     async def fail(
-        self, wait_id: str, claim: WaitClaim, *, error: str, failure_kind: str = "resume_failed"
+        self, wait_id: str, claim: WaitClaim, *, error: str, failure_kind: str = "resume_failed",
+        outcome: Optional[WaitDeliveryCommit] = None,
     ) -> WaitRecord: ...
 
 
@@ -458,6 +506,8 @@ class InMemoryWaitCoordinator:
             "registration_attempts", {}
         )
         self._accepted_events: Dict[str, str] = state.setdefault("accepted_events", {})
+        self._event_bindings: Dict[str, Dict] = state.setdefault("event_bindings", {})
+        self._outcomes: Dict[str, WaitDeliveryCommit] = state.setdefault("outcomes", {})
         self._leases: Dict[str, Any] = state.setdefault("leases", {})
         self._claims: Dict[str, WaitClaim] = state.setdefault("claims", {})
         self._state = state
@@ -556,9 +606,26 @@ class InMemoryWaitCoordinator:
                     "requires the complete exposed WaitHandle"
                 )
             accepted = self._accepted_events.get(wait_id)
+            digest = wait_event_digest(event)
+            binding = self._event_bindings.get(wait_id)
+            if accepted is not None and (not isinstance(binding, dict)
+                    or set(binding) != {"event_id", "event_kind", "event_digest", "outcome_digest"}
+                    or binding.get("event_id") != accepted
+                    or (binding.get("outcome_digest") is None and wait_id in self._outcomes)):
+                raise ValueError("accepted wait event binding missing or corrupt")
+            if accepted == event.event_id and digest != binding.get("event_digest"):
+                raise ValueError("accepted event id reused with changed kind or payload")
             if record.status in ("completed", "failed", "cancelled"):
                 kind = "duplicate" if accepted == event.event_id else "terminal"
-                return WaitClaimOutcome(kind=kind, record=record.model_copy(deep=True))
+                committed = None
+                if kind == "duplicate" and binding.get("outcome_digest") is not None:
+                    committed = WaitDeliveryCommit.model_validate(
+                        _stored_model_data(self._outcomes.get(wait_id)))
+                    self._validate_outcome(record, receipt, binding, committed)
+                    if committed.content_digest() != binding["outcome_digest"]:
+                        raise ValueError("committed delivery outcome digest mismatch")
+                return WaitClaimOutcome(kind=kind, record=record.model_copy(deep=True),
+                                        committed_outcome=committed)
             if record.status == "claimed":
                 lease = self._leases.get(wait_id)
                 now = self._clock()
@@ -620,6 +687,10 @@ class InMemoryWaitCoordinator:
             # the exact pre-call state.
             self._records[wait_id] = claimed
             self._accepted_events[wait_id] = event.event_id
+            self._event_bindings[wait_id] = {
+                "event_id": event.event_id, "event_kind": event.kind,
+                "event_digest": digest, "outcome_digest": None,
+            }
             self._leases[wait_id] = lease_until
             self._claims[wait_id] = claim.model_copy(deep=True)
             return result
@@ -685,11 +756,14 @@ class InMemoryWaitCoordinator:
                 kind="cancelled", record=cancelled.model_copy(deep=True)
             )
 
-    async def complete(self, wait_id: str, claim: WaitClaim, *, resolution_kind: str) -> WaitRecord:
-        return await self._terminalize(wait_id, claim, status="completed", resolution_kind=resolution_kind)
+    async def complete(self, wait_id: str, claim: WaitClaim, *, resolution_kind: str,
+                       outcome: Optional[WaitDeliveryCommit] = None) -> WaitRecord:
+        return await self._terminalize(wait_id, claim, status="completed",
+                                      resolution_kind=resolution_kind, outcome=outcome)
 
     async def fail(
-        self, wait_id: str, claim: WaitClaim, *, error: str, failure_kind: str = "resume_failed"
+        self, wait_id: str, claim: WaitClaim, *, error: str, failure_kind: str = "resume_failed",
+        outcome: Optional[WaitDeliveryCommit] = None,
     ) -> WaitRecord:
         return await self._terminalize(
             wait_id,
@@ -698,7 +772,21 @@ class InMemoryWaitCoordinator:
             resolution_kind=None,
             failure_kind=failure_kind,
             failure_detail=str(error)[:500] if error else None,
+            outcome=outcome,
         )
+
+    @staticmethod
+    def _validate_outcome(record, receipt, binding, outcome):
+        if any((outcome.wait_id != record.wait_id,
+                outcome.registration_id != receipt.registration_id,
+                outcome.run_id != record.run_id,
+                outcome.workflow_id != record.workflow_id,
+                outcome.definition_digest != record.definition_digest,
+                outcome.event_id != binding["event_id"],
+                outcome.event_kind != binding["event_kind"],
+                outcome.event_digest != binding["event_digest"],
+                outcome.result.get("workflow_id") != record.workflow_id)):
+            raise ValueError("committed delivery outcome identity mismatch")
 
     async def _terminalize(
         self,
@@ -709,6 +797,7 @@ class InMemoryWaitCoordinator:
         resolution_kind: Optional[str],
         failure_kind: Optional[str] = None,
         failure_detail: Optional[str] = None,
+        outcome: Optional[WaitDeliveryCommit] = None,
     ) -> WaitRecord:
         # F11: model_copy(update=...) skips pydantic validation — enforce the closed
         # vocabulary HERE so no adapter/subclass can persist an unloadable record.
@@ -733,6 +822,12 @@ class InMemoryWaitCoordinator:
                     f"stale claimant: claim token does not own wait {wait_id!r} (CAS "
                     "mismatch) — a terminalized or reclaimed wait is never overwritten"
                 )
+            committed = None
+            if outcome is not None:
+                committed = WaitDeliveryCommit.model_validate(_stored_model_data(outcome))
+                self._validate_outcome(record, self._receipts[wait_id],
+                                       self._event_bindings[wait_id], committed)
+                outcome_digest = committed.content_digest()
             terminal = record.model_copy(
                 update={
                     "status": status,
@@ -742,6 +837,10 @@ class InMemoryWaitCoordinator:
                     "failure_detail": failure_detail,
                 }
             )
+            if committed is not None:
+                self._outcomes[wait_id] = committed.model_copy(deep=True)
+                self._event_bindings[wait_id] = {
+                    **self._event_bindings[wait_id], "outcome_digest": outcome_digest}
             self._records[wait_id] = terminal
             self._leases.pop(wait_id, None)
             self._claims.pop(wait_id, None)

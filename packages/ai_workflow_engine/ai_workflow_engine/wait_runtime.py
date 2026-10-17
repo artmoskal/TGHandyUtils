@@ -279,7 +279,8 @@ class DurableWaitRuntime:
         registration identity against its stored receipt before any state changes; a bare
         deterministic wait id cannot resume durable work."""
 
-        from ai_workflow_engine.waits import WaitEvent, _stored_model_data
+        from ai_workflow_engine.waits import WaitEvent, WaitDeliveryCommit, wait_event_digest, _stored_model_data
+        from ai_workflow_engine.engine.checkpoints import NativeProgressError
 
         # Pydantic does not revalidate an already-constructed model by default. Rebuild from
         # the complete raw representation so model_copy(update=...) forgeries and hidden
@@ -333,10 +334,24 @@ class DurableWaitRuntime:
                     accounting_uncertainty=error.accounting_uncertainty,
                 )
         lease_until = self.now() + timedelta(seconds=lease_seconds)
-        outcome = await self.coordinator.claim_event(
-            wait_id, event, registration_id=handle.registration_id, lease_until=lease_until
-        )
+        try:
+            outcome = await self.coordinator.claim_event(
+                wait_id, event, registration_id=handle.registration_id, lease_until=lease_until
+            )
+        except NativeProgressError as error:
+            return WaitDeliveryOutcome(
+                kind="rejected", wait_id=wait_id, wait_status=record.status,
+                attempt=record.resume_attempts, refusal_reason=error.reason,
+                retryable=True, detail=str(error)[:500],
+            )
         if outcome.kind != "claimed":
+            if (outcome.committed_outcome is not None
+                    and outcome.record.definition_digest != current_digest):
+                return WaitDeliveryOutcome(
+                    kind="rejected", wait_id=wait_id, wait_status=outcome.record.status,
+                    attempt=outcome.record.resume_attempts, refusal_reason="definition_mismatch",
+                    retryable=True, detail="committed outcome requires its matching definition/release",
+                )
             return WaitDeliveryOutcome(
                 kind=outcome.kind,
                 wait_id=wait_id,
@@ -344,6 +359,8 @@ class DurableWaitRuntime:
                 resolution_kind=outcome.record.resolution_kind,
                 detail=f"claim returned {outcome.kind}",
                 attempt=outcome.record.resume_attempts,
+                run_result=(outcome.committed_outcome.result
+                            if outcome.committed_outcome is not None else None),
             )
         record, claim = outcome.record, outcome.claim
         # The earlier eligibility read is advisory: a live lease can expire before
@@ -419,16 +436,41 @@ class DurableWaitRuntime:
         finally:
             _NESTED_REGISTRATION_SETTLED.reset(nested_token)
             self._inflight_claims.pop(wait_id, None)
-        if run_result.status in ("completed", "partial", "requires_user_input"):
-            terminal = await self.coordinator.complete(
-                wait_id, claim, resolution_kind=event.kind
+        try:
+            from ai_workflow_engine.byte_safety import assert_byte_safe
+
+            # Check BEFORE JSON projection: Pydantic can otherwise encode raw bytes as
+            # text, hiding a non-persistable result instead of refusing it honestly.
+            assert_byte_safe(run_result, mode="persist", path="wait_outcome.result")
+            committed = WaitDeliveryCommit(
+                wait_id=wait_id, registration_id=receipt.registration_id,
+                run_id=record.run_id, workflow_id=record.workflow_id,
+                definition_digest=record.definition_digest,
+                event_id=event.event_id, event_kind=event.kind,
+                event_digest=wait_event_digest(event), result=run_result.model_dump(mode="json"),
             )
-        else:
-            terminal = await self.coordinator.fail(
-                wait_id,
-                claim,
-                error=str(run_result.error or "resumed run failed")[:500],
-                failure_kind="resume_failed",
+        except (ValueError, TypeError) as error:
+            return WaitDeliveryOutcome(
+                kind="rejected", wait_id=wait_id, wait_status=record.status,
+                attempt=record.resume_attempts, refusal_reason="outcome_unpersistable",
+                retryable=True, detail=f"delivery result cannot be persisted: {error}"[:500],
+            )
+        try:
+            if run_result.status in ("completed", "partial", "requires_user_input"):
+                terminal = await self.coordinator.complete(
+                    wait_id, claim, resolution_kind=event.kind, outcome=committed,
+                )
+            else:
+                terminal = await self.coordinator.fail(
+                    wait_id, claim,
+                    error=str(run_result.error or "resumed run failed")[:500],
+                    failure_kind="resume_failed", outcome=committed,
+                )
+        except NativeProgressError as error:
+            return WaitDeliveryOutcome(
+                kind="rejected", wait_id=wait_id, wait_status=record.status,
+                attempt=record.resume_attempts, refusal_reason=error.reason,
+                retryable=True, detail=str(error)[:500],
             )
         return WaitDeliveryOutcome(
             kind="executed",

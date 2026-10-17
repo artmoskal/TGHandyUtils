@@ -1686,5 +1686,120 @@ def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_pa
         assert (tmp_path / "effects.jsonl").read_text().splitlines() == effects_before
 
 
+def _outcome_fixture(tmp_path, adapter):
+    from ai_workflow_engine import InMemoryWaitCoordinator
+
+    shared = {}
+    if adapter == "file":
+        return lambda: FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    return lambda: InMemoryWaitCoordinator(clock=lambda: _NOW, shared_state=shared)
+
+
+async def _claimed_outcome(coordinator, *, failed=False):
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+    from ai_workflow_engine import WaitDeliveryCommit, WorkflowRunResult
+    from ai_workflow_engine.waits import wait_event_digest
+
+    record = _record(_NOW)
+    receipt = await coordinator.register(record, _snapshot_json(), _definition_json())
+    event = WaitEvent(kind="signal", event_id="bound-result", payload={"original": [1, 2]})
+    claimed = await coordinator.claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
+    public = WorkflowRunResult(workflow_id=record.workflow_id,
+        status="failed" if failed else "completed", output={"accepted": True},
+        error="executed failure" if failed else None)
+    committed = WaitDeliveryCommit(wait_id=record.wait_id, registration_id=receipt.registration_id,
+        run_id=record.run_id, workflow_id=record.workflow_id, definition_digest=record.definition_digest,
+        event_id=event.event_id, event_kind=event.kind, event_digest=wait_event_digest(event),
+        result=public.model_dump(mode="json"))
+    return record, receipt, event, claimed.claim, committed
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+@pytest.mark.parametrize("failed", [False, True])
+async def test_committed_outcome_is_bound_reconnectable_and_not_a_late_event_result(tmp_path, adapter, failed):
+    fresh = _outcome_fixture(tmp_path, adapter)
+    coordinator = fresh()
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator, failed=failed)
+    if failed:
+        await coordinator.fail(record.wait_id, claim, error="executed failure", outcome=committed)
+    else:
+        await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    reader = fresh()
+    before = await reader.get(record.wait_id)
+    if adapter == "file":
+        control_before = (tmp_path / "coordinator.json").read_bytes()
+    for changed in (event.model_copy(update={"payload": {"original": [2, 1]}}),
+                    event.model_copy(update={"kind": "timeout"})):
+        with pytest.raises(ValueError, match="changed kind or payload"):
+            await reader.claim_event(record.wait_id, changed,
+                registration_id=receipt.registration_id, lease_until=_NOW)
+    with pytest.raises(ValueError, match="registration identity"):
+        await reader.claim_event(record.wait_id, event, registration_id="foreign", lease_until=_NOW)
+    duplicate = await reader.claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW)
+    assert duplicate.kind == "duplicate" and duplicate.committed_outcome == committed
+    duplicate.committed_outcome.result["output"]["accepted"] = False
+    again = await fresh().claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW)
+    assert again.committed_outcome == committed
+    late = await reader.claim_event(record.wait_id, event.model_copy(update={"event_id": "late"}),
+        registration_id=receipt.registration_id, lease_until=_NOW)
+    assert late.kind == "terminal" and late.committed_outcome is None
+    assert await reader.get(record.wait_id) == before
+    if adapter == "file":
+        assert (tmp_path / "coordinator.json").read_bytes() == control_before
+        control = json.loads(control_before)
+        assert control["outcomes"][record.wait_id].keys() == {"wait_id", "registration_id", "digest"}
+        assert '"output":' not in control_before.decode(), "control holds references, not result bodies"
+        outcome_files = list((tmp_path / "wait-values").rglob(control["outcomes"][record.wait_id]["digest"]))
+        assert len(outcome_files) == 1
+        print("committed_outcome_bytes", outcome_files[0].stat().st_size)
+
+
+@pytest.mark.parametrize("fault", ["missing-body", "corrupt-body", "foreign-ref", "missing-ref", "missing-binding"])
+async def test_committed_outcome_integrity_refuses_without_control_mutation(tmp_path, fault):
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    path = tmp_path / "coordinator.json"
+    control = json.loads(path.read_text())
+    ref = control["outcomes"][record.wait_id]
+    body = next((tmp_path / "wait-values").rglob(ref["digest"]))
+    if fault == "missing-body":
+        body.unlink()
+    elif fault == "corrupt-body":
+        body.write_text('{"not":"accepted"}')
+    elif fault == "foreign-ref":
+        ref["registration_id"] = "different-incarnation"
+    elif fault == "missing-ref":
+        control["outcomes"].pop(record.wait_id)
+    else:
+        control["event_bindings"].pop(record.wait_id)
+    if fault not in {"missing-body", "corrupt-body"}:
+        path.write_text(json.dumps(control))
+    evidence = path.read_bytes()
+    with pytest.raises(ValueError):
+        await FileWaitCoordinator(tmp_path, clock=lambda: _NOW).claim_event(
+            record.wait_id, event, registration_id=receipt.registration_id, lease_until=_NOW)
+    assert path.read_bytes() == evidence
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+@pytest.mark.parametrize("field", ["registration_id", "run_id", "definition_digest", "event_digest", "event_kind"])
+async def test_outcome_commit_identity_refusal_is_atomic(tmp_path, adapter, field):
+    coordinator = _outcome_fixture(tmp_path, adapter)()
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    before = await coordinator.get(record.wait_id)
+    wrong = committed.model_copy(update={field: "timeout" if field == "event_kind" else "foreign"})
+    with pytest.raises(ValueError, match="identity mismatch"):
+        await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=wrong)
+    assert await coordinator.get(record.wait_id) == before
+    duplicate = await coordinator.claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW)
+    assert duplicate.kind == "duplicate" and duplicate.committed_outcome is None
+    await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+
+
 if __name__ == "__main__":
     asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))

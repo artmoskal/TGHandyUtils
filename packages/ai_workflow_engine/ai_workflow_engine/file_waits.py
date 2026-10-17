@@ -22,7 +22,7 @@ from ai_workflow_engine.engine.checkpoints import _ImmutableValues, _private_dir
 
 from ai_workflow_engine.waits import (
     InMemoryWaitCoordinator, WaitClaim, WaitClaimOutcome, WaitEvent, WaitHealth,
-    WaitReceipt, WaitRecord, WaitRegistrationAbortOutcome,
+    WaitReceipt, WaitRecord, WaitRegistrationAbortOutcome, WaitDeliveryCommit,
 )
 
 
@@ -57,7 +57,7 @@ class FileWaitCoordinator:
         if self._path.is_symlink():
             raise ValueError("private wait control refuses symlink")
         state = json.loads(self._path.read_text()) if self._path.exists() else {}
-        if state and state.get("schema_version") != "file-waits-v2":
+        if state and state.get("schema_version") != "file-waits-v3":
             raise ValueError("unsupported file wait storage version; use its matching historical engine")
         for table, model in (("records", WaitRecord), ("receipts", WaitReceipt), ("claims", WaitClaim)):
             if table == "records" and raw_records:
@@ -73,7 +73,7 @@ class FileWaitCoordinator:
         }
         return state
 
-    def _body(self, state: dict, table: str, wait_id: str) -> str | None:
+    def _body(self, state: dict, table: str, wait_id: str) -> Any:
         from ai_workflow_engine.engine.checkpoints import NativeProgressError
 
         reference = state.get(table, {}).get(wait_id)
@@ -92,6 +92,11 @@ class FileWaitCoordinator:
             value = self._values.get(namespace, reference["digest"])
         except (OSError, ValueError) as error:
             raise NativeProgressError("immutable registered wait body unavailable or corrupt") from error
+        if table == "outcomes":
+            try:
+                return WaitDeliveryCommit.model_validate(value)
+            except ValueError as error:
+                raise NativeProgressError("immutable delivery outcome malformed") from error
         if not isinstance(value, str):
             raise NativeProgressError("immutable wait body must preserve its exact registered text")
         return value
@@ -99,16 +104,17 @@ class FileWaitCoordinator:
     def _commit(self, state: dict) -> None:
         # Reference state transitions never need the other waits' bodies. A new
         # or identical registration may carry only its own exact strings here.
-        state = {**state, "schema_version": "file-waits-v2"}
-        for table in ("snapshots", "definitions"):
+        state = {**state, "schema_version": "file-waits-v3"}
+        for table in ("snapshots", "definitions", "outcomes"):
             values = dict(state.get(table, {}))
             for wait_id, value in values.items():
-                if isinstance(value, str):
+                if isinstance(value, (str, WaitDeliveryCommit)):
                     registration_id = state["receipts"][wait_id].registration_id
                     namespace = json.dumps([wait_id, registration_id, table])
                     values[wait_id] = {
                         "wait_id": wait_id, "registration_id": registration_id,
-                        "digest": self._values.put(namespace, value),
+                        "digest": self._values.put(namespace, value.model_dump(mode="json")
+                                                   if isinstance(value, WaitDeliveryCommit) else value),
                     }
             state[table] = values
         encoded = TypeAdapter(dict).dump_json(state)
@@ -137,10 +143,21 @@ class FileWaitCoordinator:
                 wait_id = args[0].wait_id
                 for table in ("snapshots", "definitions"):
                     state[table][wait_id] = self._body(state, table, wait_id)
+            if operation == "claim_event":
+                wait_id, event = args
+                record = state["records"].get(wait_id)
+                receipt = state["receipts"].get(wait_id)
+                binding = state.get("event_bindings", {}).get(wait_id) or {}
+                if (record is not None and record.status in {"completed", "failed", "cancelled"}
+                        and receipt is not None and receipt.registration_id == kwargs["registration_id"]
+                        and state.get("accepted_events", {}).get(wait_id) == event.event_id
+                        and binding.get("outcome_digest") is not None):
+                    state["outcomes"][wait_id] = self._body(state, "outcomes", wait_id)
             reference = InMemoryWaitCoordinator(clock=self._clock, shared_state=state)
             reference.adapter_id = self.adapter_id
             result = await getattr(reference, operation)(*args, **kwargs)
-            if operation in {"register", "claim_event", "abort_registration", "complete", "fail", "cancel"}:
+            if (operation in {"register", "abort_registration", "complete", "fail", "cancel"}
+                    or operation == "claim_event" and result.kind in {"claimed", "attempts_exhausted"}):
                 self._commit(reference._state)
             return result
 
@@ -170,11 +187,13 @@ class FileWaitCoordinator:
                                 expected_registration_attempt_id=expected_registration_attempt_id,
                                 expected_definition_digest=expected_definition_digest, reason=reason)
 
-    async def complete(self, wait_id: str, claim: WaitClaim, *, resolution_kind: str) -> WaitRecord:
-        return await self._call("complete", wait_id, claim, resolution_kind=resolution_kind)
+    async def complete(self, wait_id: str, claim: WaitClaim, *, resolution_kind: str,
+                       outcome: WaitDeliveryCommit | None = None) -> WaitRecord:
+        return await self._call("complete", wait_id, claim, resolution_kind=resolution_kind, outcome=outcome)
 
-    async def fail(self, wait_id: str, claim: WaitClaim, *, error: str, failure_kind: str = "resume_failed") -> WaitRecord:
-        return await self._call("fail", wait_id, claim, error=error, failure_kind=failure_kind)
+    async def fail(self, wait_id: str, claim: WaitClaim, *, error: str, failure_kind: str = "resume_failed",
+                   outcome: WaitDeliveryCommit | None = None) -> WaitRecord:
+        return await self._call("fail", wait_id, claim, error=error, failure_kind=failure_kind, outcome=outcome)
 
     async def due(self, now: datetime) -> list[WaitRecord]:
         return await self._call("due", now)

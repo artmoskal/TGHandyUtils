@@ -205,7 +205,7 @@ async def run_wait_registration_conformance(
     # registration section above would TypeError or corrupt state mid-delivery. The kit
     # cannot advance an adapter-owned clock, so lease expiry is exercised by claiming with
     # a ``lease_until`` already in the past.
-    from ai_workflow_engine.waits import WaitEvent
+    from ai_workflow_engine.waits import WaitEvent, WaitDeliveryCommit, wait_event_digest
 
     signal = WaitEvent(kind="signal", event_id="evt-conf", payload="ok")
     other = WaitEvent(kind="timeout", event_id="evt-other")
@@ -247,12 +247,41 @@ async def run_wait_registration_conformance(
         "w-live", signal, registration_id=live_receipt.registration_id, lease_until=live_lease
     )
     assert duplicate.kind == "duplicate", "the SAME accepted event under a live lease is idempotent"
+    assert duplicate.committed_outcome is None, "an in-flight duplicate has no committed result"
+    for changed in (signal.model_copy(update={"payload": "changed"}),
+                    signal.model_copy(update={"kind": "timeout"})):
+        refused = False
+        before = await live.get("w-live")
+        try:
+            await live.claim_event("w-live", changed,
+                registration_id=live_receipt.registration_id, lease_until=live_lease)
+        except ValueError:
+            refused = True
+        assert refused, "accepted event ids bind kind and payload, before mutation"
+        assert await live.get("w-live") == before
     blocked = await live.claim_event(
         "w-live", other, registration_id=live_receipt.registration_id, lease_until=live_lease
     )
     assert blocked.kind == "already_processing", "a DIFFERENT event loses against a live lease"
-    done = await live.complete("w-live", first_claim.claim, resolution_kind="signal")
+    outcome = WaitDeliveryCommit(
+        wait_id="w-live", registration_id=live_receipt.registration_id,
+        run_id=first_claim.record.run_id, workflow_id=first_claim.record.workflow_id,
+        definition_digest=first_claim.record.definition_digest,
+        event_id=signal.event_id, event_kind=signal.kind, event_digest=wait_event_digest(signal),
+        result={"workflow_id": first_claim.record.workflow_id, "status": "completed",
+                "output": {"accepted": True}},
+    )
+    done = await live.complete("w-live", first_claim.claim, resolution_kind="signal", outcome=outcome)
     assert done.status == "completed" and done.resolution_kind == "signal"
+    reader = reconnect()
+    recovered = await reader.claim_event("w-live", signal,
+        registration_id=live_receipt.registration_id, lease_until=live_lease)
+    assert recovered.kind == "duplicate" and recovered.committed_outcome == outcome
+    # Mutating a returned body must not alias accepted store truth.
+    recovered.committed_outcome.result["output"]["accepted"] = False
+    again = await reader.claim_event("w-live", signal,
+        registration_id=live_receipt.registration_id, lease_until=live_lease)
+    assert again.committed_outcome == outcome
     late = await live.claim_event(
         "w-live", other, registration_id=live_receipt.registration_id, lease_until=live_lease
     )

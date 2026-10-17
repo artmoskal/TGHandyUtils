@@ -241,8 +241,9 @@ class WorkflowEngine:
         registration incarnation before any coordinator state can change.
 
         Returns a typed ``WaitDeliveryOutcome``: executed runs carry the resumed
-        ``WorkflowRunResult``; duplicate/late/racing deliveries get honest terminal
-        reports without re-execution. The registered definition digest must match the
+        ``WorkflowRunResult``. Redelivering the SAME committed event recovers that exact
+        public result (including its next full handle), without re-execution. In-flight
+        duplicates and different late/racing events carry no result. The digest must match the
         CURRENTLY registered definition — a changed machine is rejected, never replayed."""
 
         from ai_workflow_engine.wait_contract import WaitHandle as _WaitHandle
@@ -318,6 +319,9 @@ class WorkflowEngine:
             preflight=preflight if self.checkpoint_store is not None and current is not None else None,
             acknowledge_uncertainty=acknowledge_uncertainty,
         )
+        if isinstance(outcome.run_result, dict):
+            outcome = outcome.model_copy(update={
+                "run_result": WorkflowRunResult.model_validate(outcome.run_result)})
         from ai_workflow_engine import segment_lifecycle  # call-time (F1.1)
 
         observation_on = self.observation is not None and self.observation.enabled
@@ -349,7 +353,7 @@ class WorkflowEngine:
                 outcome = outcome.model_copy(
                     update={"terminal_observation": "recorded" if committed else "failed"}
                 )
-        elif outcome.run_result is None and outcome.wait_status in (
+        elif not outcome.retryable and outcome.wait_status in (
             "failed",
             "cancelled",
             "completed",

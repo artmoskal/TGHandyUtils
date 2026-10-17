@@ -1526,7 +1526,8 @@ async def test_duplicate_and_late_events_are_idempotent_reports_not_reexecution(
     duplicate = await engine.deliver_wait_event(
         handle, {"kind": "signal", "event_id": "evt-1", "payload": "approved"}
     )
-    assert duplicate.kind == "duplicate" and duplicate.run_result is None
+    assert duplicate.kind == "duplicate"
+    assert duplicate.run_result.model_dump(mode="json") == executed.run_result.model_dump(mode="json")
 
     late = await engine.deliver_wait_event(
         handle, {"kind": "timeout", "event_id": "evt-late", "payload": None}
@@ -1565,6 +1566,77 @@ async def test_signal_vs_timeout_race_yields_exactly_one_execution():
     assert stored.status == "completed"
     winner = signal if signal.kind == "executed" else timeout
     assert stored.resolution_kind == winner.resolution_kind
+
+
+async def test_inflight_duplicate_has_no_result_but_committed_duplicate_recovers_exact_result():
+    import asyncio
+
+    engine, coordinator = _delivery_engine()
+    initial = await engine.run("durable_flow", {})
+    runtime = engine.executor.wait_runtime
+    resume = runtime._resume_port
+    entered, release = asyncio.Event(), asyncio.Event()
+    calls = []
+
+    async def paused_resume(*args):
+        calls.append("resume")
+        entered.set()
+        await release.wait()
+        return await resume(*args)
+
+    runtime._resume_port = paused_resume
+    event = WaitEvent(kind="signal", event_id="same-concurrent", payload="approved")
+    first = asyncio.create_task(engine.deliver_wait_event(initial.wait_handle, event))
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    try:
+        inflight = await engine.deliver_wait_event(initial.wait_handle, event)
+        assert inflight.kind == "duplicate" and inflight.run_result is None
+        before = await coordinator.get(initial.wait_handle.wait_id)
+        with pytest.raises(ValueError, match="changed kind or payload"):
+            await engine.deliver_wait_event(initial.wait_handle, event.model_copy(update={"payload": "changed"}))
+        assert await coordinator.get(initial.wait_handle.wait_id) == before
+    finally:
+        release.set()
+    executed = await first
+    recovered = await engine.deliver_wait_event(initial.wait_handle, event)
+    assert recovered.kind == "duplicate"
+    assert recovered.run_result.model_dump(mode="json") == executed.run_result.model_dump(mode="json")
+    assert calls == ["resume"]
+
+
+@pytest.mark.parametrize("raw", [b"raw", bytearray(b"raw"), memoryview(b"raw")])
+async def test_unpersistable_delivery_result_is_typed_retryable_and_not_terminalized(raw):
+    from datetime import datetime, timedelta, timezone
+    from ai_workflow_engine import WorkflowRunResult
+
+    current = [datetime(2036, 1, 1, tzinfo=timezone.utc)]
+    engine, coordinator = _delivery_engine(clock=lambda: current[0])
+    initial = await engine.run("durable_flow", {})
+    runtime = engine.executor.wait_runtime
+    calls = []
+
+    async def resumed(*args):
+        calls.append("resume")
+        return WorkflowRunResult(workflow_id="durable_flow", output={"value": raw if len(calls) == 1 else "safe"})
+
+    runtime._resume_port = resumed
+    event = WaitEvent(kind="signal", event_id="byte-refusal", payload="yes")
+    refused = await engine.deliver_wait_event(initial.wait_handle, event)
+    assert refused.kind == "rejected" and refused.retryable
+    assert refused.refusal_reason == "outcome_unpersistable" and refused.run_result is None
+    assert "raw bytes" in refused.detail
+    assert (await coordinator.get(initial.wait_handle.wait_id)).status == "claimed"
+    assert not runtime.holds_claim(initial.wait_handle.wait_id, "any-token")
+    inflight = await engine.deliver_wait_event(initial.wait_handle, event)
+    assert inflight.kind == "duplicate" and inflight.run_result is None and len(calls) == 1
+    # Normal frozen-event/lease recovery remains usable. This grants no cap increase,
+    # changed payload or automatic execution retry; the fixture returns safe JSON now.
+    current[0] += timedelta(seconds=301)
+    recovered = await engine.deliver_wait_event(initial.wait_handle, event)
+    assert recovered.kind == "executed" and recovered.run_result.output == {"value": "safe"}
+    duplicate = await engine.deliver_wait_event(initial.wait_handle, event)
+    assert duplicate.run_result.model_dump(mode="json") == recovered.run_result.model_dump(mode="json")
+    assert len(calls) == 2
 
 
 async def test_lease_expiry_allows_reclaim_and_attempts_are_bounded():
