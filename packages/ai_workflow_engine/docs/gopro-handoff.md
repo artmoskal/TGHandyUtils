@@ -1,6 +1,6 @@
 # GoPro Engine Adoption Guide
 
-Status: **`engine-v0.12.5` is the release candidate; `engine-v0.12.4` remains the published release.**
+Status: **`engine-v0.12.6` is the release candidate; `engine-v0.12.5` remains the published release.**
 Native accepted-work continuation is opt-in; existing simple sidecar workflows need no new wiring.
 All durable waits still bind their effective model/provider/effort settings, even without native
 progress; changing a bound profile requires restoring its settings or draining the original wait.
@@ -11,13 +11,13 @@ The candidate retains strict bundle v4 and its bounded engine-owned readers, and
 failure diagnostics bounded and causal in the optional tools wheel. It does not change GoPro's
 direct-VLM workflow contract; GoPro may continue consuming only the engine wheel.
 Until the candidate is published, GoPro should pin tag `engine-v0.12.4`. After publication it must
-verify the complete v0.12.5 release directory, record the source
+verify the complete v0.12.6 release directory, record the source
 commit and consumed wheel hash, and
 run its sidecar canary before changing the production image. Do not
 infer the actual GoPro pin from this document; the consumer repository's
 pin file is authoritative for deployed state.
 
-`engine-v0.12.5` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.12.6` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's complete-child
 execution breaker shared by
 registered workflow capabilities and declared subworkflows; this is useful for bounded VLM or
@@ -57,14 +57,14 @@ and delivery. Inventory may reuse the same mechanics later without changing the 
 
 | Package | GoPro use |
 |---|---|
-| `ai-workflow-engine==0.12.5` | Runtime for complete-child execution windows and bundle-v4 writing/reading |
-| `ai-workflow-tools==0.7.4` | Add only for provider clients, CLI agents, or media helpers |
-| `ai-workflow-viewer==0.4.4` | Bundle-v4 diagnostic companion; not required in the detector image |
+| `ai-workflow-engine==0.12.6` | Runtime for complete-child execution windows and bundle-v4 writing/reading |
+| `ai-workflow-tools==0.7.5` | Add only for provider clients, CLI agents, or media helpers |
+| `ai-workflow-viewer==0.4.5` | Bundle-v4 diagnostic companion; not required in the detector image |
 
-> **Candidate matrix:** `engine-v0.12.5` + `ai-workflow-tools==0.7.4` +
-> `ai-workflow-viewer==0.4.4`.
+> **Candidate matrix:** `engine-v0.12.6` + `ai-workflow-tools==0.7.5` +
+> `ai-workflow-viewer==0.4.5`.
 >
-> Do not install this matrix until `engine-v0.12.5` is cut.
+> Do not install this matrix until `engine-v0.12.6` is cut.
 
 
 Vendoring only the engine wheel is the correct lightweight configuration for the current direct-VLM
@@ -193,11 +193,11 @@ second memory, retry, or observation runtime into the sidecar.
 
 ## v0.12 Release Contract
 
-`engine-v0.12.5` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.12.6` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.11`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` directory, then install only
-the engine `0.12.5` wheel for the current sidecar) and
+the engine `0.12.6` wheel for the current sidecar) and
 re-run your canaries before changing any deployed pin. The release makes node-context binding
 explicit for every node kind and adds native Codex image attachment in the optional tools wheel;
 the sealed behavior corpus is unchanged. `wait-v1` records written by v0.11.5 are non-current:

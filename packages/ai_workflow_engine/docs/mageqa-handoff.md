@@ -1,13 +1,19 @@
 # MageQA Engine Adoption Guide
 
-Status: **`engine-v0.12.5` is the release candidate; MageQA's pin file owns deployed identity.**
+Status: **`engine-v0.12.6` is the release candidate; MageQA's pin file owns deployed identity.**
 This candidate adds native accepted-work continuation, supported file persistence and claim-fenced progress.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged;
 products must not classify raw provider prose or infer reset eligibility.
-Repin only `0.12.5 / 0.7.4 / 0.4.4` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
+Repin only `0.12.6 / 0.7.5 / 0.4.5` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
 Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.4`; never downgrade a newer verified pin.
 
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
+The successor fixes saved-definition authentication and observation-enabled wait recovery, and
+deduplicates native structured state and usage persistence. Start a fresh private namespace:
+`compiled-progress-v2` and `file-waits-v2` deliberately refuse old stores; retain the old volume
+and finish its waits only with its matching historical release. Before recovering abandoned
+observation, verify the original worker is dead. Measure node-boundary CPU/latency and fsync cost
+on the real full audit; the producer's bounded fixture is not full MageQA fit.
 Retire MageQA's accepted-work replay/resume scheduler only after preparation → review → reference reconciliation → independent validation → finalization → publication passes on unmodified installed wheels.
 MageQA keeps domain schemas/prompts/rubrics, reference/quality validators, delivery adapters and pin; producer counts are not that gate.
 Wrong-release delivery is nonterminal: drain old waits with their matching historical matrix, not an importer.
@@ -52,18 +58,19 @@ a defect.
 
 | Package | MageQA use |
 |---|---|
-| `ai-workflow-engine==0.12.5` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
-| `ai-workflow-tools==0.7.4` | Generic provider/CLI/tool companion with bounded failure diagnostics |
-| `ai-workflow-viewer==0.4.4` | Bundle-v4 investigation companion; release identity only |
+| `ai-workflow-engine==0.12.6` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
+| `ai-workflow-tools==0.7.5` | Generic provider/CLI/tool companion with bounded failure diagnostics |
+| `ai-workflow-viewer==0.4.5` | Bundle-v4 investigation companion; release identity only |
 
-> **Candidate matrix:** `engine-v0.12.5` + `ai-workflow-tools==0.7.4` +
-> `ai-workflow-viewer==0.4.4`.
+> **Candidate matrix:** `engine-v0.12.6` + `ai-workflow-tools==0.7.5` +
+> `ai-workflow-viewer==0.4.5`.
 >
-> Do not install this matrix until `engine-v0.12.5` is cut.
+> Do not install this matrix until `engine-v0.12.6` is cut.
 
 ### Immutable release evidence
 
-- Artifact prefix after publication: `https://github.com/artmoskal/TGHandyUtils/releases/download/engine-v0.12.5/`
+- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.12.6/`
+- Retrieve the complete directory through the existing Mini SSH identity or a matching read-only executor mount; this is not an Internet or MacBook-local URL. No public GitHub upload is authorized.
 - Verify `SHA256SUMS`, then run the bundled `release_artifacts.py verify-bundle` before installing.
 - Read the source commit, annotated tag object, package hashes, and producer gate evidence from the
   verified `release-manifest.json`; record those consumed values in MageQA's own adoption record.
@@ -309,11 +316,11 @@ with a scenario and acceptance proof. Upgrade via [`operations.md`](operations.m
 
 ## v0.12 Release Contract
 
-`engine-v0.12.5` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.12.6` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.11`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` bundle, then install engine
-`0.12.5`, tools `0.7.4`, and viewer `0.4.4`) and re-run canaries before changing any deployed pin.
+`0.12.6`, tools `0.7.5`, and viewer `0.4.5`) and re-run canaries before changing any deployed pin.
 `wait-v1` records written by v0.11.5 are non-current: settle or discard them under v0.11.5 and
 start a new coordinator namespace before v0.11.6 writes `wait-v2`.
 
