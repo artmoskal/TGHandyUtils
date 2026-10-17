@@ -160,6 +160,8 @@ claim remains visible until its normal lease expires. Correct the capability's b
 contract, then use ordinary same-event fenced recovery within original attempt/accounting limits;
 retryable does not grant a fresh cap, permission to replay unsafe effects, or an immediate reclaim.
 Missing/corrupt committed outcome values refuse, never fall back to a trace or re-execution.
+An outbox retains the same event on typed `progress_unavailable` and waits for operator repair;
+identity/payload `ValueError` stops automatic retries for diagnosis, never mints a replacement event.
 
 An abrupt process death before handle exposure is not an observed cancellation. The committed
 registration remains pending and visible, and an exact retry of the same machine recovers the same

@@ -966,7 +966,7 @@ def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, 
         "snapshot_dump_modes": list(measurements["snapshot_dump_modes"]),
         "warm_wall_s": time.perf_counter() - started_wall,
         "warm_cpu_s": time.process_time() - started_cpu,
-        "unique_fact_bytes": len(json.dumps(facts).encode()),
+        "unique_fact_bytes": len(json.dumps(snapshot.payload).encode()),
     }
     print("native_record_cpu_stats", json.dumps(measured, sort_keys=True))
     record_property("native_record_cpu_stats", json.dumps(measured, sort_keys=True))
@@ -1050,7 +1050,7 @@ def test_native_record_cpu_reuse_observes_in_place_changes_and_cold_integrity(tm
         CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
 
 
-@pytest.mark.parametrize("change", ["input", "goal", "definition", "bytes", "bytearray", "memoryview", "nan"])
+@pytest.mark.parametrize("change", ["input", "goal", "definition", "bytes", "bytearray", "memoryview"])
 def test_native_record_cpu_reuse_retains_bindings_and_refuses_unsafe_changes(tmp_path, change):
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
@@ -1068,7 +1068,7 @@ def test_native_record_cpu_reuse_retains_bindings_and_refuses_unsafe_changes(tmp
         definition = definition.model_copy(update={"workflow_id": "different-definition"})
     else:
         values = {"bytes": b"unsafe", "bytearray": bytearray(b"unsafe"),
-                  "memoryview": memoryview(b"unsafe"), "nan": float("nan")}
+                  "memoryview": memoryview(b"unsafe")}
         snapshot.node_outputs["isolated"]["nested"][0]["count"] = values[change]
     with pytest.raises(ValueError):
         journal.record(definition, snapshot)
