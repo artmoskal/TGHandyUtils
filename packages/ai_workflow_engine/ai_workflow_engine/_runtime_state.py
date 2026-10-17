@@ -38,6 +38,9 @@ RESERVED_STATE_KEYS = frozenset(
         "resume_event",
         "machine_replay_done",
         "pending_retrace_provenance",
+        "fanout_progress",
+        "pending_invocations",
+        "resume_cursor_position",
     }
 )
 

@@ -175,6 +175,7 @@ class WorkflowRunSession:
         bundle: Any = None,
         definition: Any = None,
         artifacts: Iterable[WorkflowArtifact | dict[str, Any]] = (),
+        capture_active_time: bool = False,
     ) -> None:
         self.workflow_id = workflow_id
         self.context = context
@@ -199,6 +200,8 @@ class WorkflowRunSession:
         self._deadline_monotonic: Optional[float] = None
         self._active_elapsed_s: float = 0.0
         self._completion_reserve_s: float = 0.0
+        self._capture_active_time = capture_active_time
+        self._active_started_monotonic: Optional[float] = None
 
     def start_execution_window(
         self,
@@ -217,6 +220,7 @@ class WorkflowRunSession:
         self._run_timeout_s = run_timeout_s
         self._active_elapsed_s = prior_active_elapsed_s
         self._completion_reserve_s = 0.0
+        self._active_started_monotonic = self._clock() if self._capture_active_time else None
         if run_timeout_s is None:
             self._deadline_monotonic = None
             return
@@ -253,6 +257,8 @@ class WorkflowRunSession:
         wall-time is excluded because the deadline is only live while the session runs."""
 
         if self._deadline_monotonic is None or self._run_timeout_s is None:
+            if self._active_started_monotonic is not None:
+                return self._active_elapsed_s + max(0.0, self._clock() - self._active_started_monotonic)
             return self._active_elapsed_s
         consumed = self._run_timeout_s - max(
             0.0, self._deadline_monotonic - self._clock()

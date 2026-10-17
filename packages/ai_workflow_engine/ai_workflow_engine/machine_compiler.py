@@ -32,6 +32,7 @@ class WorkflowMachineCompiler:
         self._unsupported_node_error = unsupported_node_error
         self._wait_runtime: Any = None
         self._compiled: Dict[tuple[str, str], Any] = {}
+        self.progress_enabled = False
 
     @property
     def compiled(self) -> Dict[tuple[str, str], Any]:
@@ -74,7 +75,7 @@ class WorkflowMachineCompiler:
                     f"node '{node.id}' kind '{node.kind}' is not supported by this executor"
                 )
             node_callable = handler(self._node_services, definition, node)
-            graph.add_node(node.id, self._replay_runtime.wrap(node, node_callable))
+            graph.add_node(node.id, self._replay_runtime.wrap(node, node_callable, definition=definition))
 
         graph.add_edge(START, definition.entry)
         for node in definition.nodes:
@@ -96,6 +97,15 @@ class WorkflowMachineCompiler:
                 )
         known_caps = set(self._runtime.registry.names())
         for node in definition.nodes:
+            if node.item_gate:
+                if node.kind != "fanout":
+                    return f"item_gate is only supported on fanout nodes: {node.id!r}"
+                if not self.progress_enabled:
+                    return f"fanout item_gate {node.id!r} requires a configured CheckpointStore"
+                if node.item_gate in known_caps:
+                    spec, _ = self._runtime.registry.get(node.item_gate)
+                    if spec.kind != "deterministic":
+                        return f"fanout item_gate {node.item_gate!r} must be deterministic"
             if node.kind not in KNOWN_NODE_KINDS:
                 return f"node '{node.id}' has unsupported kind: {node.kind}"
             if node.kind not in self._handlers:
@@ -172,6 +182,8 @@ class WorkflowMachineCompiler:
             capabilities.append(node.decider or node.capability or node.id)
         elif node.kind == "fanout":
             capabilities.append(node.item_capability or node.capability or node.id)
+            if node.item_gate:
+                capabilities.append(node.item_gate)
         elif node.kind == "evaluate":
             if node.evaluator:
                 capabilities.append(node.evaluator)

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional
 
 from ai_workflow_engine.models import ModelProfile
 
@@ -35,3 +35,65 @@ def model_profile_scope(profile: Optional[ModelProfile]) -> Iterator[None]:
 
 def current_model_profile() -> Optional[ModelProfile]:
     return _ACTIVE_MODEL_PROFILE.get()
+
+
+def execution_binding_fingerprints(
+    definition: Any,
+    profiles: Mapping[str, ModelProfile],
+    workflows: Mapping[str, Any],
+    registry: Any = None,
+) -> dict[str, str]:
+    """Bind resolved selections for every declared role, without persisting config.
+
+    Profile aliases are not identities: their effective provider/model/effort and
+    other declared settings must be unchanged on ordinary durable continuation.
+    Unused profiles do not affect a workflow. Child definitions are included even
+    when the parent's own graph is unchanged. Explicit local forks remain separate.
+    """
+    import hashlib
+    import json
+
+    def fingerprint(value: Any) -> str:
+        encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+    bindings: dict[str, str] = {}
+    seen: set[str] = set()
+
+    def visit(machine: Any) -> None:
+        if machine.workflow_id in seen:
+            return
+        seen.add(machine.workflow_id)
+        if machine.workflow_id != definition.workflow_id:
+            bindings[f"definition:{machine.workflow_id}"] = fingerprint(
+                machine.model_dump(mode="json", exclude={"execution_bindings"})
+            )
+        for node in machine.nodes:
+            if registry is not None:
+                from ai_workflow_engine.machine_compiler import WorkflowMachineCompiler
+
+                for name in WorkflowMachineCompiler._required_capabilities(node):
+                    if name not in registry.names():
+                        continue  # normal preflight owns the missing-capability error
+                    spec, _ = registry.get(name)
+                    contract = spec.model_dump(mode="json")
+                    contract["input_schema"] = spec.input_model.model_json_schema() if spec.input_model else None
+                    contract["output_schema"] = spec.output_model.model_json_schema() if spec.output_model else None
+                    bindings[f"capability:{machine.workflow_id}:{name}"] = fingerprint(contract)
+            if node.model_profile:
+                selected = profiles.get(node.model_profile)
+                if selected is None:
+                    # Registration/preflight owns the existing typed failure.
+                    # A missing formerly bound alias still changes this digest
+                    # and therefore refuses durable delivery before claiming.
+                    continue
+                bindings[f"model:{machine.workflow_id}:{node.id}"] = fingerprint(
+                    selected.model_dump(mode="json")
+                )
+            if node.subworkflow is not None:
+                child = workflows.get(node.subworkflow.workflow_id)
+                if child is not None:
+                    visit(child)
+
+    visit(definition)
+    return dict(sorted(bindings.items()))

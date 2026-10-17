@@ -1,16 +1,21 @@
 # Voice Brain Engine Integration Guide
 
-Status: **`engine-v0.12.4` is the release candidate; `engine-v0.12.2` remains the published release.**
+Status: **`engine-v0.12.5` is the release candidate; `engine-v0.12.4` remains the published release.**
+Native accepted-work continuation is optional and adds no requirement to the real-time audio path.
+All durable waits bind their effective model/provider/effort settings, even without native progress;
+changing a bound profile requires restoring its settings or draining the original wait.
+See [persistent wiring and upgrade effects](operations.md#native-accepted-work-continuation-source-candidate)
+before enabling it; old pending waits stay assigned to their matching installed matrix.
 The candidate adds bounded, causal Codex CLI failure diagnostics while retaining bundle v4,
 cache-aware pricing, the optional async OpenAI-compatible HTTP client, and process-backed
 Claude/Codex usage accounting.
 It does not turn subscription CLI workers into a suitable low-latency voice hot path. Adopt only as
 the coherent current matrix below.
-Until publication, the product must remain on its verified prior tag. It adopts `engine-v0.12.4`
+Until publication, the product must remain on its verified prior tag. It adopts `engine-v0.12.5`
 only after verifying the complete release directory and running its own latency/cancellation canary. This replaces
 the historical June request/reply transcript.
 
-`engine-v0.12.4` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.12.5` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's coarse breaker around complete child
 workflows without changing the voice streaming boundary; a voice product only benefits when it
 delegates bounded non-streaming work to a child workflow. Verify the release directory and run the
@@ -36,17 +41,17 @@ transcript + session context
 
 ## Package Choice
 
-- `ai-workflow-engine==0.12.4` for the runtime and custom `LLMCallable`.
-- `ai-workflow-tools==0.7.3` for bounded non-streaming OpenAI-compatible calls or when using
+- `ai-workflow-engine==0.12.5` for the runtime and custom `LLMCallable`.
+- `ai-workflow-tools==0.7.4` for bounded non-streaming OpenAI-compatible calls or when using
   `CliAgentCapability`/console tools. Voice delta streaming still requires a product-injected
   streaming `LLMCallable`; CLI subscription
   workers are usually unsuitable for a low-latency conversational hot path.
-- `ai-workflow-viewer==0.4.3` in diagnostics, not the real-time audio path.
+- `ai-workflow-viewer==0.4.4` in diagnostics, not the real-time audio path.
 
-> **Candidate matrix:** `engine-v0.12.4` + `ai-workflow-tools==0.7.3` +
-> `ai-workflow-viewer==0.4.3`.
+> **Candidate matrix:** `engine-v0.12.5` + `ai-workflow-tools==0.7.4` +
+> `ai-workflow-viewer==0.4.4`.
 >
-> Do not install this matrix until `engine-v0.12.4` is cut.
+> Do not install this matrix until `engine-v0.12.5` is cut.
 
 The release makes node-context binding explicit for every node kind and advances the optional
 tools wheel for native Codex image attachment. Persisted schemas and voice workflow behavior are

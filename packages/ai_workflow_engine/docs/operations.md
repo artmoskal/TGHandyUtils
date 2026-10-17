@@ -79,7 +79,7 @@ Use a local wait only when the caller can retain the returned snapshot:
 ```
 
 The first run returns `requires_user_input` and `result.snapshot`. Resume with
-`engine.resume(definition_or_id, snapshot, event_payload)`. If the caller loses the snapshot, the
+`engine.resume(snapshot, event_payload)`. If the caller loses the snapshot, the
 engine cannot reconstruct it from an observation bundle.
 
 ## Durable Wait Lifecycle
@@ -101,7 +101,7 @@ engine suspension
 
 ### Product responsibilities
 
-- Implement persistent `WaitCoordinator` storage and pass the distinct-instance conformance kit
+- Use the supported `FileWaitCoordinator` below, or implement persistent `WaitCoordinator` storage and pass the distinct-instance conformance kit
   plus process-isolated transaction races against the real store. An in-process PASS cannot prove
   that participant state survives separate workers.
 - Persist the complete `WaitHandle`, including `registration_id`; `wait_id` is an index, not
@@ -146,6 +146,157 @@ The product should publish at least:
 
 A timeout callback is machine data (`timeout_to`), but the product clock must actually deliver it.
 The engine does not hide a timer thread or scheduling service.
+
+## Native Accepted-Work Continuation (Source Candidate)
+
+This opt-in path preserves validated work and the native machine position across interruption or
+worker loss. It does not reconstruct a run from traces or expose a second product resume loop.
+Unchanged simple workflows need no coordinator, checkpoint store or item gate.
+
+### Supported persistent composition
+
+```python
+from datetime import datetime, timezone
+from ai_workflow_engine import FileWaitCoordinator, JsonlCheckpointStore, WorkflowEngineBuilder
+
+clock = lambda: datetime.now(timezone.utc)
+coordinator = FileWaitCoordinator("/persistent/private/workflow-waits", clock=clock)
+progress = coordinator.checkpoint_store(
+    JsonlCheckpointStore("/persistent/private/workflow-waits/progress.jsonl")
+)
+builder = (WorkflowEngineBuilder()
+    .with_wait_coordinator(coordinator, clock=clock)
+    .with_checkpoint_store(progress))
+```
+
+All processes serving these runs must use the same durable, private POSIX filesystem directory.
+It must support `flock`, atomic replacement and `fsync`; this adapter is single-host, not a
+distributed lease service. Wait registration/snapshot/definition/receipt and claim transitions
+commit atomically under one file lock. Native progress writes use that **same** lock to validate
+the current claim/version before appending a cursor. Lease expiry permits atomic reclaim; it is
+not an extra execution timeout. Once reclaimed, the old version cannot write. Do not wire an unfenced raw store
+beside it for durable recovery. Other stores remain available through the existing ports, but
+must supply equivalent claim-transaction fencing; separate process-local locks are not sufficient.
+
+The JSON coordinator rewrites its wait table, and progress still appends/fsyncs full snapshots.
+`JsonlCheckpointStore.latest()` searches complete rows backward from the file tail, validating
+each newer row encountered until it finds the requested run. Corrupt/torn newer data is refused,
+never skipped for an older prefix. It does not audit unrelated older history: `list()` still
+reads and validates the complete history. Fresh/reopened processes need no cache or index;
+an older/missing run can still require scanning a long interleaved suffix. Use bounded run
+retention and a suitable storage adapter for larger installations; no constant-memory,
+cross-host or unlimited-history performance claim is made here. Retain an active run's
+complete private state until its lifecycle is terminal; deleting its current cursor cannot be
+repaired from public logs. Checkpoints contain validated structured outputs or integrity-bound
+references, not raw media, credentials or provider prose. Products own domain/ref validation before
+acceptance and storage access/retention. The engine checks its cursor, identities and content hash.
+
+### Declare acceptance and recovery, not a consumer scheduler
+
+For reusable fanout, declare `.fanout(..., item_gate="accept_item")`. Register `accept_item` as a
+deterministic capability: its input is `{index, input, result}` and its output is `"accept"`,
+`"interrupt"` or `"reject"`. It must validate domain quality and reference associations before
+accepting an `accepted` capability result. Partial/failed results are never reusable accepted items.
+An interruption stops queued dispatch; active siblings settle and commit independently. Continue
+restores accepted items in original input order and dispatches only unfinished items.
+`reject` is fail-fast too: it stops further dispatch, not just reuse of that item. To record an
+item-level domain failure and continue other items, return typed failure data in an `accepted`
+capability result and have the gate validate/accept that data; failed/partial capability results
+cannot be accepted by the gate.
+
+Express quota/capacity handling as a declared branch to a durable wait. Persist the whole handle,
+then explicitly call `engine.deliver_wait_event(handle, WaitEvent(...))`; no quota reset is guessed
+and no background retry is started. Publication failure can use a separate declared wait/branch
+back to publication, without repeating accepted review/validation/final stages.
+
+For recovery during the **first** work segment, declare an initial durable admission wait and
+persist its handle before dispatch. Recovery redelivers the same accepted event after its lease
+expires; the engine owns cursor selection and registration reuse, including loss just after the
+next wait was committed. Merely capturing an unclaimed initial run does not create a recovery claim.
+
+`CapabilitySpec.recovery` defaults to `"never"`. An unfinished invocation after process loss is
+unknown, not failed-with-no-effects. Declare `"safe_retry"` or `"idempotent"` before dispatch when
+that promise is true. Idempotent handlers receive stable `context.metadata["work_idempotency"]`.
+This does not make external effects exactly-once; the external system must honor the key.
+
+Ordinary Continue retains the same run, input, goal, resolved provider/model/effort, declared
+capability contracts and accepted results. It intersects persisted/current numeric limits and
+subtracts measured active duration from the effective total timeout; suspended hours are excluded.
+Known usage/cost/tokens and explicit missing/unknown usage survive recovery. Uncommitted duration
+is not charged as a full capability timeout or silently treated as zero. If unknown history makes
+the original time/USD remainder unprovable, Continue refuses retryably before claiming/dispatch;
+it does not terminalize accepted work or grant a fresh allowance.
+
+An `accounting_unknown` refusal exposes a typed `AccountingUncertainty` description: exact
+unknown event IDs, run/wait/registration/event identity, progress revision/digest and next claim
+version, plus whether active time and/or cost is unknown. **Ordinary Continue is never consent.**
+Only after an explicit caller decision accepting that exact uncertainty may the caller pass the
+description (model or JSON dict) to the SAME public door:
+
+```python
+# accepted_description comes from a separate, explicit consent step. Do not
+# automatically copy a refusal into this argument or retry in a loop.
+outcome = await engine.deliver_wait_event(
+    handle, event, acknowledge_uncertainty=accepted_description,
+)
+```
+
+The engine checks the complete scope before claim and again against native progress after claim.
+A stale/wrong description refuses retryably; a post-claim race leaves the wait claimed, not failed.
+After lease expiry obtain a fresh description, rather than replaying the stale acknowledgement.
+Duplicate/concurrent deliveries still have one execution owner. Unknown rows remain unchanged;
+`result.usage.accounting_acknowledgements` retains accepted descriptions as **audit only**, with
+`historical_totals_uncertain=True`. This is neither reconciliation nor proof of the historical
+total, zero usage, a new allowance, or permission to repeat unsafe effects. Known cumulative cost,
+calls and measured active time still enforce the original persisted/current minimum ceilings.
+Only the exact acknowledged unknown IDs are allowed through the current delivery's accounting
+guard; newly unknown usage is refused. A later delivery requires fresh explicit consent even when
+an earlier receipt is present. Feature availability does not activate it for any consumer or
+settle the user's real-use accounting policy.
+
+Opaque nested-child suspension/recovery remains unsupported and fails explicitly: a committed
+parent result can be reused, but a crash inside its unfinished child cannot silently replay unknown
+descendant effects. Declare the required
+sub-units at top level (sequential nodes or gated fanout), followed by reconciliation/aggregation,
+independent validation, finalization and publication. The complete flat expression—not capture
+counts—must preserve every sub-unit and reference association in ordinary and recovered results.
+
+### Upgrade and refusal effects
+
+This candidate adds fields to serialized definitions, including empty `execution_bindings` and
+node `item_gate`. Consequently **all pre-upgrade wait definition digests change**, even ordinary
+human/approval waits without model bindings. Wrong/missing-release delivery returns a typed
+`refusal_reason="definition_mismatch"`, `retryable=True` **before claiming**. The old record,
+receipt, accepted event and attempt count remain intact. Drain those waits with their matching
+historical installed matrix, or keep that matrix assigned to them; use the new release for new runs.
+If a live lease expires between that advisory check and atomic reclaim, the claimed record is
+checked again before resume. A mismatch still refuses retryably without failing the wait; this
+race consumes a claim attempt and matching code can reclaim the same event after the lease lapses.
+There is no implicit state importer or compatibility bridge. Other retryable native-progress
+refusals distinguish unavailable/corrupt progress, unknown accounting and unsafe/stale recovery.
+
+Effective model/provider/effort profile bindings apply to **all durable waits**, even without a
+progress store. Changing a bound profile while waiting refuses delivery until matching settings
+are restored or the wait is drained on its original configuration. Opt-in native progress does
+not make this durable-wait identity rule optional.
+
+Before enabling a progress store for an existing deployment, drain saved local suspensions or
+keep them assigned to an engine without a store. Store-backed local resume requires its committed
+journal row; a pre-store local snapshot has none and is refused, not implicitly imported.
+
+Public snapshots stay `v0.11`, wait records `wait-v2`; private compiled progress is
+`compiled-progress-v1`, checksummed and bound to the run/input/goal/definition. A missing, corrupt,
+torn or conflicting latest cursor refuses loudly; it never falls back to an older accepted prefix.
+The public local-resume door accepts a genuine committed local suspension, not an ordinary-work
+cursor read from the private store. Storage access alone is not authority to bypass a durable claim.
+
+Producer proof: `tests/test_durable_continuation.py` drives public run/claimed-delivery doors in
+fresh OS processes through the supported adapter. It includes real process loss, stale writers,
+registration/outcome commit boundaries, order/identity/quality/accounting and final publication.
+This deterministic proof does not claim actual provider savings or consumer live acceptance.
+Products still qualify their complete installed-wheel workflow. Domain prompts, rubrics, item
+schemas, quality/reference validation and publication adapters stay product-owned; retire only
+the old product scheduler/resume/accepted-work replay mechanics once that qualification passes.
 
 ## Observation Lifecycle
 
@@ -305,7 +456,7 @@ An engine release is ready only when:
 Framework requests and post-adoption feedback close through
 [`extension-lifecycle.md`](extension-lifecycle.md).
 
-## Release Artifacts And Verification (v0.12.2)
+## Release Artifacts And Verification (v0.12.5)
 
 Two roles, two identities. A consumer NEVER rebuilds as verification: the **annotated tag identifies
 source**, while the **published release directory identifies artifact bytes**. A release tag
@@ -347,17 +498,17 @@ Create the annotated tag with the exact source-only format enforced by `tagged_s
 copy test counts, smoke results, wheel hashes, or other dynamic evidence into the annotation:
 
 ```bash
-TAG=engine-v0.12.2
+TAG=engine-v0.12.5
 SOURCE="$(git rev-parse HEAD)"
 git tag -a "$TAG" \
   -m "$TAG" \
   -m "Source: $SOURCE" \
-  -m "Matrix: ai-workflow-engine 0.12.2 / ai-workflow-tools 0.7.1 / ai-workflow-viewer 0.4.1" \
+  -m "Matrix: ai-workflow-engine 0.12.5 / ai-workflow-tools 0.7.4 / ai-workflow-viewer 0.4.4" \
   -m "Artifact bytes and gate evidence are identified only by the verified release directory."
 ```
 
 ```bash
-TAG=engine-v0.12.2
+TAG=engine-v0.12.5
 BUILD_A=/tmp/engine-build-a
 BUILD_B=/tmp/engine-build-b
 GATE=/tmp/engine-gate
@@ -394,21 +545,21 @@ PYTHONPATH="$(dirname "$IDENTITY")" "$BUILDER_PYTHON" -c \
   --log "$OUT/smoke.log" --cwd "$GATE" --timeout-s 900 -- \
   "$BUILDER_PYTHON" "$TOOL" smoke-installed --venv-dir "$OUT/smoke-venv" \
   --work-dir "$OUT/smoke-work" \
-  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.2-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.1-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.1-py3-none-any.whl"
+  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.5-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.4-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.4-py3-none-any.whl"
 
 "$BUILDER_PYTHON" "$TOOL" assemble --repo "$BUILD_A" --tag "$TAG" \
   --bundle-dir "$OUT/bundle" --uri-base "file:///approved-cache/$TAG/" \
   --build-evidence "$OUT/build.json" --second-build-evidence "$OUT/build-b.json" \
   --test-evidence "$OUT/test.json" \
   --smoke-evidence "$OUT/smoke.json" \
-  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.2-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.1-py3-none-any.whl" \
-  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.1-py3-none-any.whl" \
-  --second-wheel "$OUT/wheels-b/ai_workflow_engine-0.12.2-py3-none-any.whl" \
-  --second-wheel "$OUT/wheels-b/ai_workflow_tools-0.7.1-py3-none-any.whl" \
-  --second-wheel "$OUT/wheels-b/ai_workflow_viewer-0.4.1-py3-none-any.whl"
+  --wheel "$OUT/wheels-a/ai_workflow_engine-0.12.5-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_tools-0.7.4-py3-none-any.whl" \
+  --wheel "$OUT/wheels-a/ai_workflow_viewer-0.4.4-py3-none-any.whl" \
+  --second-wheel "$OUT/wheels-b/ai_workflow_engine-0.12.5-py3-none-any.whl" \
+  --second-wheel "$OUT/wheels-b/ai_workflow_tools-0.7.4-py3-none-any.whl" \
+  --second-wheel "$OUT/wheels-b/ai_workflow_viewer-0.4.4-py3-none-any.whl"
 "$BUILDER_PYTHON" "$TOOL" verify-bundle --dir "$OUT/bundle"
 ```
 
@@ -532,10 +683,10 @@ another previously trusted source, place them together, and use that trusted ver
 invoking `pip`:
 
 ```bash
-BUNDLE=/path/to/downloaded/engine-v0.12.2
-TRUSTED=/path/to/trusted/engine-v0.12.2-verifier
+BUNDLE=/path/to/downloaded/engine-v0.12.5
+TRUSTED=/path/to/trusted/engine-v0.12.5-verifier
 python3 "$TRUSTED/release_artifacts.py" verify-bundle --dir "$BUNDLE"
-python -m pip install "$BUNDLE/ai_workflow_engine-0.12.2-py3-none-any.whl"
+python -m pip install "$BUNDLE/ai_workflow_engine-0.12.5-py3-none-any.whl"
 ```
 
 The verifier requires the exact manifest inventory, safely refuses traversal/symlink/FIFO/device

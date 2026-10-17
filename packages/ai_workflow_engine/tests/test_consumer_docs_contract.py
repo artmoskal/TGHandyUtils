@@ -60,7 +60,13 @@ def test_documented_wait_delivery_and_compensation_match_current_contract():
     from ai_workflow_engine.waits import InMemoryWaitCoordinator, WaitCoordinator
 
     delivery = inspect.signature(WorkflowEngine.deliver_wait_event)
-    assert list(delivery.parameters) == ["self", "handle", "event"]
+    assert list(delivery.parameters) == ["self", "handle", "event", "acknowledge_uncertainty"]
+    acknowledgement = delivery.parameters["acknowledge_uncertainty"]
+    assert acknowledgement.kind is inspect.Parameter.KEYWORD_ONLY
+    assert acknowledgement.default is None, "ordinary Continue must never imply consent"
+    from ai_workflow_engine import AccountingUncertainty
+    from typing import get_args, get_type_hints
+    assert AccountingUncertainty in get_args(get_type_hints(WorkflowEngine.deliver_wait_event)["acknowledge_uncertainty"])
     assert "deliver_wait_event(handle, event)" in SLACKAZZ_DOC
     assert "deliver_wait_event(wait_id" not in SLACKAZZ_DOC
 

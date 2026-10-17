@@ -31,7 +31,7 @@ if TYPE_CHECKING:
     from ai_workflow_engine.prompt_rendering import PromptRenderService
 
 from ai_workflow_engine.config_loader import ObservationConfig, WorkflowConfigBundle, load_workflow_config
-from ai_workflow_engine.wait_contract import WaitDeliveryOutcome
+from ai_workflow_engine.wait_contract import AccountingUncertainty, WaitDeliveryOutcome
 from ai_workflow_engine.engine.capabilities import (
     CapabilityRegistry,
     CapabilityRuntime,
@@ -220,6 +220,7 @@ class WorkflowEngine:
         # Executor shares the live registry so per-node model bindings resolve + validate there.
         self.executor.model_profiles = self.model_profiles
         self.checkpoint_store = checkpoint_store
+        self.executor.checkpoint_store = checkpoint_store
         self.config = config
         self.default_profile = default_profile
         self.prompt_root = prompt_root
@@ -228,7 +229,10 @@ class WorkflowEngine:
         self._profiles: Dict[str, WorkflowProfile] = {}
         self._plans: Dict[str, RuntimePlan] = {}
 
-    async def deliver_wait_event(self, handle: Any, event: Any) -> WaitDeliveryOutcome:
+    async def deliver_wait_event(
+        self, handle: Any, event: Any, *,
+        acknowledge_uncertainty: AccountingUncertainty | dict[str, Any] | None = None,
+    ) -> WaitDeliveryOutcome:
         """W3.2: the ONE public door for durable continuation (signal or timeout).
 
         v0.11.6 (C1): delivery is HANDLE-BOUND. The caller presents the complete
@@ -244,6 +248,12 @@ class WorkflowEngine:
         from ai_workflow_engine.wait_contract import WaitHandle as _WaitHandle
         from ai_workflow_engine.waits import _stored_model_data
 
+        if acknowledge_uncertainty is not None:
+            acknowledge_uncertainty = AccountingUncertainty.model_validate(
+                _stored_model_data(acknowledge_uncertainty)
+            )
+            if self.checkpoint_store is None:
+                raise ValueError("uncertainty acknowledgement requires native claim-fenced progress")
         if isinstance(handle, _WaitHandle):
             # Boundary revalidation from the COMPLETE raw representation: a
             # model_copy(update=...) forgery (hidden extras included) dies here, before
@@ -286,11 +296,33 @@ class WorkflowEngine:
                 "engine exposed, unmodified"
             )
         current = self.workflows.get(record.workflow_id)
+        if current is not None:
+            # Re-resolve effective aliases NOW, including in-process configuration
+            # changes while suspended. A stale registration-time fingerprint must
+            # never permit changed model/effort dispatch under the old wait claim.
+            current = self._resolve(current)
         current_digest = current.definition_digest() if current is not None else None
-        outcome = await runtime.deliver(handle, event, current_digest=current_digest)
+
+        def preflight(snapshot_json, delivery):
+            from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+            snapshot = MachineSnapshot.model_validate_json(snapshot_json)
+            context = self._run_context_for(current, goal=snapshot.goal)
+            CompiledProgressJournal(self.checkpoint_store).recovery_snapshot(
+                current, snapshot, delivery, limits=context.limits,
+                acknowledgement=acknowledge_uncertainty,
+            )
+
+        outcome = await runtime.deliver(
+            handle, event, current_digest=current_digest,
+            preflight=preflight if self.checkpoint_store is not None and current is not None else None,
+            acknowledge_uncertainty=acknowledge_uncertainty,
+        )
         from ai_workflow_engine import segment_lifecycle  # call-time (F1.1)
 
         observation_on = self.observation is not None and self.observation.enabled
+        if outcome.retryable:
+            outcome = outcome.model_copy(update={"terminal_observation": "skipped"})
         if outcome.kind == "executed":
             if not observation_on or record.origin_segment_index is None:
                 outcome = outcome.model_copy(update={"terminal_observation": "skipped"})
@@ -475,6 +507,7 @@ class WorkflowEngine:
                 f"workflow '{definition.workflow_id}' references unknown model profile(s): "
                 f"{', '.join(unknown_profiles)} (registered: {sorted(self.model_profiles) or 'none'})"
             )
+        definition = self._bind_definition(definition)
         existing = self.workflows.get(definition.workflow_id)
         if existing is not None and existing.definition_digest() != definition.definition_digest():
             # B-post1: a changed same-id definition invalidates the cached runtime plan too —
@@ -707,6 +740,7 @@ class WorkflowEngine:
         registered on this engine (loud KeyError otherwise).
         """
 
+        validated_acknowledgement = None
         if isinstance(snapshot, str):
             snapshot = MachineSnapshot.model_validate_json(snapshot)
         else:
@@ -719,6 +753,8 @@ class WorkflowEngine:
             raise KeyError(
                 f"Unknown workflow: {snapshot.workflow_id} — register it before resuming"
             )
+        if self.checkpoint_store is not None and goal is None:
+            definition = self._resolve(definition)
         if snapshot.durable_wait_id:
             # W3R.1: a durable suspension has ONE door — deliver_wait_event. Raw snapshot
             # bytes (from the coordinator or product storage) must not re-enter execution
@@ -743,6 +779,25 @@ class WorkflowEngine:
                     "persisted WaitHandle; direct "
                     "resume would bypass claim, deduplication, leases, and attempt bounds"
                 )
+            if self.checkpoint_store is not None and goal is None:
+                from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+                candidate_acknowledgement = (
+                    AccountingUncertainty.model_validate(delivery["acknowledge_uncertainty"])
+                    if delivery.get("acknowledge_uncertainty") is not None else None
+                )
+                snapshot = CompiledProgressJournal(self.checkpoint_store).recovery_snapshot(
+                    definition, snapshot, delivery,
+                    limits=self._run_context_for(definition, goal=snapshot.goal).limits,
+                    acknowledgement=candidate_acknowledgement,
+                )
+                # Only a successfully validated current claim may enter the
+                # execution-only budget scope. Persisted audit is not authority.
+                validated_acknowledgement = candidate_acknowledgement
+        elif self.checkpoint_store is not None and goal is None:
+            from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+            CompiledProgressJournal(self.checkpoint_store).validate_local_resume(definition, snapshot)
         # B-post3 (strict override rule): resume continues the ORIGINAL run identity — goal,
         # constraints, user, delivery target, metadata, and run-id lineage all come from the
         # snapshot. Forking the context is a DELIBERATE act: pass a full replacement ``goal=``.
@@ -768,6 +823,14 @@ class WorkflowEngine:
             execution=execution,
         )
         if not forked:
+            if self.checkpoint_store is not None:
+                from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+                limits = CompiledProgressJournal(self.checkpoint_store).remaining_limits(
+                    snapshot.run_context.workflow_id, context.limits,
+                )
+                plan = context.plan.model_copy(update={"limits": limits}) if context.plan is not None else None
+                context = context.model_copy(update={"limits": limits, "plan": plan})
             persisted_timeout_s = snapshot.run_timeout_s
             if persisted_timeout_s is not None:
                 current_timeout_s = context.limits.timeout_s
@@ -847,9 +910,12 @@ class WorkflowEngine:
         # commit fact for the disk to disagree with — finalize IS the commit (readers
         # treat attempt-less segments as committed). Only DURABLE attempts carry a
         # commit marker, written by deliver_wait_event AFTER terminalization.
-        return await self.executor.resume(
-            definition, snapshot, event_payload, context, observation_bundle=observation_bundle
-        )
+        from ai_workflow_engine.budget import _accounting_acknowledgement_scope
+
+        with _accounting_acknowledgement_scope(validated_acknowledgement):
+            return await self.executor.resume(
+                definition, snapshot, event_payload, context, observation_bundle=observation_bundle
+            )
 
     def _run_context_for(
         self,
@@ -919,8 +985,20 @@ class WorkflowEngine:
         )
 
     # ---------------------------------------------------------------- internals
+    def _bind_definition(self, definition: WorkflowDefinition) -> WorkflowDefinition:
+        from ai_workflow_engine.model_binding import execution_binding_fingerprints
+
+        bindings = execution_binding_fingerprints(
+            definition, self.model_profiles, self.workflows,
+            self.registry if self.checkpoint_store is not None else None,
+        )
+        if bindings == definition.execution_bindings:
+            return definition
+        return definition.model_copy(update={"execution_bindings": bindings})
+
     def _resolve(self, workflow: Union[str, WorkflowDefinition]) -> WorkflowDefinition:
         if isinstance(workflow, WorkflowDefinition):
+            workflow = self._bind_definition(workflow)
             # Register on first sight; on re-registration with the SAME id but DIFFERENT
             # content, REPLACE everywhere (workflows, plan cache, subworkflow registry +
             # compiled-graph eviction inside register_subworkflow) — the registries must
@@ -942,7 +1020,7 @@ class WorkflowEngine:
             self.executor.register_subworkflow(workflow)
             return workflow
         try:
-            return self.workflows[workflow]
+            return self._resolve(self.workflows[workflow])
         except KeyError as exc:
             raise KeyError(f"Unknown workflow: {workflow}") from exc
 

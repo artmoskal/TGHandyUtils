@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
-__all__ = ["WAIT_STATUSES", "WaitStatus", "WaitDeliveryOutcome", "WaitHandle"]
+__all__ = ["WAIT_STATUSES", "WaitStatus", "WaitDeliveryOutcome", "WaitHandle", "AccountingUncertainty"]
 
 # C5: closed processing lifecycle — no "expired"/"overdue" terminal states.
 WAIT_STATUSES = ("pending", "claimed", "completed", "failed", "cancelled")
@@ -46,6 +46,36 @@ class WaitHandle(BaseModel):
         return value
 
 
+class AccountingUncertainty(BaseModel):
+    """Exact loss description, not a budget grant or reconciliation.
+
+    Passing this explicitly to delivery acknowledges ONLY these unknown events
+    at this progress/claim revision. Persisted receipts are audit, never authority
+    for a later delivery. Historical totals remain uncertain after acceptance.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    run_id: str = Field(min_length=1)
+    wait_id: str = Field(min_length=1)
+    registration_id: str = Field(min_length=1)
+    event_id: str = Field(min_length=1)
+    claim_version: int = Field(strict=True, ge=1)
+    progress_revision: int = Field(strict=True, ge=0)
+    progress_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    unknown_event_ids: tuple[str, ...] = Field(min_length=1)
+    unknown_active_time: bool
+    unknown_cost: bool
+    historical_totals_uncertain: Literal[True] = True
+
+    @field_validator("unknown_event_ids")
+    @classmethod
+    def _exact_event_set(cls, value: tuple[str, ...]) -> tuple[str, ...]:
+        if any(not item.strip() for item in value) or tuple(sorted(set(value))) != value:
+            raise ValueError("unknown event identities must be nonblank, unique and sorted")
+        return value
+
+
 class WaitDeliveryOutcome(BaseModel):
     """Typed result of the public durable-wait delivery door.
 
@@ -69,6 +99,12 @@ class WaitDeliveryOutcome(BaseModel):
     resolution_kind: Optional[Literal["signal", "timeout"]] = None
     wait_status: str
     detail: str = ""
+    refusal_reason: Optional[Literal[
+        "definition_mismatch", "progress_unavailable", "accounting_unknown",
+        "unsafe_recovery", "stale_claim",
+    ]] = None
+    retryable: bool = False
+    accounting_uncertainty: Optional[AccountingUncertainty] = None
     run_result: Optional[Any] = None
     terminal_observation: Optional[Literal["recorded", "failed", "skipped"]] = None
     attempt: Optional[int] = None

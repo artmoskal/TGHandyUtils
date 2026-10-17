@@ -15,7 +15,7 @@ python packages/ai_workflow_engine/docs/examples/durable_wait.py
 |---|---|---|
 | [`minimal_step.py`](minimal_step.py) | One typed deterministic capability through `engine.run` | Nothing optional |
 | [`observed_workflow.py`](observed_workflow.py) | Config-first bundle lifecycle and standalone group reader | `ai-workflow-viewer` |
-| [`durable_wait.py`](durable_wait.py) | Explicit timeout route, coordinator registration, signal delivery, grouped completion | Wait coordinator + observation |
+| [`durable_wait.py`](durable_wait.py) | Explicit timeout route, supported file persistence/claim-fenced progress, signal delivery, grouped completion | File wait coordinator + native progress + observation |
 
 These are framework examples, not product templates. Product-specific graph shapes and acceptance
 gates live in the handoffs one directory above.

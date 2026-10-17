@@ -65,7 +65,7 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
         # parent partial even without a hard failure — the incomplete work is never hidden.
         if failures and not (accepted or partials):
             status = "failed"
-        elif failures or partials:
+        elif failures or partials or len(results) != len(items):
             status = "partial"
         else:
             status = "accepted"
@@ -86,6 +86,8 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
             },
         )
         update = services.record(state, node, combined, attempts=1, input_payload=items)
+        if node.item_gate:
+            update["fanout_progress"] = state["fanout_progress"]
         services.runtime.trace_sink.record(
             WorkflowTraceEvent(
                 node=node.id,

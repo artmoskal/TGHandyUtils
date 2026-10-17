@@ -1,5 +1,6 @@
 {
   "exports": {
+    "AccountingUncertainty": "export",
     "AgentCapability": "export",
     "AgentEpisodePlanner": "export",
     "AgentMemory": "export",
@@ -42,6 +43,7 @@
     "ExternalWriteResult": "export",
     "Fallback": "export",
     "FanoutFlowNode": "export",
+    "FileWaitCoordinator": "export",
     "FlowArtifact": "export",
     "FlowAuthorRequest": "export",
     "FlowNode": "export",
@@ -211,6 +213,83 @@
     "strip_think_tags": "export"
   },
   "schemas": {
+    "AccountingUncertainty": {
+      "additionalProperties": false,
+      "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
+      "properties": {
+        "claim_version": {
+          "minimum": 1,
+          "title": "Claim Version",
+          "type": "integer"
+        },
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "historical_totals_uncertain": {
+          "const": true,
+          "default": true,
+          "title": "Historical Totals Uncertain",
+          "type": "boolean"
+        },
+        "progress_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Progress Digest",
+          "type": "string"
+        },
+        "progress_revision": {
+          "minimum": 0,
+          "title": "Progress Revision",
+          "type": "integer"
+        },
+        "registration_id": {
+          "minLength": 1,
+          "title": "Registration Id",
+          "type": "string"
+        },
+        "run_id": {
+          "minLength": 1,
+          "title": "Run Id",
+          "type": "string"
+        },
+        "unknown_active_time": {
+          "title": "Unknown Active Time",
+          "type": "boolean"
+        },
+        "unknown_cost": {
+          "title": "Unknown Cost",
+          "type": "boolean"
+        },
+        "unknown_event_ids": {
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Unknown Event Ids",
+          "type": "array"
+        },
+        "wait_id": {
+          "minLength": 1,
+          "title": "Wait Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "run_id",
+        "wait_id",
+        "registration_id",
+        "event_id",
+        "claim_version",
+        "progress_revision",
+        "progress_digest",
+        "unknown_event_ids",
+        "unknown_active_time",
+        "unknown_cost"
+      ],
+      "title": "AccountingUncertainty",
+      "type": "object"
+    },
     "AgentRunRequest": {
       "description": "Request to run one bounded agent episode.",
       "properties": {
@@ -640,6 +719,83 @@
     },
     "CapabilityContext": {
       "$defs": {
+        "AccountingUncertainty": {
+          "additionalProperties": false,
+          "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
+          "properties": {
+            "claim_version": {
+              "minimum": 1,
+              "title": "Claim Version",
+              "type": "integer"
+            },
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "historical_totals_uncertain": {
+              "const": true,
+              "default": true,
+              "title": "Historical Totals Uncertain",
+              "type": "boolean"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "registration_id": {
+              "minLength": 1,
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "run_id": {
+              "minLength": 1,
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unknown_active_time": {
+              "title": "Unknown Active Time",
+              "type": "boolean"
+            },
+            "unknown_cost": {
+              "title": "Unknown Cost",
+              "type": "boolean"
+            },
+            "unknown_event_ids": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Unknown Event Ids",
+              "type": "array"
+            },
+            "wait_id": {
+              "minLength": 1,
+              "title": "Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "wait_id",
+            "registration_id",
+            "event_id",
+            "claim_version",
+            "progress_revision",
+            "progress_digest",
+            "unknown_event_ids",
+            "unknown_active_time",
+            "unknown_cost"
+          ],
+          "title": "AccountingUncertainty",
+          "type": "object"
+        },
         "CriticismEnvelope": {
           "description": "Evaluator criticism used for repair/retry/retrace prompts.",
           "properties": {
@@ -1860,6 +2016,13 @@
         "WorkflowUsageSummary": {
           "description": "Aggregated usage/cost view for one workflow run.",
           "properties": {
+            "accounting_acknowledgements": {
+              "items": {
+                "$ref": "#/$defs/AccountingUncertainty"
+              },
+              "title": "Accounting Acknowledgements",
+              "type": "array"
+            },
             "events": {
               "items": {
                 "$ref": "#/$defs/WorkflowUsageEvent"
@@ -2167,6 +2330,16 @@
           ],
           "default": null,
           "title": "Output Schema Name"
+        },
+        "recovery": {
+          "default": "never",
+          "enum": [
+            "never",
+            "safe_retry",
+            "idempotent"
+          ],
+          "title": "Recovery",
+          "type": "string"
         },
         "side_effects": {
           "items": {
@@ -4503,6 +4676,83 @@
     },
     "NodeExecutionState": {
       "$defs": {
+        "AccountingUncertainty": {
+          "additionalProperties": false,
+          "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
+          "properties": {
+            "claim_version": {
+              "minimum": 1,
+              "title": "Claim Version",
+              "type": "integer"
+            },
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "historical_totals_uncertain": {
+              "const": true,
+              "default": true,
+              "title": "Historical Totals Uncertain",
+              "type": "boolean"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "registration_id": {
+              "minLength": 1,
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "run_id": {
+              "minLength": 1,
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unknown_active_time": {
+              "title": "Unknown Active Time",
+              "type": "boolean"
+            },
+            "unknown_cost": {
+              "title": "Unknown Cost",
+              "type": "boolean"
+            },
+            "unknown_event_ids": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Unknown Event Ids",
+              "type": "array"
+            },
+            "wait_id": {
+              "minLength": 1,
+              "title": "Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "wait_id",
+            "registration_id",
+            "event_id",
+            "claim_version",
+            "progress_revision",
+            "progress_digest",
+            "unknown_event_ids",
+            "unknown_active_time",
+            "unknown_cost"
+          ],
+          "title": "AccountingUncertainty",
+          "type": "object"
+        },
         "CapabilityContext": {
           "description": "Context passed into a capability invocation.",
           "properties": {
@@ -5734,6 +5984,18 @@
               "default": null,
               "title": "Item Capability"
             },
+            "item_gate": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Item Gate"
+            },
             "kind": {
               "default": "step",
               "title": "Kind",
@@ -6242,6 +6504,13 @@
         "WorkflowUsageSummary": {
           "description": "Aggregated usage/cost view for one workflow run.",
           "properties": {
+            "accounting_acknowledgements": {
+              "items": {
+                "$ref": "#/$defs/AccountingUncertainty"
+              },
+              "title": "Accounting Acknowledgements",
+              "type": "array"
+            },
             "events": {
               "items": {
                 "$ref": "#/$defs/WorkflowUsageEvent"
@@ -8752,9 +9021,99 @@
       "type": "object"
     },
     "WaitDeliveryOutcome": {
+      "$defs": {
+        "AccountingUncertainty": {
+          "additionalProperties": false,
+          "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
+          "properties": {
+            "claim_version": {
+              "minimum": 1,
+              "title": "Claim Version",
+              "type": "integer"
+            },
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "historical_totals_uncertain": {
+              "const": true,
+              "default": true,
+              "title": "Historical Totals Uncertain",
+              "type": "boolean"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "registration_id": {
+              "minLength": 1,
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "run_id": {
+              "minLength": 1,
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unknown_active_time": {
+              "title": "Unknown Active Time",
+              "type": "boolean"
+            },
+            "unknown_cost": {
+              "title": "Unknown Cost",
+              "type": "boolean"
+            },
+            "unknown_event_ids": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Unknown Event Ids",
+              "type": "array"
+            },
+            "wait_id": {
+              "minLength": 1,
+              "title": "Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "wait_id",
+            "registration_id",
+            "event_id",
+            "claim_version",
+            "progress_revision",
+            "progress_digest",
+            "unknown_event_ids",
+            "unknown_active_time",
+            "unknown_cost"
+          ],
+          "title": "AccountingUncertainty",
+          "type": "object"
+        }
+      },
       "additionalProperties": false,
       "description": "Typed result of the public durable-wait delivery door.\n\nThis DTO lives in the small wait contract leaf so API introspection never needs to\nimport the durable runtime implementation. ``run_result`` is a WorkflowRunResult for\nexecuted deliveries, kept as ``Any`` to preserve the leaf dependency direction.",
       "properties": {
+        "accounting_uncertainty": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AccountingUncertainty"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "attempt": {
           "anyOf": [
             {
@@ -8785,6 +9144,25 @@
           "title": "Kind",
           "type": "string"
         },
+        "refusal_reason": {
+          "anyOf": [
+            {
+              "enum": [
+                "definition_mismatch",
+                "progress_unavailable",
+                "accounting_unknown",
+                "unsafe_recovery",
+                "stale_claim"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Refusal Reason"
+        },
         "resolution_kind": {
           "anyOf": [
             {
@@ -8800,6 +9178,11 @@
           ],
           "default": null,
           "title": "Resolution Kind"
+        },
+        "retryable": {
+          "default": false,
+          "title": "Retryable",
+          "type": "boolean"
         },
         "run_result": {
           "anyOf": [
@@ -10646,6 +11029,18 @@
               "default": null,
               "title": "Item Capability"
             },
+            "item_gate": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Item Gate"
+            },
             "kind": {
               "default": "step",
               "title": "Kind",
@@ -10840,6 +11235,13 @@
         "entry": {
           "title": "Entry",
           "type": "string"
+        },
+        "execution_bindings": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Execution Bindings",
+          "type": "object"
         },
         "limits": {
           "anyOf": [
@@ -11284,6 +11686,18 @@
           ],
           "default": null,
           "title": "Item Capability"
+        },
+        "item_gate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Item Gate"
         },
         "kind": {
           "default": "step",
@@ -11890,6 +12304,83 @@
     },
     "WorkflowRunResult": {
       "$defs": {
+        "AccountingUncertainty": {
+          "additionalProperties": false,
+          "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
+          "properties": {
+            "claim_version": {
+              "minimum": 1,
+              "title": "Claim Version",
+              "type": "integer"
+            },
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "historical_totals_uncertain": {
+              "const": true,
+              "default": true,
+              "title": "Historical Totals Uncertain",
+              "type": "boolean"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "registration_id": {
+              "minLength": 1,
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "run_id": {
+              "minLength": 1,
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unknown_active_time": {
+              "title": "Unknown Active Time",
+              "type": "boolean"
+            },
+            "unknown_cost": {
+              "title": "Unknown Cost",
+              "type": "boolean"
+            },
+            "unknown_event_ids": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Unknown Event Ids",
+              "type": "array"
+            },
+            "wait_id": {
+              "minLength": 1,
+              "title": "Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "wait_id",
+            "registration_id",
+            "event_id",
+            "claim_version",
+            "progress_revision",
+            "progress_digest",
+            "unknown_event_ids",
+            "unknown_active_time",
+            "unknown_cost"
+          ],
+          "title": "AccountingUncertainty",
+          "type": "object"
+        },
         "MachineSnapshot": {
           "additionalProperties": false,
           "description": "Complete, restorable position of a suspended workflow run (current line only).\n\nv0.11 clean contract (manifest row M6): the schema is versioned and CLOSED \u2014 unknown keys are\nrejected, the capturing run's identity (goal/run_context) is REQUIRED, and pre-v0.11 persisted\nsnapshots fail with an actionable unsupported-version error instead of being half-read.\nHistorical data is inspected with its matching historical tag; the current engine has no\nimporter.",
@@ -13055,6 +13546,13 @@
         "WorkflowUsageSummary": {
           "description": "Aggregated usage/cost view for one workflow run.",
           "properties": {
+            "accounting_acknowledgements": {
+              "items": {
+                "$ref": "#/$defs/AccountingUncertainty"
+              },
+              "title": "Accounting Acknowledgements",
+              "type": "array"
+            },
             "events": {
               "items": {
                 "$ref": "#/$defs/WorkflowUsageEvent"
@@ -13839,6 +14337,83 @@
     },
     "WorkflowUsageSummary": {
       "$defs": {
+        "AccountingUncertainty": {
+          "additionalProperties": false,
+          "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
+          "properties": {
+            "claim_version": {
+              "minimum": 1,
+              "title": "Claim Version",
+              "type": "integer"
+            },
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "historical_totals_uncertain": {
+              "const": true,
+              "default": true,
+              "title": "Historical Totals Uncertain",
+              "type": "boolean"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "registration_id": {
+              "minLength": 1,
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "run_id": {
+              "minLength": 1,
+              "title": "Run Id",
+              "type": "string"
+            },
+            "unknown_active_time": {
+              "title": "Unknown Active Time",
+              "type": "boolean"
+            },
+            "unknown_cost": {
+              "title": "Unknown Cost",
+              "type": "boolean"
+            },
+            "unknown_event_ids": {
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1,
+              "title": "Unknown Event Ids",
+              "type": "array"
+            },
+            "wait_id": {
+              "minLength": 1,
+              "title": "Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "run_id",
+            "wait_id",
+            "registration_id",
+            "event_id",
+            "claim_version",
+            "progress_revision",
+            "progress_digest",
+            "unknown_event_ids",
+            "unknown_active_time",
+            "unknown_cost"
+          ],
+          "title": "AccountingUncertainty",
+          "type": "object"
+        },
         "NormalizedTokenUsage": {
           "additionalProperties": false,
           "description": "Provider-independent quantities with the provider's raw counters retained.",
@@ -14308,6 +14883,13 @@
       },
       "description": "Aggregated usage/cost view for one workflow run.",
       "properties": {
+        "accounting_acknowledgements": {
+          "items": {
+            "$ref": "#/$defs/AccountingUncertainty"
+          },
+          "title": "Accounting Acknowledgements",
+          "type": "array"
+        },
         "events": {
           "items": {
             "$ref": "#/$defs/WorkflowUsageEvent"

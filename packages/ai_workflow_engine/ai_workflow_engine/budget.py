@@ -60,6 +60,19 @@ class WorkflowUsageContext:
 
 
 _ACTIVE_USAGE: ContextVar[Optional[WorkflowUsageContext]] = ContextVar("workflow_usage", default=None)
+_ACKNOWLEDGED_UNCERTAINTY: ContextVar[Optional[Any]] = ContextVar(
+    "claimed_accounting_acknowledgement", default=None,
+)
+
+
+@contextmanager
+def _accounting_acknowledgement_scope(acknowledgement):
+    """Private execution-only scope, entered AFTER native claim/revision validation."""
+    token = _ACKNOWLEDGED_UNCERTAINTY.set(acknowledgement)
+    try:
+        yield
+    finally:
+        _ACKNOWLEDGED_UNCERTAINTY.reset(token)
 
 
 @contextmanager
@@ -107,6 +120,23 @@ def check_budget_before_call(operation: str, node: str) -> None:
     context = current_usage_context()
     if not context:
         return
+    acknowledgement = _ACKNOWLEDGED_UNCERTAINTY.get()
+    acknowledged_ids = (
+        frozenset(acknowledgement.unknown_event_ids)
+        if acknowledgement is not None
+        and acknowledgement.run_id == context.run_context.workflow_id
+        and acknowledgement in context.summary.accounting_acknowledgements
+        else frozenset()
+    )
+    if context.budget.max_estimated_usd is not None and any(
+        event.metadata.get("usage_unknown") and event.estimated_usd is None
+        and event.event_id not in acknowledged_ids
+        for event in context.summary.events
+    ):
+        raise WorkflowBudgetExceeded(
+            f"Workflow spending remainder is unknown after execution loss before node {node}; "
+            "missing usage is not a zero-cost allowance"
+        )
     if operation == "chat" and context.budget.max_text_calls is not None:
         if context.summary.text_call_count >= context.budget.max_text_calls:
             raise WorkflowBudgetExceeded(

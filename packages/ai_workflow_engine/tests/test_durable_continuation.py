@@ -1,0 +1,1238 @@
+"""Public-door continuation qualification; no consumer imports or provider calls.
+
+Every execution phase is a fresh process, using the supported file coordinator
+and its claim-fenced composition of the existing native checkpoint port.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+import hashlib
+import inspect
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pytest
+from pydantic import BaseModel, TypeAdapter
+
+from ai_workflow_engine import (
+    DurableWaitPolicy,
+    CapabilitySpec,
+    FileWaitCoordinator,
+    JsonlCheckpointStore,
+    ModelProfile,
+    WaitClaim,
+    WaitEvent,
+    WaitHandle,
+    WaitReceipt,
+    WaitRecord,
+    WorkflowBuilder,
+    WorkflowEngineBuilder,
+    WorkflowGoal,
+    CapabilityResult,
+    WorkflowUsageEvent,
+    WorkflowUsageSummary,
+    WorkflowProfile,
+)
+from ai_workflow_engine.models import RuntimeLimits
+from ai_workflow_engine.usage_events import record_usage_event
+from ai_workflow_engine.budget import check_budget_before_call
+
+pytestmark = pytest.mark.unit
+_NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
+
+
+def _clock(root):
+    path = root / "now.txt"
+    return datetime.fromisoformat(path.read_text()) if path.exists() else _NOW
+
+
+class _Gate(BaseModel):
+    status: str
+    data: dict
+    reason: str = "quota_capacity_rate_limit"
+
+
+def _log(root, stage, **values):
+    with (root / "calls.jsonl").open("a") as output:
+        output.write(json.dumps({"stage": stage, "pid": os.getpid(), **values}) + "\n")
+
+
+def _data(payload):
+    if isinstance(payload, _Gate):
+        return payload.data
+    # Snapshot decoding correctly restores JSON data, not arbitrary Python classes.
+    if isinstance(payload, dict) and "data" in payload and "status" in payload:
+        return payload["data"]
+    return payload
+
+
+def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture"):
+    options_path = root / "scenario.json"
+    options = json.loads(options_path.read_text()) if options_path.exists() else {}
+    class CrashAfterRegistration(FileWaitCoordinator):
+        async def register(self, record, snapshot_json, definition_json):
+            receipt = await super().register(record, snapshot_json, definition_json)
+            if phase == "crash-next-wait" and record.suspended_node == "availability":
+                os._exit(39)
+            return receipt
+
+    coordinator = CrashAfterRegistration(root, clock=lambda: _clock(root))
+    builder = WorkflowEngineBuilder().with_wait_coordinator(
+        coordinator, clock=lambda: _clock(root),
+    ).with_model_profile(ModelProfile(
+        name="selected-review", provider=provider, model=model,
+        metadata={"effort": effort},
+    ))
+    class CrashAfterCommit(JsonlCheckpointStore):
+        def save(self, checkpoint):
+            super().save(checkpoint)
+            if phase == "crash-after-A" and checkpoint.data["cursor"] == {"node_id": "A", "position": "after"}:
+                os._exit(38)
+
+    raw_store = CrashAfterCommit(root / "progress.jsonl")
+    builder.with_checkpoint_store(raw_store if options.get("unfenced_test_store") else coordinator.checkpoint_store(raw_store))
+    limits = dict(options.get("limits", {}))
+    limits.update(options.get("phase_limits", {}).get(phase, {}))
+    if limits:
+        builder.with_profile(WorkflowProfile(
+            workflow_type="generic-continuation", limits=RuntimeLimits(**limits),
+        ))
+
+    def account(context, identity):
+        if not options.get("usage"):
+            return
+        # External capabilities already cross the engine's pre-call worker gate.
+        if not options.get("worker_kind"):
+            check_budget_before_call("chat", identity)
+        unknown = options.get("missing_usage") == identity
+        record_usage_event(WorkflowUsageEvent(
+            provider="deterministic-fixture", model=context.model_profile.model,
+            operation="chat", node=identity,
+            input_tokens=0 if unknown else 10, output_tokens=0 if unknown else 5,
+            total_tokens=0 if unknown else 15,
+            estimated_usd=None if unknown else 0.01,
+            usage_error="usage_event_missing" if unknown else None,
+        ))
+        if phase == "continue-ack" and identity == options.get("new_unknown_at"):
+            record_usage_event(WorkflowUsageEvent(
+                provider="deterministic-fixture", model=context.model_profile.model,
+                operation="tool", node=identity, estimated_usd=None,
+                metadata={"usage_unknown": True}, usage_error="usage_event_missing",
+            ))
+
+    def prepare(context, payload):
+        _log(root, "prepare")
+        return {"values": [], "items": options.get("items", ["A", "B", "C"])}
+
+    async def item(context, payload):
+        data = _data(payload)
+        identity = data if isinstance(data, str) else ("A" if not data["values"] else "B")
+        if not fanout:
+            identity = context.metadata.get("unit_id", identity)
+        account(context, identity)
+        _log(root, identity, run_id=context.run_context.workflow_id,
+             model=context.model_profile.model, effort=context.model_profile.metadata["effort"],
+             work_id=context.metadata["work_idempotency"], timeout_s=context.limits.timeout_s)
+        await asyncio.sleep(options.get("delays", {}).get(identity, 0))
+        if identity == "B" and phase == "cancel":
+            (root / "cancel-ready").touch()
+            await asyncio.Event().wait()
+        if identity == "B" and phase in {"start", "stop-again", "crash-next-wait"}:
+            return {"status": "interrupted", "reason": "quota_capacity_rate_limit", "id": identity}
+        if identity == "B" and phase == "partial":
+            return CapabilityResult(status="partial", output={"status": "interrupted", "id": identity})
+        if identity == "B" and phase == "failed":
+            return CapabilityResult(status="failed", error="fixture bounded capacity unavailable",
+                output={"status": "interrupted", "id": identity})
+        result = {"status": "accepted", "id": identity, "value": identity.lower()}
+        if options.get("references"):
+            result["reference_id"] = options["references"][identity]
+        return result
+
+    def scalar(identity):
+        def execute(context, payload):
+            data = dict(_data(payload))
+            selected = context.model_profile
+            assert selected is not None
+            account(context, identity)
+            _log(root, identity, run_id=context.run_context.workflow_id,
+                 provider=selected.provider, model=selected.model,
+                 effort=selected.metadata["effort"])
+            if identity == options.get("idempotent"):
+                path = root / "idempotent-effect.json"
+                work_id = context.metadata["work_idempotency"]
+                if path.exists():
+                    assert json.loads(path.read_text()) == {"work_id": work_id, "mutations": 1}
+                else:
+                    # A stand-in external system honors the stable work key.
+                    path.write_text(json.dumps({"work_id": work_id, "mutations": 1}))
+            if identity == "B" and phase == "crash":
+                os._exit(37)  # actual abrupt loss, never a fabricated resume snapshot
+            if identity == "C" and phase == "crash-C":
+                os._exit(42)
+            if identity == "B" and phase in {"start", "crash-next-wait"}:
+                return {**data, "reason": "quota_capacity_rate_limit"}
+            # This stands for domain validation BEFORE a result is accepted.
+            value = {"id": identity, "value": identity.lower()}
+            assert value["value"] and identity not in [v["id"] for v in data["values"]]
+            return {**data, "values": [*data["values"], value], "reason": None}
+        return execute
+
+    def route(context, payload):
+        if fanout:
+            return "quota" if any(v["status"] == "interrupted" for v in payload) else "ready"
+        return "quota" if _data(payload).get("reason") else "ready"
+
+    def gate(context, payload):
+        data = _data(payload)
+        if fanout and isinstance(data, list):
+            data = {"items": [v["id"] for v in data], "previous": data}
+        return _Gate(
+            status="answered" if context.metadata.get("resume_event") else "pending",
+            data=data,
+        )
+
+    def accept_item(context, payload):
+        result = payload["result"]
+        if result["output"].get("status") == "interrupted":
+            return "interrupt"
+        assert result["status"] == "accepted"
+        assert result["output"]["id"] == payload["input"]
+        assert result["output"]["value"] == payload["input"].lower()
+        return "accept"
+
+    def aggregate(context, payload):
+        _log(root, "aggregate")
+        values = payload if fanout else _data(payload)["values"]
+        identities = options.get("items", ["A", "B", "C"])
+        assert [v["id"] for v in values] == identities
+        assert [v["value"] for v in values] == [identity.lower() for identity in identities]
+        if options.get("references"):
+            assert {v["id"]: v["reference_id"] for v in values} == options["references"]
+        return {"units": values, "summary": "".join(identity.lower() for identity in identities)}
+
+    def validate(context, payload):
+        _log(root, "validate")
+        assert payload["summary"] == "".join(v["value"] for v in payload["units"])
+        assert len({v["id"] for v in payload["units"]}) == len(options.get("items", ["A", "B", "C"]))
+        return {**payload, "validated": True}
+
+    def final(context, payload):
+        _log(root, "final")
+        assert payload["validated"] is True
+        return {**payload, "final": "accepted"}
+
+    def publish(context, payload):
+        payload = _data(payload)
+        _log(root, "publish")
+        assert payload["final"] == "accepted" and payload["validated"]
+        if phase == "publication-fail":
+            return {"status": "publication_pending", "data": payload}
+        identity = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+        result = {"publication_id": identity, "content": payload}
+        (root / "publication.json").write_text(json.dumps(result, sort_keys=True))
+        return result
+
+    for name, handler in {
+        "prepare": prepare, "A": scalar("A"), "B": scalar("B"), "C": scalar("C"),
+        "item": item, "accept_item": accept_item, "route": route, "availability": gate,
+        "admission": gate,
+        "publication-wait": gate,
+        "publication-route": lambda ctx, p: "pending" if p.get("status") == "publication_pending" else "published",
+        "publication-retry": lambda ctx, p: "retry",
+        "retry": lambda ctx, p: "retry", "aggregate": aggregate,
+        "validate": validate, "final": final, "publish": publish,
+        "expired": lambda ctx, p: {"expired": True},
+    }.items():
+        async def asynchronous(context, payload, handler=handler, name=name):
+            if phase != "crash":
+                await asyncio.sleep(options.get("scalar_delays", {}).get(name, 0))
+            value = handler(context, payload)
+            return await value if inspect.isawaitable(value) else value
+
+        builder.register_capability_spec(CapabilitySpec(
+            name=name, kind="deterministic" if name == "accept_item" else (
+                "external" if options.get("worker_kind") and name in {"A", "B", "C", "item"} else "tool"
+            ),
+            recovery="never" if options.get("unsafe") == name else "idempotent" if options.get("idempotent") == name else "safe_retry",
+            metered=options.get("usage", False) and name in {"A", "B", "C", "item"},
+            metadata={"revision": options.get("contract_revision", "v1")},
+        ), asynchronous)
+    workflow = WorkflowBuilder("generic-continuation")
+    if options.get("admission"):
+        workflow.wait("admission", wait_policy=DurableWaitPolicy(timeout_s=86400), timeout_to="expired")
+    workflow.step("prepare")
+    if fanout:
+        workflow.fanout("units", capability="item", item_gate="accept_item", items_key="prepare.items", max_parallel=options.get("max_parallel", 1), model_profile="selected-review")
+    else:
+        workflow.step("A", model_profile="selected-review")
+        if options.get("opaque_child"):
+            builder.register_workflow(WorkflowBuilder("opaque-child").step("B", model_profile="selected-review").build())
+            workflow.subworkflow("B", workflow="opaque-child")
+        else:
+            workflow.step("B", model_profile="selected-review")
+    workflow.branch(
+        "route", {"quota": "availability", "ready": "aggregate" if fanout else "C"},
+        bounds={"quota": 3},
+    ).wait(
+        "availability", wait_policy=DurableWaitPolicy(timeout_s=86400), timeout_to="expired",
+    ).branch(
+        "retry", {"retry": "units" if fanout else "B"}, bounds={"retry": 3},
+    )
+    if not fanout:
+        workflow.step("C", model_profile="selected-review")
+    workflow.step("aggregate").step("validate").step("final").step("publish")
+    if options.get("publication_retry"):
+        workflow.branch("publication-route", {"pending": "publication-wait", "published": "__end__"}, bounds={"pending": 2}).wait(
+            "publication-wait", wait_policy=DurableWaitPolicy(timeout_s=86400), timeout_to="expired",
+        ).branch("publication-retry", {"retry": "publish"}, bounds={"retry": 2})
+    workflow.step("expired")
+    builder.register_workflow(workflow.build())
+    return builder.build()
+
+
+async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider="deterministic-fixture"):
+    if phase in {"registration-committed-crash", "completion-committed-crash"}:
+        from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+        coordinator = FileWaitCoordinator(root, clock=lambda: _NOW)
+        if phase == "registration-committed-crash":
+            await coordinator.register(_record(_NOW), _snapshot_json(), _definition_json())
+            os._exit(40)
+        receipt = await coordinator.load_receipt("w-1")
+        claimed = await coordinator.claim_event("w-1", WaitEvent(kind="signal", event_id="persisted-event"),
+            registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
+        await coordinator.complete("w-1", claimed.claim, resolution_kind="signal")
+        os._exit(41)
+    engine = _engine(root, phase, fanout=fanout, model=model, effort=effort, provider=provider)
+    if (root / "handle.json").exists() and phase not in {"ordinary", "admit"}:
+        handle = WaitHandle.model_validate_json((root / "handle.json").read_text())
+        acknowledgement = root / "acknowledgement.json"
+        delivery_options = ({"acknowledge_uncertainty": json.loads(acknowledgement.read_text())}
+                            if acknowledgement.exists() else {})
+        try:
+            task = asyncio.create_task(engine.deliver_wait_event(
+                handle, WaitEvent(kind="signal", event_id="conflicting-event" if phase == "wrong-event" else "explicit-continue", payload={"continue": True}),
+                **delivery_options,
+            ))
+            if phase == "cancel":
+                async def ready():
+                    while not (root / "cancel-ready").exists():
+                        await asyncio.sleep(0.001)
+                await asyncio.wait_for(ready(), timeout=5)
+                task.cancel()
+            delivery = await task
+        except asyncio.CancelledError:
+            (root / (phase + ".json")).write_text(json.dumps({"status": "cancelled"}))
+            return
+        if delivery.kind != "executed":
+            (root / (phase + ".json")).write_text(json.dumps({
+                "status": "refused", "delivery": delivery.model_dump(mode="json"),
+            }))
+            return
+        result = delivery.run_result
+    else:
+        result = await engine.run(
+            "generic-continuation", {},
+            goal=WorkflowGoal(
+                workflow_type="generic-continuation", objective="complete every validated unit",
+                metadata={"run_id": root.name},
+            ),
+        )
+    (root / (phase + ".json")).write_text(result.model_dump_json())
+    if result.wait_handle is not None:
+        (root / "handle.json").write_text(result.wait_handle.model_dump_json())
+
+
+def _invoke_phase(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture"):
+    return subprocess.run(
+        [sys.executable, str(Path(__file__).resolve()), str(root), phase, str(int(fanout)), model, effort, provider],
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+def _run_phase(root, phase, **options):
+    run = _invoke_phase(root, phase, **options)
+    assert run.returncode == 0, run.stdout + run.stderr
+    return json.loads((root / (phase + ".json")).read_text())
+
+
+def _calls(root):
+    return [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+
+
+@pytest.mark.parametrize("fanout", [False, True], ids=["sequential", "fanout"])
+def test_current_public_expression_ordinary_whole_sequence(tmp_path, fanout):
+    result = _run_phase(tmp_path, "ordinary", fanout=fanout)
+    assert result["status"] == "completed", result
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
+        ["prepare", "A", "B", "C", "aggregate", "validate", "final", "publish"],
+    )
+    assert result["output"] == json.loads((tmp_path / "publication.json").read_text())
+
+
+def test_current_public_expression_quota_wait_fresh_process_continue(tmp_path):
+    stopped = _run_phase(tmp_path, "start")
+    assert stopped["status"] == "requires_user_input", stopped
+    assert stopped["snapshot"] is None and stopped["wait_handle"]
+    assert [c["stage"] for c in _calls(tmp_path)] == ["prepare", "A", "B"]
+    assert not (tmp_path / "publication.json").exists()
+    resumed = _run_phase(tmp_path, "continue")
+    assert resumed["status"] == "completed", resumed
+    calls = _calls(tmp_path)
+    assert len({c["pid"] for c in calls}) == 2
+    assert Counter(c["stage"] for c in calls) == Counter(
+        ["prepare", "A", "B", "B", "C", "aggregate", "validate", "final", "publish"],
+    )
+    assert resumed["output"] == json.loads((tmp_path / "publication.json").read_text())
+
+
+def test_current_public_expression_fanout_stops_queued_affected_work(tmp_path):
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    assert stopped["status"] == "requires_user_input", stopped
+    assert [c["stage"] for c in _calls(tmp_path)] == ["prepare", "A", "B"], (
+        "a typed quota result must stop queued affected C before the declared wait"
+    )
+
+
+def test_current_public_expression_fanout_continue_reuses_accepted_items(tmp_path):
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    assert stopped["status"] == "requires_user_input", stopped
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    calls = Counter(c["stage"] for c in _calls(tmp_path))
+    assert calls["A"] == 1, "native continuation must not repeat accepted fanout A"
+    assert calls["B"] == 2
+    assert calls["C"] == 1
+
+
+@pytest.mark.parametrize("selection", [{"model": "fixture-v2"}, {"effort": "low"}, {"provider": "other-fixture"}], ids=["model", "effort", "provider"])
+def test_current_public_expression_refuses_changed_effective_selection(tmp_path, selection):
+    assert _run_phase(tmp_path, "start")["status"] == "requires_user_input"
+    before = _calls(tmp_path)
+    resumed = _run_phase(tmp_path, "continue", **selection)
+    assert resumed["status"] == "refused", {"result": resumed, "calls": _calls(tmp_path)}
+    assert _calls(tmp_path) == before, "changed effective selection must be refused BEFORE dispatch"
+    assert resumed["delivery"]["retryable"]
+    assert resumed["delivery"]["refusal_reason"] == "definition_mismatch"
+    assert resumed["delivery"]["wait_status"] == "pending"
+    assert resumed["delivery"]["attempt"] == 0
+    assert _run_phase(tmp_path, "matching-release")["status"] == "completed"
+
+
+def test_current_public_expression_checkpoints_accepted_work_before_process_loss(tmp_path):
+    crashed = _invoke_phase(tmp_path, "crash")
+    assert crashed.returncode == 37, crashed.stdout + crashed.stderr
+    calls = _calls(tmp_path)
+    assert [c["stage"] for c in calls] == ["prepare", "A", "B"]
+    accepted = next(c for c in calls if c["stage"] == "A")
+    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(accepted["run_id"])
+    assert saved is not None, "configured native checkpoint store must retain committed A before B/process loss"
+    assert saved.data["cursor"] == {"node_id": "B", "position": "before"}
+    from ai_workflow_engine import MachineSnapshot
+    position = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
+    assert position.node_status["A"] == "accepted"
+    assert position.node_outputs["A"]["values"] == [{"id": "A", "value": "a"}]
+
+
+def test_changed_declared_work_contract_refuses_before_claim_or_dispatch(tmp_path):
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    before = _calls(tmp_path)
+    before_state = (tmp_path / "coordinator.json").read_bytes()
+    (tmp_path / "scenario.json").write_text(json.dumps({"contract_revision": "v2"}))
+    refused = _run_phase(tmp_path, "continue", fanout=True)
+    assert refused["status"] == "refused" and refused["delivery"]["refusal_reason"] == "definition_mismatch"
+    assert refused["delivery"]["retryable"] and refused["delivery"]["attempt"] == 0
+    assert _calls(tmp_path) == before and (tmp_path / "coordinator.json").read_bytes() == before_state
+
+
+@pytest.mark.parametrize("phase,exit_code", [("crash", 37), ("crash-after-A", 38)])
+def test_claimed_crash_recovery_uses_native_before_or_after_cursor(tmp_path, phase, exit_code):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True}))
+    initial = _run_phase(tmp_path, "admit")
+    assert initial["status"] == "requires_user_input"
+    assert not (tmp_path / "calls.jsonl").exists()
+    crashed = _invoke_phase(tmp_path, phase)
+    assert crashed.returncode == exit_code, crashed.stdout + crashed.stderr
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    before_calls = _calls(tmp_path)
+    before_state = (tmp_path / "coordinator.json").read_bytes()
+    conflict = _run_phase(tmp_path, "wrong-event")
+    assert conflict["status"] == "refused", conflict
+    assert _calls(tmp_path) == before_calls and (tmp_path / "coordinator.json").read_bytes() == before_state
+    resumed = _run_phase(tmp_path, "continue")
+    assert resumed["status"] == "completed", resumed
+    calls = Counter(c["stage"] for c in _calls(tmp_path))
+    assert calls["prepare"] == calls["A"] == calls["C"] == 1
+    assert calls["B"] == (2 if phase == "crash" else 1)
+    assert calls["aggregate"] == calls["validate"] == calls["final"] == calls["publish"] == 1
+    assert resumed["output"] == json.loads((tmp_path / "publication.json").read_text())
+
+
+def test_claimed_crash_refuses_unknown_action_without_safe_disposition(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "unsafe": "B"}))
+    assert _run_phase(tmp_path, "admit")["status"] == "requires_user_input"
+    assert _invoke_phase(tmp_path, "crash").returncode == 37
+    before = _calls(tmp_path)
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    refused = _run_phase(tmp_path, "continue")
+    assert refused["status"] == "refused", refused
+    assert "unknown in-flight" in refused["delivery"]["detail"]
+    assert _calls(tmp_path) == before
+
+
+def test_process_loss_inside_opaque_child_does_not_silently_replay_unknown_child_effects(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "opaque_child": True}))
+    assert _run_phase(tmp_path, "admit")["status"] == "requires_user_input"
+    crashed = _invoke_phase(tmp_path, "crash")
+    assert crashed.returncode == 37, crashed.stdout + crashed.stderr
+    before = _calls(tmp_path)
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    refused = _run_phase(tmp_path, "continue")
+    assert refused["status"] == "refused", refused
+    assert refused["delivery"]["retryable"] and refused["delivery"]["refusal_reason"] == "unsafe_recovery"
+    assert _calls(tmp_path) == before
+
+
+def test_unknown_idempotent_mutation_retries_same_work_key_and_finishes_publication(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "idempotent": "B"}))
+    admitted = _run_phase(tmp_path, "admit")
+    assert admitted["status"] == "requires_user_input"
+    crashed = _invoke_phase(tmp_path, "crash")
+    assert crashed.returncode == 37, crashed.stdout + crashed.stderr
+    effect = (tmp_path / "idempotent-effect.json").read_bytes()
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    recovered = _run_phase(tmp_path, "continue")
+    assert recovered["status"] == "completed", recovered
+    assert (tmp_path / "idempotent-effect.json").read_bytes() == effect
+    assert json.loads(effect)["mutations"] == 1
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter([
+        "prepare", "A", "B", "B", "C", "aggregate", "validate", "final", "publish",
+    ])
+    unknown = [event for event in recovered["usage"]["events"] if event["metadata"].get("unknown_inflight")]
+    assert len(unknown) == 1 and unknown[0]["metadata"]["active_elapsed_unknown"]
+    assert recovered["output"] == json.loads((tmp_path / "publication.json").read_text())
+
+
+@pytest.mark.parametrize("worker_cap", [3, 4])
+def test_reclaimed_worker_calls_remain_cumulative_and_do_not_receive_fresh_cap(tmp_path, worker_cap):
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "admission": True, "idempotent": "B", "worker_kind": True,
+        "limits": {"max_worker_calls": worker_cap},
+        "phase_limits": {"continue": {"max_worker_calls": 100}},
+    }))
+    assert _run_phase(tmp_path, "admit")["status"] == "requires_user_input"
+    crashed = _invoke_phase(tmp_path, "crash")
+    assert crashed.returncode == 37, crashed.stdout + crashed.stderr
+    effect = (tmp_path / "idempotent-effect.json").read_bytes()
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    result = _run_phase(tmp_path, "continue")
+    assert (tmp_path / "idempotent-effect.json").read_bytes() == effect
+    assert result["usage"]["worker_call_count"] == worker_cap
+    calls = Counter(call["stage"] for call in _calls(tmp_path))
+    assert calls["A"] == 1 and calls["B"] == 2
+    if worker_cap == 3:
+        assert result["status"] != "completed" and calls["C"] == 0
+        assert not (tmp_path / "publication.json").exists()
+    else:
+        assert result["status"] == "completed" and calls["C"] == 1
+        assert result["output"] == json.loads((tmp_path / "publication.json").read_text())
+
+
+async def test_raw_private_cursor_cannot_bypass_durable_claim_even_with_a_bare_checkpoint_port(tmp_path):
+    # The public resume door must enforce this itself, not merely depend on the
+    # production adapter rejecting a later write. A store is NOT a claim.
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "unfenced_test_store": True}))
+    admitted = _run_phase(tmp_path, "admit")
+    assert admitted["status"] == "requires_user_input"
+    assert _invoke_phase(tmp_path, "crash").returncode == 37
+    before = _calls(tmp_path)
+    before_state = (tmp_path / "coordinator.json").read_bytes()
+    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(admitted["wait_handle"]["run_id"])
+    from ai_workflow_engine import MachineSnapshot
+    cursor = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
+    assert cursor.suspended_node == "B" and cursor.durable_wait_id is None
+    engine = _engine(tmp_path, "continue")
+    with pytest.raises((RuntimeError, ValueError), match="claim|private|suspension"):
+        await engine.resume(cursor.to_json(), {"continue": True})
+    assert _calls(tmp_path) == before
+    assert (tmp_path / "coordinator.json").read_bytes() == before_state
+    assert not (tmp_path / "publication.json").exists()
+
+
+@pytest.mark.parametrize("damage", [None, "accepted_output", "active_elapsed"])
+async def test_public_local_wait_remains_resumable_with_native_progress_and_file_composition(tmp_path, damage):
+    from ai_workflow_engine import LocalWaitPolicy
+
+    def build():
+        coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+        async def gate(context, payload):
+            _log(tmp_path, "local-gate")
+            return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={"retained": "A"})
+        async def finish(context, payload):
+            _log(tmp_path, "local-finish")
+            return {**_data(payload), "finished": True}
+        builder.register_capability("local-gate", gate, kind="deterministic")
+        builder.register_capability("local-finish", finish, kind="deterministic")
+        builder.register_workflow(WorkflowBuilder("local-with-progress").human(
+            "local-gate", wait_policy=LocalWaitPolicy(),
+        ).step("local-finish").build())
+        return builder.build()
+
+    initial = await build().run("local-with-progress", {})
+    assert initial.status == "requires_user_input" and initial.snapshot is not None
+    if damage is not None:
+        update = {"payload": {"retained": "tampered"}} if damage == "accepted_output" else {"active_elapsed_s": 0.0}
+        doctored = initial.snapshot.model_copy(update=update)
+        with pytest.raises(ValueError, match="conflicts with committed"):
+            await build().resume(doctored.to_json(), {"continue": True})
+        assert [call["stage"] for call in _calls(tmp_path)] == ["local-gate"]
+        return
+    result = await build().resume(initial.snapshot.to_json(), {"continue": True})
+    assert result.status == "completed" and result.output == {"retained": "A", "finished": True}
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(["local-gate", "local-gate", "local-finish"])
+
+
+def test_repeated_interruptions_and_cancel_retain_accepted_items(tmp_path):
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    assert _run_phase(tmp_path, "stop-again", fanout=True)["status"] == "requires_user_input"
+    assert _run_phase(tmp_path, "cancel", fanout=True)["status"] == "cancelled"
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(["prepare", "A", "B", "B", "B"])
+    assert not (tmp_path / "publication.json").exists()
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
+        ["prepare", "A", "B", "B", "B", "B", "C", "aggregate", "validate", "final", "publish"],
+    )
+
+
+@pytest.mark.parametrize("stop_phase", ["start", "partial", "failed"])
+def test_mixed_out_of_order_active_siblings_commit_and_queued_item_stays_pending(tmp_path, stop_phase):
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "items": ["A", "B", "C", "D"], "max_parallel": 3,
+        "delays": {"A": 0.04, "B": 0.01, "C": 0.02},
+    }))
+    stopped = _run_phase(tmp_path, stop_phase, fanout=True)
+    assert stopped["status"] == "requires_user_input", stopped
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(["prepare", "A", "B", "C"])
+    handle = stopped["wait_handle"]
+    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(handle["run_id"])
+    accepted = saved.data["fanout_progress"]["units"]["accepted"]
+    assert list(sorted(accepted)) == ["0", "2"]
+    assert accepted["0"]["output"]["id"] == "A"
+    assert accepted["2"]["output"]["id"] == "C"
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
+        ["prepare", "A", "B", "C", "B", "D", "aggregate", "validate", "final", "publish"],
+    )
+    assert [unit["id"] for unit in resumed["output"]["content"]["units"]] == ["A", "B", "C", "D"]
+
+
+def test_two_fresh_process_continue_deliveries_have_one_execution_owner(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({"delays": {"B": 0.1}}))
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    commands = [
+        [sys.executable, str(Path(__file__).resolve()), str(tmp_path), phase, "1", "fixture-v1", "max"]
+        for phase in ("continue-one", "continue-two")
+    ]
+    processes = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for command in commands]
+    for process in processes:
+        stdout, stderr = process.communicate(timeout=30)
+        assert process.returncode == 0, stdout + stderr
+    results = [json.loads((tmp_path / (phase + ".json")).read_text()) for phase in ("continue-one", "continue-two")]
+    assert sorted(result["status"] for result in results) == ["completed", "refused"]
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
+        ["prepare", "A", "B", "B", "C", "aggregate", "validate", "final", "publish"],
+    )
+    before = _calls(tmp_path)
+    duplicate = _run_phase(tmp_path, "continue", fanout=True)
+    assert duplicate["status"] == "refused" and duplicate["delivery"]["kind"] == "duplicate"
+    assert _calls(tmp_path) == before
+
+
+def test_retryable_publication_failure_does_not_repeat_any_accepted_review(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({"publication_retry": True}))
+    stopped = _run_phase(tmp_path, "publication-fail", fanout=True)
+    assert stopped["status"] == "requires_user_input", stopped
+    assert not (tmp_path / "publication.json").exists()
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
+        ["prepare", "A", "B", "C", "aggregate", "validate", "final", "publish"],
+    )
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
+        ["prepare", "A", "B", "C", "aggregate", "validate", "final", "publish", "publish"],
+    )
+    assert resumed["output"] == json.loads((tmp_path / "publication.json").read_text())
+
+
+def test_hours_suspended_keep_cumulative_cost_tokens_missing_usage_and_active_time(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "usage": True, "missing_usage": "B", "limits": {"timeout_s": 10.0},
+    }))
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    assert stopped["status"] == "requires_user_input", stopped
+    before = WorkflowUsageSummary.model_validate(stopped["usage"])
+    assert before.text_call_count == 2 and before.total_tokens == 15
+    assert before.metered_usd == 0.01
+    initial = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(stopped["wait_handle"]["run_id"])
+    from ai_workflow_engine import MachineSnapshot
+    before_position = MachineSnapshot.model_validate_json(initial.data["snapshot_json"])
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    after = WorkflowUsageSummary.model_validate(resumed["usage"])
+    assert after.text_call_count == 4 and after.total_tokens == 30
+    assert after.metered_usd == 0.02
+    assert [event.model_dump() for event in after.events[:2]] == [event.model_dump() for event in before.events]
+    assert sum(event.usage_error == "usage_event_missing" for event in after.events) == 2
+    latest = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(stopped["wait_handle"]["run_id"])
+    final_position = MachineSnapshot.model_validate_json(latest.data["snapshot_json"])
+    assert before_position.active_elapsed_s <= final_position.active_elapsed_s < 5.0
+    assert final_position.run_timeout_s == 10.0
+
+
+def test_uncapped_native_progress_measures_active_duration_without_adding_a_timeout(tmp_path):
+    from ai_workflow_engine import MachineSnapshot
+
+    (tmp_path / "scenario.json").write_text(json.dumps({"delays": {"A": 0.03, "B": 0.01}}))
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    assert stopped["status"] == "requires_user_input"
+    path = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    before = MachineSnapshot.model_validate_json(path.latest(stopped["wait_handle"]["run_id"]).data["snapshot_json"])
+    assert before.run_timeout_s is None and before.active_elapsed_s >= 0.04
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    after = MachineSnapshot.model_validate_json(path.latest(stopped["wait_handle"]["run_id"]).data["snapshot_json"])
+    assert after.run_timeout_s is None
+    assert before.active_elapsed_s + 0.01 <= after.active_elapsed_s < 5.0
+
+
+@pytest.mark.parametrize("limits", [{"max_text_calls": 3}, {"max_estimated_usd": 0.025}])
+def test_continuation_near_native_budget_does_not_receive_fresh_allowance(tmp_path, limits):
+    (tmp_path / "scenario.json").write_text(json.dumps({"usage": True, "limits": limits}))
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] != "completed", resumed
+    assert not (tmp_path / "publication.json").exists()
+    calls = Counter(c["stage"] for c in _calls(tmp_path))
+    assert calls["A"] == 1 and calls["C"] == 0
+
+
+async def test_file_coordinator_full_wait_conformance(tmp_path):
+    from ai_workflow_engine.testing.wait_contract import run_wait_registration_conformance
+
+    def factory():
+        return FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+
+    await run_wait_registration_conformance(factory, reconnect=factory, clock=lambda: _NOW)
+    assert (tmp_path / "coordinator.json").stat().st_mode & 0o777 == 0o600
+
+
+async def test_file_coordinator_fences_stale_progress_after_reclaim(tmp_path):
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+    from ai_workflow_engine.models import WorkflowCheckpoint
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _clock(tmp_path))
+    record = _record(_NOW)
+    receipt = await coordinator.register(record, _snapshot_json(), _definition_json())
+    event = WaitEvent(kind="signal", event_id="continue")
+    first = await coordinator.claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=1))
+    store = coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+
+    def checkpoint(claim, index):
+        return WorkflowCheckpoint(workflow_id=record.run_id, workflow_type=record.workflow_id,
+            session_id=record.run_id, step_index=index, data={"delivery": {
+                "wait_id": record.wait_id, "event_id": event.event_id, "wait_version": claim.wait_version,
+            }})
+
+    store.save(checkpoint(first.claim, 0))
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=2)).isoformat())
+    other = FileWaitCoordinator(tmp_path, clock=lambda: _clock(tmp_path))
+    reclaimed = await other.claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
+    assert reclaimed.kind == "claimed" and reclaimed.claim.wait_version > first.claim.wait_version
+    with pytest.raises(NativeProgressError, match="stale claimant"):
+        store.save(checkpoint(first.claim, 1))
+    assert store.latest(record.run_id).step_index == 0
+    other.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")).save(checkpoint(reclaimed.claim, 1))
+    with pytest.raises(ValueError, match="stale claimant"):
+        await coordinator.complete(record.wait_id, first.claim, resolution_kind="signal")
+    assert store.latest(record.run_id).step_index == 1
+
+
+async def test_file_coordinator_real_process_loss_after_registration_and_terminal_commit(tmp_path):
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    assert _invoke_phase(tmp_path, "registration-committed-crash").returncode == 40
+    fresh = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    assert await fresh.get("w-1") == _record(_NOW)
+    assert await fresh.load_snapshot("w-1") == _snapshot_json()
+    assert await fresh.load_definition("w-1") == _definition_json()
+    receipt = await fresh.load_receipt("w-1")
+    assert receipt.adapter_id == "file"
+    assert _invoke_phase(tmp_path, "completion-committed-crash").returncode == 41
+    after = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    assert (await after.get("w-1")).status == "completed"
+    duplicate = await after.claim_event("w-1", WaitEvent(kind="signal", event_id="persisted-event"),
+        registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
+    assert duplicate.kind == "duplicate" and duplicate.record.resume_attempts == 1
+
+
+async def test_unreclaimed_claim_retains_version_authority_without_extra_execution_timeout(tmp_path):
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+    from ai_workflow_engine.models import WorkflowCheckpoint
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    record = _record(_NOW)
+    receipt = await coordinator.register(record, _snapshot_json(), _definition_json())
+    claimed = await coordinator.claim_event(record.wait_id, WaitEvent(kind="signal", event_id="long-work"),
+        registration_id=receipt.registration_id, lease_until=_NOW - timedelta(seconds=1))
+    store = coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+    checkpoint = WorkflowCheckpoint(workflow_id=record.run_id, workflow_type=record.workflow_id,
+        session_id=record.run_id, data={"delivery": {
+            "wait_id": record.wait_id, "event_id": "long-work", "wait_version": claimed.claim.wait_version,
+        }})
+    store.save(checkpoint)
+    terminal = await coordinator.complete(record.wait_id, claimed.claim, resolution_kind="signal")
+    assert terminal.status == "completed"
+    with pytest.raises(NativeProgressError, match="stale claimant"):
+        store.save(checkpoint.model_copy(update={"step_index": 1}))
+    assert store.latest(record.run_id).step_index == 0
+
+
+async def test_file_coordinator_failed_atomic_replace_exposes_no_partial_registration(tmp_path, monkeypatch):
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    def failed_replace(*args):
+        raise OSError("injected atomic commit failure")
+    with monkeypatch.context() as patch:
+        patch.setattr("ai_workflow_engine.file_waits.os.replace", failed_replace)
+        with pytest.raises(OSError, match="atomic commit failure"):
+            await coordinator.register(_record(_NOW), _snapshot_json(), _definition_json())
+    fresh = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    assert await fresh.get("w-1") is None
+    assert await fresh.load_snapshot("w-1") is None
+    assert await fresh.load_receipt("w-1") is None
+    assert await fresh.load_definition("w-1") is None
+    assert not list(tmp_path.glob("coordinator-*.tmp"))
+    await fresh.register(_record(_NOW), _snapshot_json(), _definition_json())
+    assert (await coordinator.get("w-1")).status == "pending"
+
+
+@pytest.mark.parametrize("fanout", [False, True])
+def test_claimed_crash_after_next_wait_registration_reuses_exact_pending_wait(tmp_path, fanout):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True}))
+    assert _run_phase(tmp_path, "admit", fanout=fanout)["status"] == "requires_user_input"
+    crashed = _invoke_phase(tmp_path, "crash-next-wait", fanout=fanout)
+    assert crashed.returncode == 39, crashed.stdout + crashed.stderr
+    before_calls = _calls(tmp_path)
+    before = json.loads((tmp_path / "coordinator.json").read_text())
+    pending = next(record for record in before["records"].values() if record["status"] == "pending")
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    recovered = _run_phase(tmp_path, "recover-registration", fanout=fanout)
+    assert recovered["status"] == "requires_user_input", recovered
+    assert recovered["wait_handle"]["wait_id"] == pending["wait_id"]
+    assert _calls(tmp_path) == before_calls
+    after = json.loads((tmp_path / "coordinator.json").read_text())
+    assert after["snapshots"][pending["wait_id"]] == before["snapshots"][pending["wait_id"]]
+    assert after["receipts"][pending["wait_id"]] == before["receipts"][pending["wait_id"]]
+    resumed = _run_phase(tmp_path, "continue", fanout=fanout)
+    assert resumed["status"] == "completed", resumed
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter([
+        "prepare", "A", "B", "B", "C", "aggregate", "validate", "final", "publish",
+    ])
+
+
+@pytest.mark.parametrize("damage", ["missing", "torn", "checksum", "input", "goal", "reference"])
+def test_private_progress_integrity_refuses_before_claim_without_prefix_fallback(tmp_path, damage):
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "items": ["A", "B", "C"], "references": {"A": "ref1", "B": "ref1", "C": "ref2"},
+    }))
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    before_calls = _calls(tmp_path)
+    before_state = (tmp_path / "coordinator.json").read_bytes()
+    path = tmp_path / "progress.jsonl"
+    rows = path.read_text().splitlines()
+    last = json.loads(rows[-1])
+    if damage == "missing":
+        path.unlink()
+    elif damage == "torn":
+        path.write_text("\n".join(rows) + '\n{"checkpoint_id":')
+    else:
+        if damage in {"checksum", "input", "goal"}:
+            key = {"checksum": "input_digest", "input": "input_digest", "goal": "goal_digest"}[damage]
+            last["data"][key] = "conflicting-native-identity"
+        else:
+            last["data"]["fanout_progress"]["units"]["accepted"]["0"]["output"]["reference_id"] = "wrong-ref"
+        if damage in {"input", "goal"}:
+            from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+            last["metadata"]["content_sha256"] = CompiledProgressJournal._digest(last["data"])
+        path.write_text("\n".join([*rows[:-1], json.dumps(last)]) + "\n")
+    refused = _run_phase(tmp_path, "continue", fanout=True)
+    assert refused["status"] == "refused", refused
+    assert refused["delivery"]["retryable"] and refused["delivery"]["attempt"] == 0
+    assert refused["delivery"]["refusal_reason"] == "progress_unavailable"
+    assert (tmp_path / "coordinator.json").read_bytes() == before_state
+    assert _calls(tmp_path) == before_calls
+    assert not (tmp_path / "publication.json").exists()
+
+
+@pytest.mark.parametrize("limits", [{"timeout_s": 10.0}, {"max_estimated_usd": 0.10}])
+def test_unknown_crash_accounting_refuses_without_terminalizing_or_charging_timeout(tmp_path, limits):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "usage": True, "limits": limits}))
+    admitted = _run_phase(tmp_path, "admit")
+    assert _invoke_phase(tmp_path, "crash").returncode == 37
+    path = tmp_path / "coordinator.json"
+    before_state = json.loads(path.read_text())
+    before_progress = (tmp_path / "progress.jsonl").read_bytes()
+    before_calls = _calls(tmp_path)
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    refused = _run_phase(tmp_path, "continue")
+    assert refused["status"] == "refused", refused
+    assert refused["delivery"]["retryable"]
+    assert refused["delivery"]["refusal_reason"] == "accounting_unknown"
+    assert json.loads(path.read_text()) == before_state
+    assert (tmp_path / "progress.jsonl").read_bytes() == before_progress
+    assert _calls(tmp_path) == before_calls
+    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(admitted["wait_handle"]["run_id"])
+    from ai_workflow_engine import MachineSnapshot
+    assert MachineSnapshot.model_validate_json(saved.data["snapshot_json"]).active_elapsed_s < 5
+
+
+@pytest.mark.parametrize("limits", [{"timeout_s": 10.0}, {"max_estimated_usd": 0.10}])
+def test_exact_uncertainty_acknowledgement_recovers_unfinished_work_without_erasing_history(tmp_path, limits):
+    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "usage": True, "limits": limits}))
+    admitted = _run_phase(tmp_path, "admit")
+    assert _invoke_phase(tmp_path, "crash").returncode == 37
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    before_calls = _calls(tmp_path)
+    refused = _run_phase(tmp_path, "continue")
+    assert refused["delivery"]["refusal_reason"] == "accounting_unknown"
+    assert _calls(tmp_path) == before_calls
+    uncertainty = refused["delivery"].get("accounting_uncertainty")
+    assert uncertainty is not None, "strict refusal must describe the exact uncertainty available for explicit acknowledgement"
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
+    recovered = _run_phase(tmp_path, "continue-ack")
+    assert recovered["status"] == "completed", recovered
+    calls = Counter(v["stage"] for v in _calls(tmp_path))
+    assert calls["A"] == 1 and calls["B"] == 2 and calls["C"] == 1
+    assert calls["aggregate"] == calls["validate"] == calls["final"] == 1
+    assert {v["run_id"] for v in _calls(tmp_path) if "run_id" in v} == {admitted["wait_handle"]["run_id"]}
+    unknowns = [e for e in recovered["usage"]["events"] if e["metadata"].get("unknown_inflight")]
+    assert {e["event_id"] for e in unknowns} == set(uncertainty["unknown_event_ids"])
+    assert any(e["metadata"].get("usage_unknown") for e in unknowns)
+    assert recovered["usage"]["accounting_acknowledgements"] == [uncertainty]
+    assert sum(e.get("estimated_usd") or 0 for e in recovered["usage"]["events"]) == pytest.approx(0.04)
+    assert json.loads((tmp_path / "publication.json").read_text())["content"]["final"] == "accepted"
+
+
+def _lost_capped_run(root, **options):
+    (root / "scenario.json").write_text(json.dumps({
+        "admission": True, "usage": True,
+        "limits": {"timeout_s": 10.0, "max_estimated_usd": 0.10}, **options,
+    }))
+    _run_phase(root, "admit")
+    assert _invoke_phase(root, "crash").returncode == 37
+    (root / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    return _run_phase(root, "continue")["delivery"]["accounting_uncertainty"]
+
+
+@pytest.mark.parametrize("field,value", [
+    ("run_id", "another-run"), ("wait_id", "another-wait"),
+    ("registration_id", "another-registration"), ("event_id", "another-event"),
+    ("claim_version", 999), ("progress_revision", 999),
+    ("progress_digest", "0" * 64), ("unknown_event_ids", ["another-unknown"]),
+    ("unknown_active_time", False), ("unknown_cost", False),
+])
+def test_uncertainty_acknowledgement_is_exact_and_refuses_before_mutation(tmp_path, field, value):
+    uncertainty = _lost_capped_run(tmp_path)
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
+    (tmp_path / "acknowledgement.json").write_text(json.dumps({**uncertainty, field: value}))
+    result = _run_phase(tmp_path, "continue-ack")
+    assert result["delivery"]["refusal_reason"] == "accounting_unknown"
+    assert result["delivery"]["retryable"]
+    assert result["delivery"]["accounting_uncertainty"] == uncertainty
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+    assert not (tmp_path / "publication.json").exists()
+
+
+async def test_uncertainty_acknowledgement_revalidates_typed_instances_and_hidden_extras(tmp_path):
+    from ai_workflow_engine import AccountingUncertainty
+
+    uncertainty = AccountingUncertainty.model_validate(_lost_capped_run(tmp_path))
+    engine = _engine(tmp_path, "continue-ack")
+    handle = json.loads((tmp_path / "handle.json").read_text())
+    before = (tmp_path / "coordinator.json").read_bytes()
+    for forged in (uncertainty.model_copy(update={"claim_version": -1}),
+                   uncertainty.model_copy(update={"blanket_permission": True})):
+        with pytest.raises(ValueError):
+            await engine.deliver_wait_event(handle, WaitEvent(kind="signal", event_id="explicit-continue"),
+                                           acknowledge_uncertainty=forged)
+        assert (tmp_path / "coordinator.json").read_bytes() == before
+
+
+async def test_uncertainty_acknowledgement_has_one_concurrent_owner_and_duplicate_is_inert(tmp_path):
+    uncertainty = _lost_capped_run(tmp_path, scalar_delays={"B": 0.05})
+    handle = json.loads((tmp_path / "handle.json").read_text())
+    event = WaitEvent(kind="signal", event_id="explicit-continue", payload={"continue": True})
+    engines = [_engine(tmp_path, "continue-ack") for _ in range(2)]
+    outcomes = await asyncio.gather(*(engine.deliver_wait_event(handle, event, acknowledge_uncertainty=uncertainty)
+                                      for engine in engines))
+    # The accepted SAME event is a duplicate while its owner is still running.
+    assert sorted(outcome.kind for outcome in outcomes) == ["duplicate", "executed"]
+    calls = _calls(tmp_path)
+    duplicate = await engines[0].deliver_wait_event(handle, event, acknowledge_uncertainty=uncertainty)
+    assert duplicate.kind == "duplicate"
+    assert _calls(tmp_path) == calls
+    assert Counter(v["stage"] for v in calls)["A"] == 1
+    assert Counter(v["stage"] for v in calls)["B"] == 2
+
+
+async def test_uncertainty_acknowledgement_rechecks_progress_after_claim_without_fail(tmp_path, monkeypatch):
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    uncertainty = _lost_capped_run(tmp_path)
+    engine = _engine(tmp_path, "continue-ack")
+    coordinator = engine.executor.wait_runtime.coordinator
+    original_claim = coordinator.claim_event
+
+    async def advance_after_claim(*args, **kwargs):
+        result = await original_claim(*args, **kwargs)
+        if result.kind == "claimed":
+            saved = engine.checkpoint_store.latest(result.record.run_id)
+            data = {**saved.data, "delivery": {
+                **saved.data["delivery"], "wait_version": result.claim.wait_version,
+            }}
+            engine.checkpoint_store.save(saved.model_copy(update={
+                "step_index": saved.step_index + 1, "data": data,
+                "metadata": {"content_sha256": CompiledProgressJournal._digest(data)},
+            }))
+        return result
+
+    monkeypatch.setattr(coordinator, "claim_event", advance_after_claim)
+    calls = _calls(tmp_path)
+    handle = json.loads((tmp_path / "handle.json").read_text())
+    result = await engine.deliver_wait_event(handle,
+        WaitEvent(kind="signal", event_id="explicit-continue", payload={"continue": True}),
+        acknowledge_uncertainty=uncertainty)
+    assert result.kind == "rejected" and result.retryable
+    assert result.refusal_reason == "accounting_unknown"
+    assert result.accounting_uncertainty is None  # obtain a fresh next-claim scope after lease expiry
+    assert (await coordinator.get(handle["wait_id"])).status == "claimed"
+    assert _calls(tmp_path) == calls
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=8)).isoformat())
+    fresh = _run_phase(tmp_path, "fresh-scope")["delivery"]["accounting_uncertainty"]
+    assert fresh["progress_revision"] > uncertainty["progress_revision"]
+    assert fresh["claim_version"] > uncertainty["claim_version"]
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(fresh))
+    assert _run_phase(tmp_path, "continue-ack")["status"] == "completed"
+
+
+def test_uncertainty_acknowledgement_never_overrides_unsafe_effect_recovery(tmp_path):
+    uncertainty = _lost_capped_run(tmp_path, unsafe="C")
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
+    assert _invoke_phase(tmp_path, "crash-C").returncode == 42
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=8)).isoformat())
+    before = {name: (tmp_path / name).read_bytes() for name in ("calls.jsonl", "coordinator.json", "progress.jsonl")}
+    result = _run_phase(tmp_path, "continue-ack")
+    assert result["delivery"]["refusal_reason"] == "unsafe_recovery"
+    assert result["delivery"]["accounting_uncertainty"] is None
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+
+
+def test_uncertainty_acknowledgement_does_not_authorize_future_loss_or_default_retry(tmp_path):
+    uncertainty = _lost_capped_run(tmp_path)
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
+    assert _invoke_phase(tmp_path, "crash-C").returncode == 42
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=8)).isoformat())
+    calls = _calls(tmp_path)
+    stale = _run_phase(tmp_path, "continue-ack")
+    assert stale["delivery"]["refusal_reason"] == "accounting_unknown"
+    newer = stale["delivery"]["accounting_uncertainty"]
+    assert set(newer["unknown_event_ids"]) > set(uncertainty["unknown_event_ids"])
+    assert newer["progress_revision"] > uncertainty["progress_revision"]
+    (tmp_path / "acknowledgement.json").unlink()
+    default = _run_phase(tmp_path, "continue-default")
+    assert default["delivery"]["refusal_reason"] == "accounting_unknown"
+    assert _calls(tmp_path) == calls
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(newer))
+    recovered = _run_phase(tmp_path, "continue-ack")
+    assert recovered["status"] == "completed", recovered
+    assert recovered["usage"]["accounting_acknowledgements"] == [uncertainty, newer]
+    assert Counter(v["stage"] for v in _calls(tmp_path))["B"] == 2
+
+
+@pytest.mark.parametrize("limits,options", [
+    ({"max_estimated_usd": 0.025}, {}),
+    ({"max_text_calls": 3, "max_estimated_usd": 0.10}, {}),
+    ({"max_worker_calls": 3, "max_estimated_usd": 0.10}, {"worker_kind": True}),
+    ({"timeout_s": 0.2}, {"scalar_delays": {"B": 0.4}}),
+])
+def test_uncertainty_acknowledgement_keeps_original_known_ceilings(tmp_path, limits, options):
+    uncertainty = _lost_capped_run(tmp_path, limits=limits,
+        phase_limits={"continue-ack": {name: 100 for name in limits}}, **options)
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
+    result = _run_phase(tmp_path, "continue-ack")
+    assert result["status"] == "failed", result
+    if "max_worker_calls" in limits:
+        assert result["usage"]["worker_call_count"] == limits["max_worker_calls"]
+    assert not (tmp_path / "publication.json").exists()
+    assert Counter(v["stage"] for v in _calls(tmp_path))["A"] == 1
+
+
+def test_uncertainty_acknowledgement_does_not_cover_new_unknown_inside_current_execution(tmp_path):
+    uncertainty = _lost_capped_run(tmp_path, new_unknown_at="B")
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
+    result = _run_phase(tmp_path, "continue-ack")
+    assert result["status"] == "failed", result
+    assert "spending remainder is unknown" in result["error"]
+    assert Counter(v["stage"] for v in _calls(tmp_path))["C"] == 0
+    assert not (tmp_path / "publication.json").exists()
+
+
+def test_flat_subunit_continuation_preserves_required_work(tmp_path):
+    references = {"row1-analysis": "ref1", "B": "ref1", "row2-analysis": "ref2", "row2-validation": "ref2"}
+    options = {"items": list(references), "references": references}
+    ordinary, interrupted = tmp_path / "ordinary", tmp_path / "interrupted"
+    for root in (ordinary, interrupted):
+        root.mkdir()
+        (root / "scenario.json").write_text(json.dumps(options))
+    expected = _run_phase(ordinary, "ordinary", fanout=True)
+    assert expected["status"] == "completed", expected
+    assert _run_phase(interrupted, "start", fanout=True)["status"] == "requires_user_input"
+    assert Counter(c["stage"] for c in _calls(interrupted)) == Counter(["prepare", "row1-analysis", "B"])
+    recovered = _run_phase(interrupted, "continue", fanout=True)
+    assert recovered["status"] == "completed", recovered
+    assert recovered["output"] == expected["output"]
+    assert {unit["id"]: unit["reference_id"] for unit in recovered["output"]["content"]["units"]} == references
+    assert Counter(c["stage"] for c in _calls(interrupted)) == Counter([
+        "prepare", "row1-analysis", "B", "B", "row2-analysis", "row2-validation",
+        "aggregate", "validate", "final", "publish",
+    ])
+
+
+@pytest.mark.parametrize("limits", [{"max_text_calls": 3}, {"max_estimated_usd": 0.025}])
+def test_resume_configuration_cannot_raise_persisted_numeric_caps(tmp_path, limits):
+    raised = {name: 100 for name in limits}
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "usage": True, "limits": limits, "phase_limits": {"continue": raised},
+    }))
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] != "completed", resumed
+    assert Counter(c["stage"] for c in _calls(tmp_path))["C"] == 0
+    assert not (tmp_path / "publication.json").exists()
+
+
+def test_persisted_and_current_timeout_intersect_without_counting_suspended_hours(tmp_path):
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "limits": {"timeout_s": 10.0}, "phase_limits": {"continue": {"timeout_s": 2.0}},
+    }))
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    assert stopped["status"] == "requires_user_input"
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "completed", result
+    from ai_workflow_engine import MachineSnapshot
+    latest = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(stopped["wait_handle"]["run_id"])
+    snapshot = MachineSnapshot.model_validate_json(latest.data["snapshot_json"])
+    assert snapshot.run_timeout_s == 2.0 and snapshot.active_elapsed_s < 2.0
+
+
+async def test_file_coordinator_health_reports_corrupt_record_and_read_refuses_it(tmp_path):
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    await coordinator.register(_record(_NOW), _snapshot_json(), _definition_json())
+    path = tmp_path / "coordinator.json"
+    state = json.loads(path.read_text())
+    state["records"]["w-1"]["status"] = "invented-status"
+    path.write_text(json.dumps(state))
+    health = await FileWaitCoordinator(tmp_path, clock=lambda: _NOW).health()
+    assert health.integrity_errors == 1 and health.pending == health.claimed == 0
+    with pytest.raises(ValueError):
+        await coordinator.get("w-1")
+
+
+def test_actual_v0124_wait_survives_new_release_refusal_and_old_release_delivery(tmp_path):
+    """Qualification artifact is optional in ordinary CI, required in the release gate."""
+    wheel = Path(__file__).resolve().parents[3] / "infra/test-results/tools-claude-quota-20261013/release-published/ai_workflow_engine-0.12.4-py3-none-any.whl"
+    if not wheel.exists():
+        pytest.skip("published 0.12.4 wheel absent; run upgrade qualification with release evidence present")
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "8357d9c1a37d7d2f910596265e40c6da851915e2a4e95c29e92b1ba8e0106751"
+    from ai_workflow_engine import file_waits
+    # Pure Python wheels are importable zip archives. This selects the ACTUAL
+    # immutable published code, not a guessed historical definition/serializer.
+    script = r'''
+import asyncio, importlib.util, json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+if sys.argv[1]:
+    sys.path.insert(0, sys.argv[1])
+import ai_workflow_engine as package
+from ai_workflow_engine import DurableWaitPolicy, WorkflowBuilder, WorkflowEngineBuilder, WaitHandle
+from pydantic import BaseModel
+spec = importlib.util.spec_from_file_location("qualification_file_adapter", sys.argv[2])
+adapter = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(adapter)
+root, phase = Path(sys.argv[3]), sys.argv[4]
+clock = lambda: datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
+coordinator = adapter.FileWaitCoordinator(root, clock=clock)
+class Gate(BaseModel):
+    status: str
+    answer: str = ""
+def gate(context, payload):
+    event = context.metadata.get("resume_event")
+    return Gate(status="answered", answer="yes") if event else Gate(status="pending")
+builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=clock)
+builder.register_capability("gate", gate, kind="deterministic")
+builder.register_capability("finish", lambda ctx, p: {"answer": p.answer if isinstance(p, Gate) else p["answer"]}, kind="deterministic")
+builder.register_capability("expired", lambda ctx, p: {"expired": True}, kind="deterministic")
+builder.register_workflow(WorkflowBuilder("historical-approval").human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="expired").step("finish").step("expired").build())
+engine = builder.build()
+async def main():
+    if phase == "create":
+        result = await engine.run("historical-approval", {})
+        (root / "handle.json").write_text(result.wait_handle.model_dump_json())
+        print(json.dumps({"version": package.__version__, "status": result.status}))
+    else:
+        result = await engine.deliver_wait_event(WaitHandle.model_validate_json((root / "handle.json").read_text()), {"kind": "signal", "event_id": "same-event", "payload": "yes"})
+        print(result.model_dump_json())
+asyncio.run(main())
+'''
+
+    def phase(name, historical):
+        run = subprocess.run([sys.executable, "-c", script, str(wheel) if historical else "",
+            file_waits.__file__, str(tmp_path), name], capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0, run.stdout + run.stderr
+        return json.loads(run.stdout.splitlines()[-1])
+
+    assert phase("create", True) == {"version": "0.12.4", "status": "requires_user_input"}
+    before = (tmp_path / "coordinator.json").read_bytes()
+    refused = phase("wrong-release", False)
+    assert refused["kind"] == "rejected" and refused["retryable"]
+    assert refused["refusal_reason"] == "definition_mismatch" and refused["attempt"] == 0
+    assert (tmp_path / "coordinator.json").read_bytes() == before
+    matching = phase("matching-release", True)
+    assert matching["kind"] == "executed" and matching["run_result"]["status"] == "completed"
+    assert matching["run_result"]["output"] == {"answer": "yes"}
+
+
+if __name__ == "__main__":
+    asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))

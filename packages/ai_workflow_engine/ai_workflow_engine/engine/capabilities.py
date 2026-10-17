@@ -522,6 +522,8 @@ async def gather_capability_calls(
     *,
     max_parallel: int,
     invoke_call: Callable[[CapabilityCall, int], Awaitable[CapabilityResult]],
+    cached_results: Optional[dict[int, CapabilityResult]] = None,
+    on_result: Optional[Callable[[int, CapabilityResult], Awaitable[bool]]] = None,
 ) -> list[CapabilityResult]:
     """Shared concurrency owner for public and node-bound fanout calls.
 
@@ -529,13 +531,60 @@ async def gather_capability_calls(
     bound fanout attribution) — result order stays input order regardless of completion
     order, as before."""
 
-    semaphore = asyncio.Semaphore(max(1, max_parallel))
+    if on_result is None and cached_results is None:
+        # Ungated callers retain the existing gather contract. Continuation's
+        # stop/dequeue/settle policy is opt-in at the native acceptance gate.
+        semaphore = asyncio.Semaphore(max(1, max_parallel))
 
-    async def invoke(call: CapabilityCall, index: int) -> CapabilityResult:
-        async with semaphore:
-            return await invoke_call(call, index)
+        async def invoke(call: CapabilityCall, index: int) -> CapabilityResult:
+            async with semaphore:
+                return await invoke_call(call, index)
 
-    return await asyncio.gather(*(invoke(call, index) for index, call in enumerate(calls)))
+        return await asyncio.gather(*(invoke(call, index) for index, call in enumerate(calls)))
+
+    items = list(calls)
+    results = dict(cached_results or {})
+    if any(index < 0 or index >= len(items) for index in results):
+        raise ValueError("cached fanout index is outside the current input")
+    pending = iter(index for index in range(len(items)) if index not in results)
+    stopped = False
+    validating = 0
+    settled = asyncio.Event()
+    settled.set()
+
+    async def worker() -> None:
+        nonlocal stopped, validating
+        while True:
+            # A completed result must be classified before queued work starts.
+            # Already-running siblings still finish and commit independently.
+            await settled.wait()
+            if stopped:
+                return
+            index = next(pending, None)
+            if index is None:
+                return
+            result = await invoke_call(items[index], index)
+            results[index] = result
+            if on_result is not None:
+                validating += 1
+                settled.clear()
+                try:
+                    if not await on_result(index, result):
+                        stopped = True
+                finally:
+                    validating -= 1
+                    if not validating:
+                        settled.set()
+
+    workers = [asyncio.create_task(worker()) for _ in range(min(len(items), max(1, max_parallel)))]
+    try:
+        await asyncio.gather(*workers)
+    except BaseException:
+        for task in workers:
+            task.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+        raise
+    return [results[index] for index in sorted(results)]
 
 
 def format_trace_events(

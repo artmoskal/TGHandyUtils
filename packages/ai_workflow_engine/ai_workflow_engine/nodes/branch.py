@@ -70,10 +70,13 @@ def build_branch_node(services, definition: WorkflowDefinition, node: WorkflowNo
             force_status="failed" if failed else None,
             error=error,
         )
-        update["branch_decisions"] = {
-            **state.get("branch_decisions", {}),
-            node.id: taken if valid and taken != "__halt__" else label,
-        }
+        decisions = dict(state.get("branch_decisions", {}))
+        decisions.pop(node.id, None)
+        # A timed-out/failed decider has no decision. Keep its failure in the
+        # result/trace and invalid route, not an invented nullable snapshot label.
+        if isinstance(label, str):
+            decisions[node.id] = taken if valid and taken != "__halt__" else label
+        update["branch_decisions"] = decisions
         update["routes"] = {**state.get("routes", {}), node.id: taken if valid else "__invalid__"}
         update["transition_counts"] = counts
         # A branch is a routing decision, not a transform: the running payload passes through

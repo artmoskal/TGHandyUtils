@@ -1638,7 +1638,7 @@ async def test_attempt_exhaustion_fails_the_wait():
 
 async def test_changed_machine_is_rejected_at_delivery():
     """W3.2: the stored definition digest must match the CURRENTLY registered definition —
-    a changed graph fails the wait instead of replaying old state through new structure."""
+    a changed graph refuses before claiming, preserving the matching-release door."""
 
     shared: dict = {}
     engine, _coordinator = _delivery_engine(shared)
@@ -1661,7 +1661,76 @@ async def test_changed_machine_is_rejected_at_delivery():
     )
     assert outcome.kind == "rejected"
     assert "digest" in outcome.detail
-    assert (await coordinator2.get(wait_id)).status == "failed"
+    stored = await coordinator2.get(wait_id)
+    assert stored.status == "pending" and stored.resume_attempts == 0
+    assert outcome.retryable and outcome.refusal_reason == "definition_mismatch"
+    matching = await engine.deliver_wait_event(
+        handle, {"kind": "signal", "event_id": "evt-1", "payload": "yes"}
+    )
+    assert matching.kind == "executed" and matching.run_result.status == "completed"
+
+
+async def test_changed_machine_is_refused_when_lease_expires_during_delivery(monkeypatch):
+    """A live-lease precheck is only advisory: a later atomic reclaim must still
+    refuse the changed graph without failing the wait or losing its accepted event."""
+
+    from datetime import datetime, timedelta, timezone
+
+    current = {"now": datetime(2036, 1, 1, tzinfo=timezone.utc)}
+    clock = lambda: current["now"]  # noqa: E731
+    shared: dict = {}
+    matching, coordinator = _delivery_engine(shared, clock=clock)
+    first = await matching.run("durable_flow", {})
+    handle = first.wait_handle
+    event = WaitEvent(kind="signal", event_id="evt-expiry-race", payload="yes")
+    initial = await coordinator.claim_event(
+        handle.wait_id, event, registration_id=handle.registration_id,
+        lease_until=clock() + timedelta(seconds=1),
+    )
+    assert initial.kind == "claimed"
+    snapshot_json = await coordinator.load_snapshot(handle.wait_id)
+
+    changed, racing = _delivery_engine(shared, clock=clock)
+    changed.register_workflow(
+        WorkflowBuilder("durable_flow")
+        .human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
+        .step("finish")
+        .step("extra_step", capability="changed_finish")
+        .step("escalate")
+        .build()
+    )
+    dispatched = []
+
+    def changed_finish(_context, _payload):
+        dispatched.append("changed graph")
+        return {"changed": True}
+
+    changed.register_capability("changed_finish", changed_finish)
+
+    async def live_at_check_then_expired(_now):
+        assert await coordinator.stalled(clock()) == []
+        current["now"] += timedelta(seconds=2)
+        return []
+
+    monkeypatch.setattr(racing, "stalled", live_at_check_then_expired)
+    refused = await changed.deliver_wait_event(handle, event)
+    assert refused.kind == "rejected"
+    assert refused.retryable and refused.refusal_reason == "definition_mismatch"
+    assert refused.wait_status == "claimed" and refused.attempt == 2
+    assert refused.run_result is None and refused.terminal_observation == "skipped"
+    assert dispatched == [], "the reclaimed old snapshot must never enter the changed graph"
+    stored = await coordinator.get(handle.wait_id)
+    assert stored.status == "claimed" and stored.failure_kind is None
+    assert stored.resume_attempts == 2
+    assert await coordinator.load_snapshot(handle.wait_id) == snapshot_json
+
+    # Nonterminal refusal retains the same accepted event for matching code.
+    current["now"] += timedelta(seconds=301)
+    recovered = await matching.deliver_wait_event(handle, event)
+    assert recovered.kind == "executed" and recovered.run_result.status == "completed"
+    assert recovered.run_result.output["answer"] == "yes"
+    assert (await coordinator.get(handle.wait_id)).resume_attempts == 3
+    assert dispatched == []
 
 
 async def test_durable_handle_cannot_be_used_as_a_raw_snapshot():
@@ -2125,7 +2194,7 @@ async def test_local_wait_snapshots_keep_the_public_resume_door():
 
 
 async def test_wait_failures_without_continuation_are_observable_and_prunable(tmp_path):
-    """W3R.3 (codex probe #3, permanent): digest mismatch at delivery terminalizes the
+    """W3R.3: actual stored-snapshot loss at delivery terminalizes the
     wait with a PERSISTED failure kind, and the observation group flips to failed via an
     engine-owned `wait_terminal` evidence segment — the viewer and retention must agree
     with coordinator truth instead of protecting a "suspended" lie forever."""
@@ -2142,14 +2211,7 @@ async def test_wait_failures_without_continuation_are_observable_and_prunable(tm
     wait_id = handle.wait_id
 
     changed, coordinator2 = _delivery_engine(shared, bundle_dir=tmp_path)
-    changed.register_workflow(
-        WorkflowBuilder("durable_flow")
-        .human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
-        .step("finish")
-        .step("extra", capability="finish")
-        .step("escalate")
-        .build()
-    )
+    coordinator2._snapshots.pop(wait_id)
     outcome = await changed.deliver_wait_event(
         handle, {"kind": "signal", "event_id": "evt-1", "payload": "yes"}
     )
@@ -2157,10 +2219,10 @@ async def test_wait_failures_without_continuation_are_observable_and_prunable(tm
 
     stored = await coordinator2.get(wait_id)
     assert stored.status == "failed"
-    assert stored.failure_kind == "digest_mismatch", (
+    assert stored.failure_kind == "snapshot_missing", (
         "the WHY must be persisted on the record, not just returned"
     )
-    assert stored.failure_detail and "does not match" in stored.failure_detail
+    assert stored.failure_detail and "missing" in stored.failure_detail
 
     wfail_dir = _segment_dir(tmp_path, "wfail-run", "wfail-run--s001-wfail")
     assert (wfail_dir / "meta.json").exists(), "terminal evidence segment must be finalized"
@@ -2171,7 +2233,7 @@ async def test_wait_failures_without_continuation_are_observable_and_prunable(tm
         "the evidence segment carries the REGISTERED digest — the group's canonical identity"
     )
     trace_text = (wfail_dir / "trace.jsonl").read_text(encoding="utf-8")
-    assert "wait:failed" in trace_text and "digest_mismatch" in trace_text
+    assert "wait:failed" in trace_text and "snapshot_missing" in trace_text
 
     # retention: the group's newest segment is now failed -> no longer in-flight-protected
     from ai_workflow_engine.observation_bundle import prune_observation_bundles
@@ -2444,11 +2506,8 @@ async def test_snapshot_missing_failure_yields_a_readable_failed_group(tmp_path)
     assert [segment.kind for segment in grouped.segments] == ["initial", "wait_terminal"]
 
 
-async def test_absent_workflow_registration_still_closes_the_group(tmp_path):
-    """W3R.3a/b (codex recheck probe #2, permanent): a restarted engine that no longer has
-    the workflow registered fails the wait AND still writes the terminal evidence segment
-    from the REGISTERED definition bytes — the group closes instead of showing a suspended
-    lie forever; without observation configured the outcome is typed `skipped`."""
+async def test_absent_workflow_registration_preserves_matching_release_delivery(tmp_path):
+    """Missing/wrong release is retryable, not evidence of a failed logical run."""
 
     from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder, ObservationConfig
     from ai_workflow_engine.models import WorkflowGoal
@@ -2474,27 +2533,22 @@ async def test_absent_workflow_registration_still_closes_the_group(tmp_path):
     outcome = await restarted.deliver_wait_event(
         handle, {"kind": "signal", "event_id": "evt-r", "payload": "yes"}
     )
-    assert outcome.kind == "rejected" and outcome.wait_status == "failed"
-    assert outcome.terminal_observation == "recorded", (
-        "an absent current registration must not skip the truthful terminal observation"
-    )
+    assert outcome.kind == "rejected" and outcome.wait_status == "pending"
+    assert outcome.retryable and outcome.refusal_reason == "definition_mismatch"
+    assert outcome.terminal_observation == "skipped"
     stored = await restarted.wait_coordinator.get(wait_id)
-    assert stored.failure_kind == "digest_mismatch"
-
+    assert stored.failure_kind is None and stored.resume_attempts == 0
     wfail = _segment_dir(tmp_path, "restart-run", "restart-run--s001-wfail")
-    meta = _bundle_meta(wfail)
-    assert meta["status"] == "failed" and meta["segment_index"] == 1
-    written = WorkflowDefinition.model_validate_json(
-        (wfail / "definition.json").read_text(encoding="utf-8")
-    )
-    assert written.definition_digest() == stored.definition_digest, (
-        "with no current registration, the evidence definition is the REGISTERED bytes"
-    )
+    assert not wfail.exists()
     from ai_workflow_viewer import FileEventSource
 
     grouped = FileEventSource(tmp_path).read_group("restart-run")
-    assert grouped.status == "failed"
-    assert [segment.kind for segment in grouped.segments] == ["initial", "wait_terminal"]
+    assert grouped.status == "requires_user_input"
+    assert [segment.kind for segment in grouped.segments] == ["initial"]
+    matching = await engine.deliver_wait_event(
+        handle, {"kind": "signal", "event_id": "evt-r", "payload": "yes"}
+    )
+    assert matching.kind == "executed" and matching.run_result.status == "completed"
 
     # variant: no observation configured -> typed `skipped`, never a silent nothing
     shared2: dict = {}
@@ -2534,10 +2588,11 @@ async def test_redelivery_repairs_terminal_evidence_after_post_failure_crash(tmp
 
     # Simulate process loss in WorkflowEngine.deliver_wait_event after the lifecycle
     # service commits the failed state but before _record_wait_terminal_segment runs.
+    coordinator._snapshots.pop(wait_id)
     failed = await engine.executor.wait_runtime.deliver(
         handle,
         event,
-        current_digest=None,
+        current_digest=engine.workflows["durable_flow"].definition_digest(),
     )
     assert failed.kind == "rejected" and (await coordinator.get(wait_id)).status == "failed"
     partial = _segment_dir(tmp_path, "repair-run", "repair-run--s001-wfail")
@@ -3076,7 +3131,7 @@ async def test_failed_commit_marker_is_typed_and_repaired_by_redelivery(tmp_path
 
 async def test_correlation_is_immutable_registration_truth_across_wait_lifecycle(tmp_path):
     """W5R.3: the related-run id is captured at REGISTRATION and survives every path that
-    writes after the originating run session is gone — digest-mismatch terminal evidence,
+    writes after the originating run session is gone — stored-loss terminal evidence,
     crashed-attempt reconciliation, and cancellation — while a re-registration claiming a
     DIFFERENT correlation is refused like any other identity change. Absent stays absent."""
 
@@ -3114,7 +3169,7 @@ async def test_correlation_is_immutable_registration_truth_across_wait_lifecycle
         )
     current["now"] += timedelta(seconds=301)
 
-    # deliver against a CHANGED definition -> digest mismatch -> terminal evidence
+    # Wrong-release delivery cannot consume an attempt or destroy this old wait.
     changed, coordinator2 = _delivery_engine(shared, clock=clock, bundle_dir=tmp_path)
     changed.register_workflow(
         WorkflowBuilder("durable_flow")
@@ -3125,6 +3180,13 @@ async def test_correlation_is_immutable_registration_truth_across_wait_lifecycle
         .build()
     )
     outcome = await changed.deliver_wait_event(
+        handle, {"kind": "signal", "event_id": "evt-c", "payload": "x"}
+    )
+    assert outcome.kind == "rejected" and outcome.retryable
+    assert (await coordinator2.get(wait_id)).resume_attempts == 1
+    # Actual snapshot loss remains terminal and records correlated failure evidence.
+    coordinator._snapshots.pop(wait_id)
+    outcome = await engine.deliver_wait_event(
         handle, {"kind": "signal", "event_id": "evt-c", "payload": "x"}
     )
     assert outcome.kind == "rejected" and outcome.terminal_observation == "recorded"

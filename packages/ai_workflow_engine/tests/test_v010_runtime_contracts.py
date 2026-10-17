@@ -890,11 +890,12 @@ def test_tools_wheel_identity_advanced_for_changed_code():
     clean-checkout release a unique wheel identity; 0.6.4 carries the same provider behavior
     under the corrected source-only release-evidence contract and requires engine 0.11.13;
     Bounded console progress/capture failure diagnostics advanced the identity to 0.7.2;
-    the tools-owned Claude quota diagnostic advances it to 0.7.3."""
+    the tools-owned Claude quota diagnostic advanced it to 0.7.3; the native
+    continuation release rebuild advances identity only to 0.7.4."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.3", (
+    assert ai_workflow_tools.__version__ == "0.7.4", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )

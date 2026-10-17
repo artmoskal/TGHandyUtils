@@ -7,13 +7,14 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.12.4"
+__version__ = "0.12.5"
 
 
 # F-C1 (typed public surface): the SAME export map, statically visible. Type checkers
 # resolve every public name to its concrete type here; at runtime PEP 562 below stays
 # the only import path. A contract guard asserts this block never drifts from _EXPORTS.
 if TYPE_CHECKING:
+    from ai_workflow_engine.file_waits import FileWaitCoordinator
     from ai_workflow_engine.waits import (
         DurableWaitPolicy,
         InMemoryWaitCoordinator,
@@ -28,7 +29,7 @@ if TYPE_CHECKING:
         WaitRegistrationAbortOutcome,
         WaitRegistrationSettlementError,
     )
-    from ai_workflow_engine.wait_contract import WaitDeliveryOutcome
+    from ai_workflow_engine.wait_contract import AccountingUncertainty, WaitDeliveryOutcome
     from ai_workflow_engine.builder import WorkflowEngine, WorkflowEngineBuilder, WorkflowPack
     from ai_workflow_engine.config_loader import (
         ObservationConfig,
@@ -316,6 +317,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "InMemoryTraceSink": ("ai_workflow_engine.engine", "InMemoryTraceSink"),
     "InMemoryUsageSink": ("ai_workflow_engine.usage_events", "InMemoryUsageSink"),
     "InMemoryWaitCoordinator": ("ai_workflow_engine.waits", "InMemoryWaitCoordinator"),
+    "FileWaitCoordinator": ("ai_workflow_engine.file_waits", "FileWaitCoordinator"),
     "JsonlCheckpointStore": ("ai_workflow_engine.engine", "JsonlCheckpointStore"),
     "JsonlExternalWriteSink": ("ai_workflow_engine.engine", "JsonlExternalWriteSink"),
     "JsonlTraceSink": ("ai_workflow_engine.engine", "JsonlTraceSink"),
@@ -418,6 +420,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "WaitClaim": ("ai_workflow_engine.waits", "WaitClaim"),
     "WaitCoordinator": ("ai_workflow_engine.waits", "WaitCoordinator"),
     "WaitDeliveryOutcome": ("ai_workflow_engine.wait_contract", "WaitDeliveryOutcome"),
+    "AccountingUncertainty": ("ai_workflow_engine.wait_contract", "AccountingUncertainty"),
     "WaitEvent": ("ai_workflow_engine.waits", "WaitEvent"),
     "WaitHandle": ("ai_workflow_engine.waits", "WaitHandle"),
     "WaitHealth": ("ai_workflow_engine.waits", "WaitHealth"),
@@ -500,10 +503,12 @@ _EXPORTS: dict[str, tuple[str, str]] = {
 __all__ = [
     "DurableWaitPolicy",
     "InMemoryWaitCoordinator",
+    "FileWaitCoordinator",
     "LocalWaitPolicy",
     "WaitClaim",
     "WaitCoordinator",
     "WaitDeliveryOutcome",
+    "AccountingUncertainty",
     "WaitEvent",
     "WaitHandle",
     "WaitHealth",

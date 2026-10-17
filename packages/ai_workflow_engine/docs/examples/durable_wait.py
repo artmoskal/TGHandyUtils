@@ -1,4 +1,4 @@
-"""Durable wait contract using the deterministic in-memory reference coordinator."""
+"""Durable wait using the supported file coordinator and claim-fenced progress."""
 
 from __future__ import annotations
 
@@ -11,7 +11,8 @@ from pydantic import BaseModel
 
 from ai_workflow_engine import (
     DurableWaitPolicy,
-    InMemoryWaitCoordinator,
+    FileWaitCoordinator,
+    JsonlCheckpointStore,
     ObservationConfig,
     WaitEvent,
     WorkflowBuilder,
@@ -44,12 +45,16 @@ def finish(_context, payload: ApprovalState | dict) -> dict:
 async def main() -> None:
     now = datetime(2036, 1, 1, tzinfo=timezone.utc)
     clock = lambda: now  # noqa: E731 - explicit deterministic clock for the example
-    coordinator = InMemoryWaitCoordinator(clock=clock, shared_state={})
-
     with TemporaryDirectory(prefix="engine-wait-") as directory:
+        # A temporary directory is only for this runnable example. Production
+        # supplies a private persistent POSIX directory shared by its workers.
+        coordinator = FileWaitCoordinator(Path(directory) / "state", clock=clock)
         builder = (
             WorkflowEngineBuilder()
             .with_wait_coordinator(coordinator, clock=clock)
+            .with_checkpoint_store(coordinator.checkpoint_store(
+                JsonlCheckpointStore(Path(directory) / "state" / "progress.jsonl")
+            ))
             .with_observation(ObservationConfig(enabled=True, bundle_dir=directory))
         )
         builder.register_capability("approval", approval, kind="deterministic")

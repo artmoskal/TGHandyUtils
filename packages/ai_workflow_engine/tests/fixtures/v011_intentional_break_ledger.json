@@ -1,6 +1,166 @@
 {
  "comment": "Latest-only current-contract intentional-break ledger, introduced in v0.11 and carried into v0.12. The ONLY paths on which the sealed current-contract fixture may change at reseal. Every entry names its removal-manifest row. The sealer prints and refuses any fixture delta whose path matches no entry; the provenance record hashes this file so ledger edits are tamper-evident.",
  "entries": [
+ {
+  "path_prefix": "public.exports.AccountingUncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.AccountingUncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.CapabilityContext.$defs.AccountingUncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.CapabilityContext.$defs.WorkflowUsageSummary.properties.accounting_acknowledgements",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.NodeExecutionState.$defs.AccountingUncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.NodeExecutionState.$defs.WorkflowUsageSummary.properties.accounting_acknowledgements",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.WaitDeliveryOutcome.$defs",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.WaitDeliveryOutcome.properties.accounting_uncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.AccountingUncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.WorkflowUsageSummary.properties.accounting_acknowledgements",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowUsageSummary.$defs.AccountingUncertainty",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowUsageSummary.properties.accounting_acknowledgements",
+  "match": "exact",
+  "reason": "P2-B2 and explicit 2026-10-17 02:04 allocation: optional exact claim/progress-bound uncertainty acknowledgement, strict default unchanged and receipts retained as audit only",
+  "manifest_row": "P2-B2-optional-source-0204",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-17 optional exact acknowledgement public-surface seal"
+ },
+  {
+   "path_prefix": "public.exports.FileWaitCoordinator",
+   "match": "exact",
+   "reason": "Agreed P2 B1: supported POSIX persistence and claim-fenced composition behind the existing WaitCoordinator port",
+   "manifest_row": "P2-B1",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.CapabilitySpec.properties.recovery",
+   "match": "exact",
+   "reason": "Agreed P1/A1: explicit predeclared never/safe_retry/idempotent disposition for unknown in-flight effects",
+   "manifest_row": "P1-A1",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.NodeExecutionState.$defs.WorkflowNode.properties.item_gate",
+   "match": "exact",
+   "reason": "Agreed native continuation: deterministic acceptance gate before reusable fanout item commit",
+   "manifest_row": "P1-A3",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.WaitDeliveryOutcome.properties.refusal_reason",
+   "match": "exact",
+   "reason": "Agreed P2 B2/B3: typed nonterminal refusal before affected continuation work",
+   "manifest_row": "P2-B3",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.WaitDeliveryOutcome.properties.retryable",
+   "match": "exact",
+   "reason": "Agreed P2 B2/B3: distinguish recoverable refusal from terminal wait failure",
+   "manifest_row": "P2-B3",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.WorkflowDefinition.$defs.WorkflowNode.properties.item_gate",
+   "match": "exact",
+   "reason": "Agreed native continuation: same optional acceptance gate in serialized graph definitions",
+   "manifest_row": "P1-A3",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.WorkflowDefinition.properties.execution_bindings",
+   "match": "exact",
+   "reason": "Agreed P1/A2: bind effective model/effort, reachable definitions and capability contracts before continuation",
+   "manifest_row": "P1-A2",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
+  {
+   "path_prefix": "public.schemas.WorkflowNode.properties.item_gate",
+   "match": "exact",
+   "reason": "Agreed native continuation: optional deterministic fanout acceptance declaration",
+   "manifest_row": "P1-A3",
+   "status": "spent",
+   "consumed_by_seal": "2026-10-16 agreed native continuation public-surface seal"
+  },
   {
    "path_prefix": "public.exports.parse_flow_node",
    "match": "exact",

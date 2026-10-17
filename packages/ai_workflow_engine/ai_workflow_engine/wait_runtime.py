@@ -268,6 +268,8 @@ class DurableWaitRuntime:
         *,
         current_digest: Optional[str],
         lease_seconds: float = 300.0,
+        preflight: Optional[Callable[[str, Any], None]] = None,
+        acknowledge_uncertainty: Any = None,
     ) -> WaitDeliveryOutcome:
         """W3.2/W3.3: the ONE delivery path — atomic claim, digest check, snapshot load,
         private resume through the injected port, then terminalize. At-least-once with
@@ -289,6 +291,46 @@ class DurableWaitRuntime:
                 "WorkflowEngineBuilder.with_wait_coordinator(...)"
             )
         wait_id = handle.wait_id
+        record = await self.coordinator.get(wait_id)
+        receipt = await self.coordinator.load_receipt(wait_id)
+        if record is None:
+            raise KeyError(f"unknown wait id {wait_id!r}")
+        if receipt is None or receipt.registration_id != handle.registration_id:
+            raise ValueError("registration identity mismatch for wait delivery")
+        # Version refusal is nonterminal and BEFORE claim/attempt mutation. The
+        # same handle must remain usable by its matching installed release.
+        claim_eligible = record.status == "pending" or (
+            record.status == "claimed" and any(
+                stalled.wait_id == wait_id for stalled in await self.coordinator.stalled(self.now())
+            )
+        )
+        if claim_eligible and (
+            current_digest is None or record.definition_digest != current_digest
+        ):
+            return WaitDeliveryOutcome(
+                kind="rejected", wait_id=wait_id, wait_status=record.status,
+                attempt=record.resume_attempts, refusal_reason="definition_mismatch", retryable=True,
+                detail=f"registered digest {record.definition_digest!r} does not match the "
+                       f"currently registered definition {current_digest!r}; use its matching release",
+            )
+        if preflight is not None and claim_eligible:
+            from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+            snapshot_json = await self.coordinator.load_snapshot(wait_id)
+            if snapshot_json:
+                try:
+                    preflight(snapshot_json, {
+                        "wait_id": wait_id, "event_id": event.event_id,
+                        "registration_id": receipt.registration_id,
+                        "wait_version": record.version + 1,
+                    })
+                except NativeProgressError as error:
+                    return WaitDeliveryOutcome(
+                        kind="rejected", wait_id=wait_id, wait_status=record.status,
+                        attempt=record.resume_attempts, refusal_reason=error.reason,
+                        retryable=True, detail=str(error)[:500],
+                        accounting_uncertainty=error.accounting_uncertainty,
+                    )
         lease_until = self.now() + timedelta(seconds=lease_seconds)
         outcome = await self.coordinator.claim_event(
             wait_id, event, registration_id=handle.registration_id, lease_until=lease_until
@@ -303,26 +345,15 @@ class DurableWaitRuntime:
                 attempt=outcome.record.resume_attempts,
             )
         record, claim = outcome.record, outcome.claim
-        # W3.2: a changed machine is REJECTED, never replayed through a new graph.
+        # The earlier eligibility read is advisory: a live lease can expire before
+        # claim_event atomically reclaims it. Recheck the claimed record before
+        # loading/resuming on this graph, including ordinary waits without a store.
         if current_digest is None or record.definition_digest != current_digest:
-            failed = await self.coordinator.fail(
-                wait_id,
-                claim,
-                error=(
-                    f"registered digest {record.definition_digest!r} does not match the "
-                    f"currently registered definition {current_digest!r}"
-                ),
-                failure_kind="digest_mismatch",
-            )
             return WaitDeliveryOutcome(
-                kind="rejected",
-                wait_id=wait_id,
-                wait_status=failed.status,
-                attempt=record.resume_attempts,
-                detail=(
-                    f"registered digest {record.definition_digest!r} does not match the "
-                    f"currently registered definition {current_digest!r}"
-                ),
+                kind="rejected", wait_id=wait_id, wait_status=record.status,
+                attempt=record.resume_attempts, refusal_reason="definition_mismatch", retryable=True,
+                detail=f"registered digest {record.definition_digest!r} does not match the "
+                       f"currently registered definition {current_digest!r}; use its matching release",
             )
         snapshot_json = await self.coordinator.load_snapshot(wait_id)
         if not snapshot_json:
@@ -359,7 +390,11 @@ class DurableWaitRuntime:
                             "event_id": event.event_id,
                             "kind": event.kind,
                             "attempt": record.resume_attempts,
+                            "wait_version": claim.wait_version,
+                            "registration_id": receipt.registration_id,
                             "claim_token": claim_token,
+                            **({"acknowledge_uncertainty": acknowledge_uncertainty.model_dump(mode="json")}
+                               if acknowledge_uncertainty is not None else {}),
                         },
                         "payload": resume_event,
                     },
@@ -370,6 +405,16 @@ class DurableWaitRuntime:
                         wait_id, claim, cancellation
                     )
                 raise
+            except Exception as error:
+                from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+                if not isinstance(error, NativeProgressError):
+                    raise
+                return WaitDeliveryOutcome(
+                    kind="rejected", wait_id=wait_id, wait_status=record.status,
+                    attempt=record.resume_attempts, detail=str(error)[:500],
+                    refusal_reason=error.reason, retryable=True,
+                )
         finally:
             _NESTED_REGISTRATION_SETTLED.reset(nested_token)
             self._inflight_claims.pop(wait_id, None)

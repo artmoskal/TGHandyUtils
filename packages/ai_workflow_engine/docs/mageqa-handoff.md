@@ -1,22 +1,22 @@
 # MageQA Engine Adoption Guide
 
-Status: **`engine-v0.12.4` is the release candidate; MageQA's pin file owns deployed identity.**
-Tools adds safe Claude session/quota/capacity diagnostics with `failure_kind=cap` and
-`reset_at=None`; products must not classify raw provider prose or infer reset eligibility.
-The `0.12.3` baseline's transport/cancellation/observation behavior remains unchanged.
-Repin only the coherent `0.12.4 / 0.7.3 / 0.4.3` matrix after publication,
-immutable-directory verification, and MageQA's installed quota/E0 canaries.
-Engine/viewer version changes are release identity only; keep the existing pin until then.
-Reference prior pin tag `engine-v0.12.2`; do not downgrade a newer verified consumer pin.
+Status: **`engine-v0.12.5` is the release candidate; MageQA's pin file owns deployed identity.**
+This candidate adds native accepted-work continuation, supported file persistence and claim-fenced progress.
+The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged;
+products must not classify raw provider prose or infer reset eligibility.
+Repin only `0.12.5 / 0.7.4 / 0.4.4` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
+Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.4`; never downgrade a newer verified pin.
 
-At adoption, create a NEW cancelled recovery with a genuinely settling subprocess, then read its
-retained calls/candidate through MageQA's saved-view path. Keep the historical corrupt recovery
-refused and unchanged; this patch is not a hash repair or compatibility reader. CLI progress is not
-provider acknowledgement, and the original unexplained600s stall is not retrospectively diagnosed.
+Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
+Retire MageQA's accepted-work replay/resume scheduler only after preparation → review → reference reconciliation → independent validation → finalization → publication passes on unmodified installed wheels.
+MageQA keeps domain schemas/prompts/rubrics, reference/quality validators, delivery adapters and pin; producer counts are not that gate.
+Wrong-release delivery is nonterminal: drain old waits with their matching historical matrix, not an importer.
 
-The candidate retains bounded bulk reading, bundle v4, complete-child limits, and preserved sibling
-evidence/usage. Tighter parent deadlines keep ownership; scenario soft targets remain descriptive.
-Verify the release directory and rerun MageQA's child-window and E0 canaries before repinning.
+At adoption, create a NEW cancelled recovery with a genuinely settling subprocess; read retained calls/candidate through MageQA's saved-view path.
+Keep the historical corrupt recovery refused/unchanged: no hash repair or compatibility reader. CLI progress is not provider acknowledgement;
+the original unexplained600s stall is not retrospectively diagnosed.
+
+The candidate retains bounded bulk reading, bundle v4, complete-child limits and sibling evidence/usage; parent deadlines keep ownership, soft targets stay descriptive. Verify the release directory and rerun MageQA's child-window/E0 canaries before repinning.
 
 Read first: [getting started](getting-started.md), [framework concepts](concepts.md),
 [operations](operations.md), and [misuse risks](misuse-risks.md).
@@ -52,18 +52,18 @@ a defect.
 
 | Package | MageQA use |
 |---|---|
-| `ai-workflow-engine==0.12.4` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
-| `ai-workflow-tools==0.7.3` | Generic provider/CLI/tool companion with bounded failure diagnostics |
-| `ai-workflow-viewer==0.4.3` | Bundle-v4 investigation companion; release identity only |
+| `ai-workflow-engine==0.12.5` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
+| `ai-workflow-tools==0.7.4` | Generic provider/CLI/tool companion with bounded failure diagnostics |
+| `ai-workflow-viewer==0.4.4` | Bundle-v4 investigation companion; release identity only |
 
-> **Candidate matrix:** `engine-v0.12.4` + `ai-workflow-tools==0.7.3` +
-> `ai-workflow-viewer==0.4.3`.
+> **Candidate matrix:** `engine-v0.12.5` + `ai-workflow-tools==0.7.4` +
+> `ai-workflow-viewer==0.4.4`.
 >
-> Do not install this matrix until `engine-v0.12.4` is cut.
+> Do not install this matrix until `engine-v0.12.5` is cut.
 
 ### Immutable release evidence
 
-- Artifact prefix after publication: `https://github.com/artmoskal/TGHandyUtils/releases/download/engine-v0.12.4/`
+- Artifact prefix after publication: `https://github.com/artmoskal/TGHandyUtils/releases/download/engine-v0.12.5/`
 - Verify `SHA256SUMS`, then run the bundled `release_artifacts.py verify-bundle` before installing.
 - Read the source commit, annotated tag object, package hashes, and producer gate evidence from the
   verified `release-manifest.json`; record those consumed values in MageQA's own adoption record.
@@ -309,11 +309,11 @@ with a scenario and acceptance proof. Upgrade via [`operations.md`](operations.m
 
 ## v0.12 Release Contract
 
-`engine-v0.12.4` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.12.5` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.11`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` bundle, then install engine
-`0.12.4`, tools `0.7.3`, and viewer `0.4.3`) and re-run canaries before changing any deployed pin.
+`0.12.5`, tools `0.7.4`, and viewer `0.4.4`) and re-run canaries before changing any deployed pin.
 `wait-v1` records written by v0.11.5 are non-current: settle or discard them under v0.11.5 and
 start a new coordinator namespace before v0.11.6 writes `wait-v2`.
 

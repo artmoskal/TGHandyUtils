@@ -21,6 +21,7 @@ from pydantic import (
 from ai_workflow_engine.observation_contract import (
     ObservationDetailKind as _ObservationDetailKind,
 )
+from ai_workflow_engine.wait_contract import AccountingUncertainty
 from ai_workflow_engine.usage_contract import (
     NormalizedTokenUsage,
     NotionalPricingResult,
@@ -499,6 +500,8 @@ class WorkflowUsageSummary(BaseModel):
     """Aggregated usage/cost view for one workflow run."""
 
     events: List[WorkflowUsageEvent] = Field(default_factory=list)
+    # Audit only: a subsequent delivery must obtain fresh explicit consent.
+    accounting_acknowledgements: List[AccountingUncertainty] = Field(default_factory=list)
     # Pre-call worker-op counter (chat/agent/external under a max_worker_calls cap). Lives on
     # the SERIALIZED summary — not on the transient usage context — so suspend/resume keeps the
     # cumulative-budget promise instead of silently regranting the whole allowance.
@@ -781,6 +784,10 @@ class CapabilitySpec(BaseModel):
     metered: bool = False
     timeout_s: Optional[float] = None
     max_attempts: int = 1
+    # Only used when an explicit claimed recovery encounters an invocation whose
+    # completion was lost. This NEVER schedules a retry. "idempotent" promises
+    # the handler honors context.metadata['work_idempotency'] across attempts.
+    recovery: Literal["never", "safe_retry", "idempotent"] = "never"
     # Canonical recursion-firewall markers (v0.9): AI-writers may never be wired INSIDE an
     # authored flow, and planner-bound plan tasks are legal only within bounded depth. Typed
     # fields — not metadata, not handler attributes (R3 unified both halves of the firewall).

@@ -91,6 +91,9 @@ class WorkflowState(TypedDict, total=False):
     # v0.10: {"target": <node id>, "provenance": RetraceProvenance} set by the evaluate
     # retrace route; consumed exactly once when the target node re-runs.
     pending_retrace_provenance: Any
+    fanout_progress: Dict[str, Any]
+    pending_invocations: Dict[str, Any]
+    resume_cursor_position: str
 
 
 class UnsupportedNodeError(ValueError):
@@ -218,8 +221,10 @@ class WorkflowExecutor:
             node_result_factory=NodeResult,
             capability_binding_error=CapabilityBindingError,
             scheduling=self._node_scheduling,
+            progress_recorder=self._record_progress,
         )
         self._suspension = SuspensionCoordinator(runtime)
+        self._checkpoint_store: Any = None
         self._child_window = ChildWorkflowWindow(runtime)
         self._results = RunResultAssembler(
             runtime=runtime,
@@ -233,12 +238,52 @@ class WorkflowExecutor:
             runtime=runtime,
             handlers=handlers,
             node_services=self._node_services,
-            replay_runtime=NodeReplayRuntime(runtime),
+            replay_runtime=NodeReplayRuntime(runtime, progress_recorder=self._record_progress),
             state_schema=WorkflowState,
             subworkflows=self.subworkflows,
             model_profiles=self._model_profiles,
             unsupported_node_error=UnsupportedNodeError,
         )
+
+    def _record_progress(self, definition: Any, node: Any, state: Dict[str, Any], *, position: str = "after") -> None:
+        if self.checkpoint_store is None:
+            return
+        from ai_workflow_engine._runtime_state import current_run_session
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+        session = current_run_session()
+        if session is None:
+            raise RuntimeError("native progress requires the active execution session")
+        if session.workflow_id != definition.workflow_id:
+            # An opaque child commits at its declared parent boundary, not into
+            # the root's native machine position from arbitrary Python locals.
+            return
+        if position == "before" and node.kind == "subworkflow":
+            # A completed child is reusable at its parent boundary, but there is
+            # no persisted nested stack/cursor. Loss INSIDE an opaque child must
+            # not silently repeat unknown descendant effects.
+            state.setdefault("pending_invocations", {})[f"child:{node.id}"] = {
+                "node_id": node.id, "kind": "subworkflow", "recovery": "never",
+            }
+        snapshot = self._suspension.build_snapshot(definition, node.id, state, session)
+        CompiledProgressJournal(self.checkpoint_store).record(
+            definition, snapshot, position=position,
+            fanout_progress=state.get("fanout_progress", {}),
+            pending_invocations=state.get("pending_invocations", {}),
+            delivery=getattr(state.get(CONTEXT), "metadata", {}).get("wait_delivery"),
+            limits=state[CONTEXT].limits,
+        )
+
+    @property
+    def checkpoint_store(self) -> Any:
+        return self._checkpoint_store
+
+    @checkpoint_store.setter
+    def checkpoint_store(self, store: Any) -> None:
+        self._checkpoint_store = store
+        self._compiler.progress_enabled = store is not None
+        self._node_services.progress_enabled = store is not None
+        self._suspension.checkpoint_store = store
 
     @property
     def model_profiles(self) -> Dict[str, Any]:
@@ -320,6 +365,7 @@ class WorkflowExecutor:
             context=context,
             definition=definition,
             bundle=observation_bundle,
+            capture_active_time=self.checkpoint_store is not None,
         )
         # Top-level run: WorkflowRunner installs the usage/budget scope + lifecycle logging.
         try:
@@ -507,11 +553,22 @@ class WorkflowExecutor:
             return self._results.failed(definition, binding_error)
         compiled = self.compile(definition)
         state = self._initial_state(snapshot.payload, context)
+        if self.checkpoint_store is not None and context.run_context.workflow_id == snapshot.run_context.workflow_id:
+            from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+            journal = CompiledProgressJournal(self.checkpoint_store)
+            saved = journal.validate_snapshot(definition, snapshot)
+            state["fanout_progress"] = saved.data.get("fanout_progress", {})
+            state["pending_invocations"] = saved.data.get("pending_invocations", {})
+            delivery = context.metadata.get("wait_delivery")
+            if delivery and saved.data.get("delivery", {}).get("wait_id") == delivery.get("wait_id"):
+                state["resume_cursor_position"] = saved.data["cursor"]["position"]
         node_status = dict(snapshot.node_status)
         routes = dict(snapshot.routes)
         # The suspended node re-executes live (with the event); clear its halt verdict.
-        node_status.pop(snapshot.suspended_node, None)
-        routes.pop(snapshot.suspended_node, None)
+        if state.get("resume_cursor_position") != "after":
+            node_status.pop(snapshot.suspended_node, None)
+            routes.pop(snapshot.suspended_node, None)
         state.update(
             {
                 "node_outputs": {
@@ -553,6 +610,7 @@ class WorkflowExecutor:
             # from the snapshot so pre-suspension evidence and newly completed artifacts are
             # finalized together in this continuation segment.
             artifacts=state["artifacts"],
+            capture_active_time=self.checkpoint_store is not None,
         )
         try:
             with observation_capture_scope(self.runtime.observation), run_session_scope(session):

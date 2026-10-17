@@ -25,6 +25,7 @@ class SuspensionCoordinator:
     def __init__(self, runtime: Any, *, wait_runtime: Any = None) -> None:
         self._runtime = runtime
         self._wait_runtime = wait_runtime
+        self.checkpoint_store: Any = None
 
     @property
     def wait_runtime(self) -> Any:
@@ -138,7 +139,7 @@ class SuspensionCoordinator:
             segment_index=getattr(segment, "segment_index", None),
             active_elapsed_s=(
                 active_session.active_elapsed_s()
-                if (active_session := current_run_session()) is not None
+                if (active_session := session or current_run_session()) is not None
                 else 0.0
             ),
             run_timeout_s=(
@@ -260,6 +261,15 @@ class SuspensionCoordinator:
 
         policy = DurableWaitPolicy.model_validate(policy_dict)
         snapshot = self.build_snapshot(definition, suspended, final_state, session)
+        if self.checkpoint_store is not None:
+            from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+            saved = CompiledProgressJournal(self.checkpoint_store).validate_snapshot(definition, snapshot)
+            if saved.data["cursor"] != {"node_id": suspended, "position": "after"}:
+                raise ValueError("durable suspension has no committed native cursor")
+            # Register the exact committed bytes, including active duration. A
+            # crash around registration must not regenerate a different receipt.
+            snapshot = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
         assert_byte_safe(snapshot.model_dump(), mode="persist", path="durable_wait.snapshot")
         run_id = str(context.run_context.workflow_id)
         occurrence = self.suspension_occurrence(final_state, suspended)

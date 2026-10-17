@@ -849,6 +849,110 @@ async def test_workflow_loop_controller_writes_reloadable_checkpoints(tmp_path):
     assert reloaded.latest("wf-checkpoint").data["last_output"] == {"done": True}
 
 
+def test_jsonl_latest_reads_the_relevant_tail_not_retained_history(tmp_path, monkeypatch):
+    """R1: fresh/reopened latest lookups must not read the full accepted history."""
+    from pathlib import Path
+
+    path = tmp_path / "history.jsonl"
+    store = JsonlCheckpointStore(path)
+    for index in range(128):
+        store.save(WorkflowCheckpoint(
+            workflow_id="first", workflow_type="fixture", session_id="first",
+            step_index=index, data={"synthetic": "retained value; " * 1024},
+        ))
+    for run_id, index in [("first", 128), ("second", 0), ("second", 1)]:
+        store.save(WorkflowCheckpoint(
+            workflow_id=run_id, workflow_type="fixture", session_id=run_id, step_index=index,
+        ))
+    original_open = Path.open
+    reads = []
+
+    class ObservedRead:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.handle.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def read(self, *args):
+            value = self.handle.read(*args)
+            reads.append(len(value.encode() if isinstance(value, str) else value))
+            return value
+
+        def __iter__(self):
+            for value in self.handle:
+                reads.append(len(value.encode() if isinstance(value, str) else value))
+                yield value
+
+    def observed_open(candidate, *args, **kwargs):
+        handle = original_open(candidate, *args, **kwargs)
+        return ObservedRead(handle) if candidate == path else handle
+
+    monkeypatch.setattr(Path, "open", observed_open)
+    assert JsonlCheckpointStore(path).latest("first").step_index == 128
+    assert sum(reads) <= 128 * 1024, f"latest read {sum(reads)}B of {path.stat().st_size}B history"
+    reads.clear()
+    # Appends by another instance are visible; this cannot be a warm cached result.
+    store.save(WorkflowCheckpoint(
+        workflow_id="first", workflow_type="fixture", session_id="first", step_index=129,
+    ))
+    assert JsonlCheckpointStore(path).latest("first").step_index == 129
+    assert sum(reads) <= 128 * 1024
+    assert len(JsonlCheckpointStore(path).list("first")) == 130
+
+
+def test_jsonl_latest_reads_large_utf8_rows_and_interleaved_runs_in_a_fresh_process(tmp_path):
+    import json
+    import subprocess
+    import sys
+
+    path = tmp_path / "history.jsonl"
+    store = JsonlCheckpointStore(path)
+    for run_id, index in [("one", 0), ("two", 0), ("one", 1), ("two", 1)]:
+        store.save(WorkflowCheckpoint(
+            workflow_id=run_id, workflow_type="fixture", session_id=run_id,
+            step_index=index, data={"unicode": "synthetic €; " * 12000},
+        ))
+    script = (
+        "import json,sys; from ai_workflow_engine import JsonlCheckpointStore; "
+        "s=JsonlCheckpointStore(sys.argv[1]); "
+        "print(json.dumps([s.latest('one').step_index, s.latest('two').step_index, "
+        "s.latest('missing'), len(s.list('one')), len(s.latest('one').data['unicode'])]))"
+    )
+    result = json.loads(subprocess.check_output([sys.executable, "-c", script, str(path)], text=True))
+    assert result == [1, 1, None, 2, len("synthetic €; " * 12000)]
+
+
+@pytest.mark.parametrize("bad_tail", [b'{"workflow_id":', b"{}\n", b"\xff\n"])
+def test_jsonl_latest_never_falls_back_past_a_corrupt_newer_row(tmp_path, bad_tail):
+    path = tmp_path / "history.jsonl"
+    store = JsonlCheckpointStore(path)
+    store.save(WorkflowCheckpoint(workflow_id="one", workflow_type="fixture", session_id="one"))
+    with path.open("ab") as output:
+        output.write(bad_tail)
+    with pytest.raises(ValueError):
+        JsonlCheckpointStore(path).latest("one")
+    with pytest.raises(ValueError):
+        JsonlCheckpointStore(path).list("one")
+
+
+def test_jsonl_latest_validates_current_state_while_list_still_validates_history(tmp_path):
+    path = tmp_path / "history.jsonl"
+    path.write_bytes(b"invalid older history\n")
+    store = JsonlCheckpointStore(path)
+    checkpoint = WorkflowCheckpoint(workflow_id="one", workflow_type="fixture", session_id="one")
+    store.save(checkpoint)
+    assert JsonlCheckpointStore(path).latest("one") == checkpoint
+    with pytest.raises(ValueError):
+        JsonlCheckpointStore(path).list("one")
+
+
 def test_checkpoint_stores_reject_raw_bytes_and_keep_latest():
     store = InMemoryCheckpointStore()
     first = WorkflowCheckpoint(

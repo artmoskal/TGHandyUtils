@@ -170,6 +170,8 @@ class WorkflowNode(BaseModel):
     # AI-authored flows are REQUIRED to declare it): an oversize list fails loudly, never truncates.
     fan_items_key: Optional[str] = None
     item_capability: Optional[str] = None
+    # Deterministic per-item acceptance: accept / interrupt / reject.
+    item_gate: Optional[str] = None
     # R13: structural bounds are honest — zero/negative is a build-time error, never a
     # silent rewrite to 1 downstream.
     max_parallel: Optional[int] = Field(default=None, ge=1)
@@ -283,6 +285,10 @@ class WorkflowDefinition(BaseModel):
     description: str = ""
     scheduling: Optional[SchedulingPolicy] = None
     limits: Optional[RuntimeLimits] = None
+    # Engine-derived fingerprints of effective declared model bindings (including
+    # reachable children). Persisted with the definition, never provider secrets.
+    # Durable continuation compares this identity, not merely a reused profile name.
+    execution_bindings: Dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _materialize_control_transitions(self) -> "WorkflowDefinition":
@@ -902,6 +908,7 @@ class WorkflowBuilder:
         *,
         capability: str,
         items_key: str,
+        item_gate: Optional[str] = None,
         max_parallel: Optional[int] = None,
         max_items: Optional[int] = None,
         output_key: Optional[str] = None,
@@ -917,6 +924,7 @@ class WorkflowBuilder:
                 id=node_id,
                 kind="fanout",
                 item_capability=capability,
+                item_gate=item_gate,
                 fan_items_key=items_key,
                 max_parallel=max_parallel,
                 max_items=max_items,

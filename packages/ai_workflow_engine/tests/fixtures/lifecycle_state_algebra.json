@@ -2,6 +2,30 @@
   "comment": "Iteration B / B1: lifecycle state-algebra inventory. Derived from OWNERS and WRITE SITES (not grep estimates): node_services.ExecutorNodeServices.record is the central committer; handlers merge routing/counter keys; the runner injects per-segment context; suspension/result_assembly project. Rules: accumulate = prior entries survive the declared scope (by key or append); replace = latest value wins; reset = re-initialized at the named boundary; derive = pure projection of other state. The guard test (test_contract_guards.py::test_lifecycle_algebra_inventory_is_complete) locks this table to RESERVED_STATE_KEYS both ways, so a planted state channel fails BY NAME.",
   "version": "B1-2026-07-16",
   "channels": {
+    "fanout_progress": {
+      "rule": "replace(object) with internal merge contract",
+      "scope": "logical run; accepted validated items merge by input index within one bound fanout generation; completed generations restart only on a declared revisit",
+      "write_sites": ["node_services.py::ExecutorNodeServices.gather_bound", "executor.py::WorkflowExecutor.resume"],
+      "snapshot_persisted": false,
+      "boundaries": ["attempt", "resume", "segment"],
+      "note": "persisted privately in compiled-progress-v1, not the public MachineSnapshot"
+    },
+    "pending_invocations": {
+      "rule": "replace(object) with internal merge contract",
+      "scope": "logical run; add before dispatch by stable work key, record known usage at the usage sink, remove only on committed result/acceptance; unfinished effects remain explicitly unknown",
+      "write_sites": ["node_services.py::ExecutorNodeServices.invoke_bound", "node_services.py::ExecutorNodeServices.gather_bound", "node_replay.py::NodeReplayRuntime.wrap", "executor.py::WorkflowExecutor._record_progress", "executor.py::WorkflowExecutor.resume"],
+      "snapshot_persisted": false,
+      "boundaries": ["attempt", "resume", "segment"],
+      "note": "persisted privately in compiled-progress-v1 and fenced by the native claim/version"
+    },
+    "resume_cursor_position": {
+      "rule": "reset(segment)",
+      "scope": "claimed recovery only; before re-executes unfinished work, after fast-forwards a committed node and preserves a pending chained wait",
+      "write_sites": ["executor.py::WorkflowExecutor.resume"],
+      "snapshot_persisted": false,
+      "boundaries": ["segment"],
+      "note": "derived from the authenticated private cursor, never a consumer-supplied graph position"
+    },
     "payload": {
       "rule": "replace",
       "scope": "every node completion (latest node output; branch passes payload through unchanged by design)",
