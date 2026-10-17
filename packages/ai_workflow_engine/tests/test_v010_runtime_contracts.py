@@ -892,11 +892,11 @@ def test_tools_wheel_identity_advanced_for_changed_code():
     Bounded console progress/capture failure diagnostics advanced the identity to 0.7.2;
     the tools-owned Claude quota diagnostic advanced it to 0.7.3; the native
     continuation release rebuild advanced identity to 0.7.4; native persistence
-    correction rebuild advances identity only to 0.7.5."""
+    correction rebuild advances identity only to 0.7.6."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.5", (
+    assert ai_workflow_tools.__version__ == "0.7.6", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )
