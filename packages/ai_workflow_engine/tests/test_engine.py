@@ -944,7 +944,7 @@ def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, 
         node_inputs={f"node-{i}": facts for i in range(6)},
         node_results=[{"node_id": f"node-{i}", "status": "accepted", "output": facts}
                       for i in range(6)],
-        node_status={"accepted": "accepted"}, goal=goal,
+        node_status={"accepted": "accepted"}, usage={"events": []}, goal=goal,
         run_context=WorkflowRunContext(workflow_id="cpu-run", workflow_type=definition.workflow_id,
                                        goal_id=goal.goal_id),
     )
