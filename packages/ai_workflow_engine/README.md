@@ -6,7 +6,7 @@ transitions, retries, fan-out, budgets, waits, trace, usage, and observation bun
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
 > **`engine-v0.12.8` is the release candidate.**
-> `engine-v0.12.7` remains the current release; do not re-pin until the candidate is cut and its immutable
+> `engine-v0.12.7` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer

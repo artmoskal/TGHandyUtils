@@ -871,7 +871,8 @@ async def test_hermetic_slack_durable_approval_full_lifecycle(tmp_path):
     dup = await engine.deliver_wait_event(
         handle_1, {"kind": "signal", "event_id": "evt-approve", "payload": {"decision": "approve"}}
     )
-    assert dup.kind == "duplicate" and dup.run_result is None
+    assert dup.kind == "duplicate"
+    assert dup.run_result.model_dump(mode="json") == ok.run_result.model_dump(mode="json")
 
     # arc 2 (repeated wait): the SECOND durable gate suspended inside the resumed run
     chained = ok.run_result
@@ -901,7 +902,8 @@ async def test_hermetic_slack_durable_approval_full_lifecycle(tmp_path):
     redelivered = await engine.deliver_wait_event(
         handle_t, {"kind": "timeout", "event_id": "evt-T"}
     )
-    assert redelivered.kind == "duplicate" and redelivered.run_result is None
+    assert redelivered.kind == "duplicate"
+    assert redelivered.run_result.model_dump(mode="json") == timed_out.run_result.model_dump(mode="json")
     assert action_intents == {f"{wait_t}:evt-T": 1}, (
         "duplicate timeout delivery must NEVER duplicate an action intent"
     )

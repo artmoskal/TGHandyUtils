@@ -4,7 +4,7 @@ Status: **`engine-v0.12.8` is the release candidate; MageQA's pin file owns depl
 This candidate adds native accepted-work continuation, supported file persistence and claim-fenced progress.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
 Repin only `0.12.8 / 0.7.7 / 0.4.7` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
-Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.5`; never downgrade a newer verified pin.
+Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.7`; never downgrade a newer verified pin.
 
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
 This successor adds durable delivery-result readback after caller/SQL-save loss. Redeliver the exact saved full handle and event: a committed duplicate returns its original public result or next FULL handle, without model/effect replay. An in-flight duplicate has no result; inspect run_result.status, not the old wait's completed status.
@@ -12,7 +12,6 @@ Use a fresh file-waits-v3 namespace (progress remains v2); keep 0.12.7 waits on 
 Retire MageQA's accepted-work replay/resume scheduler only after preparation → review → reference reconciliation → independent validation → finalization → publication passes on unmodified installed wheels.
 MageQA keeps domain schemas/prompts/rubrics, reference/quality validators, delivery adapters and pin; producer counts are not that gate.
 Wrong-release delivery is nonterminal: drain old waits with their matching historical matrix, not an importer.
-
 At adoption, create a NEW cancelled recovery with a genuinely settling subprocess; read retained calls/candidate through MageQA's saved-view path.
 Keep the historical corrupt recovery refused/unchanged: no hash repair or compatibility reader. CLI progress is not provider acknowledgement;
 the original unexplained600s stall is not retrospectively diagnosed.
