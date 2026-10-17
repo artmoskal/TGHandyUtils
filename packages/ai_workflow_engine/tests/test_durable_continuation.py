@@ -1328,20 +1328,22 @@ async def test_file_coordinator_health_reports_corrupt_record_and_read_refuses_i
         await coordinator.get("w-1")
 
 
-@pytest.mark.parametrize("version", ["0.12.4", "0.12.5"])
+@pytest.mark.parametrize("version", ["0.12.4", "0.12.5", "0.12.7"])
 def test_actual_historical_wait_survives_new_release_refusal_and_old_release_delivery(tmp_path, version):
     """Qualification artifact is optional in ordinary CI, required in the release gate."""
     from zipfile import ZipFile
 
     published = Path(__file__).resolve().parents[3] / "infra/test-results/tools-claude-quota-20261013/release-published"
     wheel = published / f"ai_workflow_engine-{version}-py3-none-any.whl"
-    adapter_wheel = published / "ai_workflow_engine-0.12.5-py3-none-any.whl"
+    adapter_version = "0.12.5" if version == "0.12.4" else version
+    adapter_wheel = published / f"ai_workflow_engine-{adapter_version}-py3-none-any.whl"
     if not wheel.exists() or not adapter_wheel.exists():
         pytest.skip("published historical wheels absent; required in release upgrade qualification")
     hashes = {"0.12.4": "8357d9c1a37d7d2f910596265e40c6da851915e2a4e95c29e92b1ba8e0106751",
-              "0.12.5": "c86ef197c0494590af50163fd5630ac445e850a92da0f1c3fde72f8265217899"}
+              "0.12.5": "c86ef197c0494590af50163fd5630ac445e850a92da0f1c3fde72f8265217899",
+              "0.12.7": "761ecfd479df43620d7c1888f0779acbbdcb1452c5bfe15e32a847ca977eabee"}
     assert hashlib.sha256(wheel.read_bytes()).hexdigest() == hashes[version]
-    assert hashlib.sha256(adapter_wheel.read_bytes()).hexdigest() == hashes["0.12.5"]
+    assert hashlib.sha256(adapter_wheel.read_bytes()).hexdigest() == hashes[adapter_version]
     historical_adapter = tmp_path / "released_file_adapter.py"
     with ZipFile(adapter_wheel) as archive:
         historical_adapter.write_bytes(archive.read("ai_workflow_engine/file_waits.py"))
