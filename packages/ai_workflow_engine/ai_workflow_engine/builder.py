@@ -696,6 +696,24 @@ class WorkflowEngine:
             )
 
             run_id = str(context.run_context.workflow_id)
+            recovered = await self.executor._recover_registration(definition, payload, context)
+            segment = ObservationSegment(
+                segment_id=run_id,
+                segment_index=0,
+                kind="initial",
+                definition_digest=definition.definition_digest(),
+            )
+            if recovered is not None:
+                # Authenticate native recovery BEFORE touching retained observation.
+                # Re-exposure is a distinct physical segment at the SAME logical
+                # position, not execution or authority over another progress cursor.
+                from ai_workflow_engine import segment_lifecycle
+
+                segment = segment_lifecycle.registration_recovery_segment(
+                    self.observation.bundle_dir, run_id=run_id,
+                    definition=definition, segment_index=int(recovered.segment_index or 0),
+                    correlation_id=context.run_context.correlation_id,
+                )
             observation_bundle = open_observation_run_bundle(
                 self.observation.bundle_dir,
                 run_id,
@@ -705,12 +723,7 @@ class WorkflowEngine:
                 correlation_id=context.run_context.correlation_id,
                 # W4.1: the initial segment keeps the pre-W4 directory key (= run id), so
                 # ordinary single-run bundle paths are byte-stable; segment meta is additive.
-                segment=ObservationSegment(
-                    segment_id=run_id,
-                    segment_index=0,
-                    kind="initial",
-                    definition_digest=definition.definition_digest(),
-                ),
+                segment=segment,
             )
         return await self.executor.run(
             definition,

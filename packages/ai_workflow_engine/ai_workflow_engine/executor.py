@@ -320,6 +320,11 @@ class WorkflowExecutor:
     def register_subworkflow(self, definition: WorkflowDefinition) -> None:
         self._compiler.register_subworkflow(definition)
 
+    async def _recover_registration(
+        self, definition: WorkflowDefinition, payload: Any, context: CapabilityContext,
+    ) -> Optional[MachineSnapshot]:
+        return await self._suspension.recover_registration(definition, payload, context)
+
     async def run(
         self,
         definition: WorkflowDefinition,
@@ -370,8 +375,16 @@ class WorkflowExecutor:
         # Top-level run: WorkflowRunner installs the usage/budget scope + lifecycle logging.
         try:
             with observation_capture_scope(self.runtime.observation), run_session_scope(session):
+                recovered = await self._recover_registration(definition, payload, context)
+                recovered_state = (
+                    self._initial_state(recovered.payload, context, waiting_snapshot=recovered)
+                    if recovered is not None else None
+                )
+                if recovered_state is not None:
+                    session.usage_summary = recovered_state["usage_summary"]
                 session.start_execution_window(
                     run_timeout_s=context.limits.timeout_s if context.limits else None,
+                    prior_active_elapsed_s=recovered.active_elapsed_s if recovered is not None else 0.0,
                     completion_reserve_s=getattr(
                         self.runner, "graph_cancellation_grace_s", 0.0
                     ),
@@ -401,15 +414,19 @@ class WorkflowExecutor:
                             metadata=dict(_authored_provenance),
                         )
                     )
-                final_state = await self.runner.run(
-                    compiled,
-                    self._initial_state(payload, context),
-                    workflow_type=context.goal.workflow_type,
-                    goal=context.goal,
-                    graph_config=graph_config,
-                    recursion_fallback=recursion_fallback,
-                    session=session,
-                )
+                # Exact re-registration exposes the existing suspension without
+                # executing any graph node or writing outside its native claim.
+                final_state = recovered_state
+                if final_state is None:
+                    final_state = await self.runner.run(
+                        compiled,
+                        self._initial_state(payload, context),
+                        workflow_type=context.goal.workflow_type,
+                        goal=context.goal,
+                        graph_config=graph_config,
+                        recursion_fallback=recursion_fallback,
+                        session=session,
+                    )
                 # W2.3: durable suspensions register BEFORE anything is exposed. A
                 # registration failure converts the run to FAILED with NO public wait door
                 # (the bundle finalizes failed; no orphan snapshot/handle is representable).
@@ -676,8 +693,10 @@ class WorkflowExecutor:
             )
 
     @staticmethod
-    def _initial_state(payload: Any, context: CapabilityContext) -> Dict[str, Any]:
-        return {
+    def _initial_state(
+        payload: Any, context: CapabilityContext, *, waiting_snapshot: Optional[MachineSnapshot] = None,
+    ) -> Dict[str, Any]:
+        state = {
             RUNNING_PAYLOAD: payload,
             CONTEXT: context,
             # "__input__" lets any node read the original workflow input via input_key.
@@ -696,6 +715,20 @@ class WorkflowExecutor:
             "fallback_reason": None,
             "plan_artifact": None,
         }
+        if waiting_snapshot is not None:
+            state.update({key: getattr(waiting_snapshot, key) for key in (
+                "node_outputs", "node_inputs", "node_status", "routes", "branch_decisions",
+                "transition_counts", "eval_counters", "attempts", "plan_artifact", "fallback_reason",
+            )})
+            state.update({
+                "workflow_context": waiting_snapshot.run_context,
+                "workflow_goal": waiting_snapshot.goal,
+                "node_results": [NodeResult.model_validate(row) for row in waiting_snapshot.node_results],
+                "artifacts": [WorkflowArtifact.model_validate(row) for row in waiting_snapshot.artifacts],
+                "usage_summary": WorkflowUsageSummary.model_validate(waiting_snapshot.usage),
+                "status": "requires_user_input",
+            })
+        return state
 
     @staticmethod
     def _finalize_result(

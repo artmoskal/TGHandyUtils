@@ -34,6 +34,40 @@ class SuspensionCoordinator:
     def set_wait_runtime(self, wait_runtime: Any) -> None:
         self._wait_runtime = wait_runtime
 
+    async def recover_registration(
+        self, definition: WorkflowDefinition, payload: Any, context: CapabilityContext,
+    ) -> Optional[MachineSnapshot]:
+        """Recover only a committed suspension, never execute an unclaimed cursor."""
+
+        if self.checkpoint_store is None or self._wait_runtime is None:
+            return None
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
+
+        journal = CompiledProgressJournal(self.checkpoint_store)
+        saved = journal.load(str(context.run_context.workflow_id))
+        if saved is None:
+            return None
+        snapshot = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
+        # Validate both the stored snapshot and THIS public run request. Reusing a
+        # run id alone cannot expose another input/goal/definition's registration.
+        journal.validate_snapshot(definition, snapshot)
+        journal.validate_snapshot(definition, snapshot.model_copy(update={
+            "goal": context.goal, "run_context": context.run_context,
+            "node_outputs": {"__input__": payload},
+        }))
+        if (saved.status != "waiting" or not snapshot.durable_wait_id
+                or saved.data["cursor"] != {"node_id": snapshot.suspended_node, "position": "after"}
+                or snapshot.node_status.get(snapshot.suspended_node) != "requires_user_input"):
+            return None
+        record = await self._wait_runtime.coordinator.get(snapshot.durable_wait_id)
+        if record is not None and record.status != "pending":
+            raise NativeProgressError(
+                "registration recovery cannot take a claimed or terminal wait", reason="stale_claim",
+            )
+        # The ordinary registration path rechecks the exact stored definition,
+        # snapshot, receipt and current status. This read grants no progress lease.
+        return snapshot
+
     async def settle_unexposed_handle(self, handle: WaitHandle, *, reason: str) -> None:
         """Make a registered wait inert when the enclosing result will not expose its handle.
 

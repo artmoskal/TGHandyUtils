@@ -40,6 +40,7 @@ from ai_workflow_engine.observation_bundle import (
     COMMIT_MARKER_NAME,
     ObservationSegment,
     open_observation_run_bundle,
+    resolve_child_dir,
     write_minimal_abandoned_meta,
 )
 
@@ -79,6 +80,31 @@ def initial_segment(run_id: str, definition_digest: str) -> ObservationSegment:
         segment_index=0,
         kind="initial",
         definition_digest=definition_digest,
+    )
+
+
+def registration_recovery_segment(
+    base_dir: str | Path, *, run_id: str, definition: Any, segment_index: int,
+    correlation_id: Optional[str] = None,
+) -> ObservationSegment:
+    """Retain interrupted initial evidence and observe exact re-registration anew."""
+
+    run_path = resolve_child_dir(base_dir, run_id, what="observation logical-run directory")
+    segments_path = run_path / "segments"
+    if segments_path.is_symlink():
+        raise ValueError("observation segments directory must not be a symlink")
+    initial_path = resolve_child_dir(segments_path, run_id, what="observation initial segment")
+    if initial_path.is_dir() and not (initial_path / "meta.json").exists():
+        write_minimal_abandoned_meta(
+            initial_path, run_id=run_id, definition=definition,
+            segment_index=0, definition_digest=definition.definition_digest(),
+            attempt=None, segment_kind="initial", correlation_id=correlation_id,
+        )
+    return ObservationSegment(
+        segment_id=local_segment_id(run_id, segment_index),
+        segment_index=segment_index,
+        kind="initial" if segment_index == 0 else "resume",
+        definition_digest=definition.definition_digest(),
     )
 
 

@@ -1051,6 +1051,69 @@ def test_v4_meta_round_trips_with_the_one_digest_authority(tmp_path):
     assert "workflow" not in raw
 
 
+@pytest.mark.parametrize("saved_before_new_defaults", [False, True])
+def test_read_definition_checks_saved_bytes_before_materializing_defaults(
+    tmp_path, saved_before_new_defaults,
+):
+    path = _finalized(tmp_path)
+    definition = WorkflowBuilder("wf").step("s").build()
+    exclude = (
+        {"execution_bindings": True, "nodes": {"__all__": {"item_gate"}}}
+        if saved_before_new_defaults else None
+    )
+    saved = definition.model_dump_json(exclude=exclude).encode("utf-8")
+    (path / "definition.json").write_bytes(saved)
+    meta = json.loads((path / "meta.json").read_text())
+    meta["definition_digest"] = hashlib.sha256(saved).hexdigest()[:16]
+    (path / "meta.json").write_text(json.dumps(meta))
+    before = {p.name: p.read_bytes() for p in path.iterdir() if p.is_file()}
+
+    reader = ObservationReader(path)
+    hydrated = reader.read_definition()
+
+    assert hydrated.workflow_id == "wf" and hydrated.nodes[0].id == "s"
+    assert hydrated.execution_bindings == {} and hydrated.nodes[0].item_gate is None
+    assert reader.meta.definition_digest == hashlib.sha256(saved).hexdigest()[:16]
+    if saved_before_new_defaults:
+        # Reading retained evidence must not disguise its current runtime identity.
+        assert hydrated.definition_digest() != reader.meta.definition_digest
+    else:
+        assert hydrated.definition_digest() == reader.meta.definition_digest
+    assert {p.name: p.read_bytes() for p in path.iterdir() if p.is_file()} == before
+
+
+@pytest.mark.parametrize("change", ["foreign_definition", "ignored_field", "whitespace"])
+def test_read_definition_refuses_changed_saved_bytes_without_rewriting(tmp_path, change):
+    path = _finalized(tmp_path)
+    definition_path = path / "definition.json"
+    original = definition_path.read_bytes()
+    if change == "foreign_definition":
+        changed = WorkflowBuilder("foreign").step("other").build().model_dump_json().encode()
+    elif change == "ignored_field":
+        changed = original[:-1] + b',"not_in_the_saved_definition":true}'
+    else:
+        changed = original + b"\n"
+    definition_path.write_bytes(changed)
+    before = {p.name: p.read_bytes() for p in path.iterdir() if p.is_file()}
+
+    with pytest.raises(ValueError, match="claims definition digest"):
+        ObservationReader(path).read_definition()
+
+    assert {p.name: p.read_bytes() for p in path.iterdir() if p.is_file()} == before
+
+
+def test_read_definition_still_validates_authenticated_saved_json(tmp_path):
+    path = _finalized(tmp_path)
+    saved = b'{"workflow_id":"wf"}'
+    (path / "definition.json").write_bytes(saved)
+    meta = json.loads((path / "meta.json").read_text())
+    meta["definition_digest"] = hashlib.sha256(saved).hexdigest()[:16]
+    (path / "meta.json").write_text(json.dumps(meta))
+
+    with pytest.raises(ValueError):
+        ObservationReader(path).read_definition()
+
+
 def test_pre_v4_and_malformed_metas_fail_loudly(tmp_path):
     old = tmp_path / "old-run" / "segments" / "old-run"
     old.mkdir(parents=True)

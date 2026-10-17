@@ -1234,5 +1234,182 @@ asyncio.run(main())
     assert matching["run_result"]["output"] == {"answer": "yes"}
 
 
+def _registration_retry_process(root, phase, *, observation=False):
+    program = r'''
+import asyncio, json, os, sys
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from pydantic import BaseModel
+from ai_workflow_engine import (
+    DurableWaitPolicy, FileWaitCoordinator, JsonlCheckpointStore, ObservationConfig, WaitEvent,
+    WaitHandle, WorkflowBuilder, WorkflowEngineBuilder, WorkflowGoal,
+)
+root, phase = Path(sys.argv[1]), sys.argv[2]
+now = lambda: datetime(2026, 10, 17, 12, tzinfo=timezone.utc)
+class Coordinator(FileWaitCoordinator):
+    async def register(self, *args):
+        receipt = await super().register(*args)
+        if phase == "crash":
+            os._exit(47)
+        return receipt
+coordinator = Coordinator(root, clock=now)
+builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
+if sys.argv[3] == "1":
+    builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(root / "obs"), capture="full", artifacts="copy"))
+def record(name):
+    with (root / "effects.jsonl").open("a") as output:
+        output.write(json.dumps(name) + "\n")
+class Gate(BaseModel):
+    status: str
+def accepted(context, payload):
+    record("accepted")
+    return payload
+def admission(context, payload):
+    record("admission")
+    return Gate(status="answered" if context.metadata.get("resume_event") else "pending")
+def publish(context, payload):
+    record("publish")
+    return {"published": True}
+builder.register_capability("accepted", accepted, kind="deterministic")
+builder.register_capability("admission", admission, kind="human")
+builder.register_capability("publish", publish, kind="deterministic")
+builder.register_capability("expired", lambda context, payload: {"expired": True})
+workflow = WorkflowBuilder("registration-retry").step("accepted").wait(
+    "admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired",
+).step("publish").step("expired")
+if phase == "foreign_definition":
+    workflow.step("other", capability="expired")
+builder.register_workflow(workflow.build())
+engine = builder.build()
+async def main():
+    if phase in {"deliver", "duplicate", "claim"}:
+        handle = WaitHandle.model_validate_json((root / "handle.json").read_text())
+        event = WaitEvent(kind="signal", event_id="one-event", payload={"continue": True})
+        if phase == "claim":
+            outcome = await coordinator.claim_event(handle.wait_id, event,
+                registration_id=handle.registration_id, lease_until=now() + timedelta(seconds=60))
+        else:
+            outcome = await engine.deliver_wait_event(handle, event)
+        print(outcome.model_dump_json())
+        return
+    result = await engine.run("registration-retry",
+        {"ref": "changed" if phase == "foreign_input" else "same"},
+        goal=WorkflowGoal(goal_id="foreign" if phase == "foreign_goal" else "same-goal",
+            workflow_type="registration-retry", objective="recover registered native suspension",
+            metadata={"run_id": root.name}))
+    if result.wait_handle is not None:
+        (root / "handle.json").write_text(result.wait_handle.model_dump_json())
+    print(result.model_dump_json())
+asyncio.run(main())
+'''
+    return subprocess.run(
+        [sys.executable, "-c", program, str(root), phase, str(int(observation))],
+        capture_output=True, text=True, timeout=30,
+    )
+
+
+@pytest.mark.parametrize("observation", [False, True])
+def test_public_reregistration_recovers_committed_wait_without_replaying_accepted_work(tmp_path, observation):
+    assert _registration_retry_process(tmp_path, "crash", observation=observation).returncode == 47
+    assert not (tmp_path / "handle.json").exists()
+    before = json.loads((tmp_path / "coordinator.json").read_text())
+    progress = (tmp_path / "progress.jsonl").read_bytes()
+    prior_evidence = {p: p.read_bytes() for p in (tmp_path / "obs").rglob("*") if p.is_file()}
+
+    recovered = _registration_retry_process(tmp_path, "recover", observation=observation)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    result = json.loads(recovered.stdout.splitlines()[-1])
+    assert result["status"] == "requires_user_input" and result["snapshot"] is None
+    handle = result["wait_handle"]
+    assert handle["registration_id"] == before["receipts"][handle["wait_id"]]["registration_id"]
+    assert (tmp_path / "progress.jsonl").read_bytes() == progress
+    assert {p: p.read_bytes() for p in prior_evidence} == prior_evidence
+    if observation:
+        from ai_workflow_engine.observation_bundle import ObservationReader
+
+        initial = tmp_path / "obs" / tmp_path.name / "segments" / tmp_path.name
+        old = ObservationReader(initial)
+        assert old.meta.status == "abandoned" and old.meta.segment_kind == "initial"
+        observed = ObservationReader(Path(result["observation_bundle_path"]))
+        assert observed.segment_path != initial and observed.meta.segment_index == 0
+        assert observed.meta.status == "requires_user_input"
+        observed.read_definition()
+    assert [json.loads(row) for row in (tmp_path / "effects.jsonl").read_text().splitlines()] == ["accepted", "admission"]
+    for phase in ("deliver", "duplicate"):
+        delivered = _registration_retry_process(tmp_path, phase, observation=observation)
+        assert delivered.returncode == 0, delivered.stdout + delivered.stderr
+        outcome = json.loads(delivered.stdout.splitlines()[-1])
+        assert outcome["kind"] in ({"executed"} if phase == "deliver" else {"duplicate", "terminal"})
+        if phase == "deliver":
+            assert outcome["run_result"]["status"] == "completed"
+            published = next(row for row in outcome["run_result"]["node_results"] if row["node_id"] == "publish")
+            assert published["output"] == {"published": True}
+    effects = [json.loads(row) for row in (tmp_path / "effects.jsonl").read_text().splitlines()]
+    assert Counter(effects) == {"accepted": 1, "admission": 2, "publish": 1}
+    assert {p: p.read_bytes() for p in prior_evidence} == prior_evidence
+    if observation:
+        from ai_workflow_viewer import FileEventSource
+
+        group = FileEventSource(tmp_path / "obs").read_group(tmp_path.name)
+        assert group.segments[-1].status == "completed"
+        assert [segment.segment_index for segment in group.segments] == [0, 1]
+        assert any(segment.segment_id == tmp_path.name for segment in group.non_canonical)
+
+
+@pytest.mark.parametrize("foreign", ["foreign_input", "foreign_goal", "foreign_definition"])
+@pytest.mark.parametrize("observation", [False, True])
+def test_public_reregistration_refuses_foreign_identity_without_writes(tmp_path, foreign, observation):
+    assert _registration_retry_process(tmp_path, "crash", observation=observation).returncode == 47
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "effects.jsonl")}
+    evidence = {p: p.read_bytes() for p in (tmp_path / "obs").rglob("*") if p.is_file()}
+    refused = _registration_retry_process(tmp_path, foreign, observation=observation)
+    assert refused.returncode != 0
+    assert "native progress run/input/definition/goal binding changed" in refused.stderr
+    assert {name: (tmp_path / name).read_bytes() for name in before} == before
+    assert {p: p.read_bytes() for p in (tmp_path / "obs").rglob("*") if p.is_file()} == evidence
+    assert not (tmp_path / "handle.json").exists()
+
+
+@pytest.mark.parametrize("observation", [False, True])
+def test_public_reregistration_cannot_take_a_concurrent_claimed_owner(tmp_path, observation):
+    assert _registration_retry_process(tmp_path, "crash", observation=observation).returncode == 47
+    recovered = _registration_retry_process(tmp_path, "recover", observation=observation)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    claimed = _registration_retry_process(tmp_path, "claim", observation=observation)
+    assert claimed.returncode == 0, claimed.stdout + claimed.stderr
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "effects.jsonl")}
+    evidence = {p: p.read_bytes() for p in (tmp_path / "obs").rglob("*") if p.is_file()}
+    refused = _registration_retry_process(tmp_path, "recover", observation=observation)
+    assert refused.returncode != 0
+    assert "registration recovery cannot take a claimed or terminal wait" in refused.stderr
+    assert {name: (tmp_path / name).read_bytes() for name in before} == before
+    assert {p: p.read_bytes() for p in (tmp_path / "obs").rglob("*") if p.is_file()} == evidence
+
+
+@pytest.mark.parametrize("boundary", ["logical_run", "segments", "initial"])
+def test_observed_registration_recovery_rejects_symlinks_before_reconciliation(tmp_path, boundary):
+    assert _registration_retry_process(tmp_path, "crash", observation=True).returncode == 47
+    logical = tmp_path / "obs" / tmp_path.name
+    selected = {
+        "logical_run": logical,
+        "segments": logical / "segments",
+        "initial": logical / "segments" / tmp_path.name,
+    }[boundary]
+    retained = tmp_path / "outside-observation-root"
+    selected.rename(retained)
+    selected.symlink_to(retained, target_is_directory=True)
+    evidence = {p: p.read_bytes() for p in retained.rglob("*") if p.is_file()}
+    progress = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "effects.jsonl")}
+
+    refused = _registration_retry_process(tmp_path, "recover", observation=True)
+
+    assert refused.returncode != 0, refused.stdout + refused.stderr
+    assert "symlink" in refused.stderr
+    assert {p: p.read_bytes() for p in retained.rglob("*") if p.is_file()} == evidence
+    assert {name: (tmp_path / name).read_bytes() for name in progress} == progress
+    assert not (tmp_path / "handle.json").exists()
+
+
 if __name__ == "__main__":
     asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))

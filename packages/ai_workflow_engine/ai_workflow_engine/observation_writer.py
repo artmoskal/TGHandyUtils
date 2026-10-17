@@ -393,8 +393,9 @@ def write_minimal_abandoned_meta(
     definition: WorkflowDefinition,
     segment_index: int,
     definition_digest: Optional[str],
-    attempt: int,
+    attempt: Optional[int],
     correlation_id: Optional[str] = None,
+    segment_kind: Literal["initial", "resume"] = "resume",
 ) -> None:
     """Write terminal metadata for a crashed, never-finalized attempt directory."""
 
@@ -409,9 +410,18 @@ def write_minimal_abandoned_meta(
     )
     prior = _prior_run_totals(path, run_id=run_id, segment_index=segment_index)
     definition_json = definition.model_dump_json()
-    (path / "definition.json").write_text(definition_json, encoding="utf-8")
+    definition_path = path / "definition.json"
+    if definition_path.exists():
+        if definition_path.read_bytes() != definition_json.encode("utf-8"):
+            raise ValueError("interrupted observation definition differs from native recovery")
+    else:
+        definition_path.write_text(definition_json, encoding="utf-8")
     artifact_manifest_path = path / ARTIFACT_MANIFEST_NAME
-    _write_json_atomic(artifact_manifest_path, [])
+    if artifact_manifest_path.exists():
+        manifest = json.loads(artifact_manifest_path.read_text(encoding="utf-8"))
+    else:
+        manifest = []
+        _write_json_atomic(artifact_manifest_path, manifest)
     meta_model = ObservationBundleMetaV4(
         bundle_schema_version=BUNDLE_SCHEMA_VERSION,
         run_id=run_id,
@@ -428,8 +438,8 @@ def write_minimal_abandoned_meta(
         artifact_root=ARTIFACT_DIR_NAME,
         value_store_layout="run-scoped-sha256-gzip-v1",
         inline_body_max_bytes=4096,
-        artifact_count=0,
-        artifacts_copied=0,
+        artifact_count=len(manifest),
+        artifacts_copied=sum(bool(row.get("copied")) for row in manifest),
         trace_count=evidence.trace_count,
         detail_count=evidence.detail_count,
         usage_count=evidence.usage_count,
@@ -444,7 +454,7 @@ def write_minimal_abandoned_meta(
         notional_usd=sum_optional_cost((prior[2], evidence.notional_usd)),
         segment_id=path.name,
         segment_index=segment_index,
-        segment_kind="resume",
+        segment_kind=segment_kind,
         attempt=attempt,
         correlation_id=correlation_id or None,
         provider_evidence=evidence.provider_evidence,

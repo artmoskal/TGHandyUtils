@@ -49,19 +49,21 @@ class ObservationReader:
         self.detail_path = _contained_file(self.segment_path, self.meta.detail_path)
 
     def read_definition(self) -> WorkflowDefinition:
+        """Authenticate the saved representation before adding current model defaults."""
+
         path = _contained_file(self.segment_path, self.meta.definition_path)
         if not path.is_file():
             raise FileNotFoundError(
                 f"observation segment {self.meta.segment_id!r} is missing definition.json"
             )
-        definition = WorkflowDefinition.model_validate_json(path.read_text(encoding="utf-8"))
-        actual = definition.definition_digest()
+        saved = path.read_bytes()
+        actual = hashlib.sha256(saved).hexdigest()[:16]
         if actual != self.meta.definition_digest:
             raise ValueError(
                 f"observation segment {self.meta.segment_id!r} claims definition digest "
                 f"{self.meta.definition_digest!r}, but definition.json recomputes {actual!r}"
             )
-        return definition
+        return WorkflowDefinition.model_validate_json(saved)
 
     def read_artifact_manifest(self) -> list[dict[str, Any]]:
         """Return the sealed artifact rows after validating persisted manifest identity."""
