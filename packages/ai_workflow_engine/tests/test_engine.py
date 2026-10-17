@@ -907,13 +907,37 @@ def test_jsonl_latest_reads_the_relevant_tail_not_retained_history(tmp_path, mon
     assert len(JsonlCheckpointStore(path).list("first")) == 130
 
 
+def _native_cpu_fixture(fact_count=256):
+    from ai_workflow_engine import MachineSnapshot, WorkflowBuilder
+    from ai_workflow_engine.models import WorkflowRunContext
+    definition = WorkflowBuilder("native-cpu-fixture").step("accepted").build()
+    facts = {"facts": [
+        {"index": index, "summary": f"fact-{index}:" + "x" * 256,
+         "evidence": {"ref_id": f"ref-{index}", "accepted": True}}
+        for index in range(fact_count)
+    ]}
+    goal = WorkflowGoal(goal_id="cpu-goal", workflow_type=definition.workflow_id,
+                        objective="save accepted structured work without repeated conversion")
+    snapshot = MachineSnapshot(
+        schema_version="v0.11", workflow_id=definition.workflow_id,
+        suspended_node="accepted", payload=facts,
+        node_outputs={"__input__": facts, **{f"node-{i}": facts for i in range(6)}},
+        node_inputs={f"node-{i}": facts for i in range(6)},
+        node_results=[{"node_id": f"node-{i}", "status": "accepted", "output": facts}
+                      for i in range(6)],
+        node_status={"accepted": "accepted"}, usage={"events": []}, goal=goal,
+        run_context=WorkflowRunContext(workflow_id="cpu-run", workflow_type=definition.workflow_id,
+                                       goal_id=goal.goal_id),
+    )
+    return definition, snapshot
+
+
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
 def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, record_property, cost):
     """Content-free native-owner cost witness; cold readback must remain exact."""
     import time
-    from ai_workflow_engine import MachineSnapshot, WorkflowBuilder
+    from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-    from ai_workflow_engine.models import WorkflowRunContext
 
     measurements = {"put_calls": 0, "snapshot_dump_modes": []}
 
@@ -929,25 +953,7 @@ def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, 
         return original_dump(self, *args, **kwargs)
 
     monkeypatch.setattr(MachineSnapshot, "model_dump", measured_dump)
-    definition = WorkflowBuilder("native-cpu-fixture").step("accepted").build()
-    facts = {"facts": [
-        {"index": index, "summary": f"fact-{index}:" + "x" * 256,
-         "evidence": {"ref_id": f"ref-{index}", "accepted": True}}
-        for index in range(256)
-    ]}
-    goal = WorkflowGoal(goal_id="cpu-goal", workflow_type=definition.workflow_id,
-                        objective="save accepted structured work without repeated conversion")
-    snapshot = MachineSnapshot(
-        schema_version="v0.11", workflow_id=definition.workflow_id,
-        suspended_node="accepted", payload=facts,
-        node_outputs={"__input__": facts, **{f"node-{i}": facts for i in range(6)}},
-        node_inputs={f"node-{i}": facts for i in range(6)},
-        node_results=[{"node_id": f"node-{i}", "status": "accepted", "output": facts}
-                      for i in range(6)],
-        node_status={"accepted": "accepted"}, usage={"events": []}, goal=goal,
-        run_context=WorkflowRunContext(workflow_id="cpu-run", workflow_type=definition.workflow_id,
-                                       goal_id=goal.goal_id),
-    )
+    definition, snapshot = _native_cpu_fixture()
     path = tmp_path / "progress.jsonl"
     journal = CompiledProgressJournal(MeasuredStore(path))
     journal.record(definition, snapshot)
@@ -972,6 +978,53 @@ def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, 
         assert measured["snapshot_dump_modes"] == ["json"], measured
     else:
         assert measured["put_calls"] == 0, measured
+
+
+@pytest.mark.parametrize("shape", ["excluded", "private", "field_serializer", "annotated_serializer", "model_serializer"])
+def test_native_record_cpu_preserves_python_projection_byte_refusals(tmp_path, shape):
+    from typing import Annotated
+    from pydantic import BaseModel, Field, PlainSerializer, PrivateAttr, field_serializer, model_serializer
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    class Excluded(BaseModel):
+        value: str = "safe"
+        hidden: bytes = Field(default=b"not-persisted", exclude=True)
+
+    class Private(BaseModel):
+        value: str = "safe"
+        _hidden: bytes = PrivateAttr(default=b"not-persisted")
+
+    class FieldSerialized(BaseModel):
+        value: str = "safe"
+
+        @field_serializer("value")
+        def serialize_value(self, value):
+            return b"serializer-bytes"
+
+    class AnnotatedSerialized(BaseModel):
+        value: Annotated[str, PlainSerializer(lambda value: b"serializer-bytes")] = "safe"
+
+    class ModelSerialized(BaseModel):
+        value: str = "safe"
+
+        @model_serializer
+        def serialize_model(self):
+            return {"value": b"serializer-bytes"}
+
+    outputs = {"excluded": Excluded, "private": Private, "field_serializer": FieldSerialized,
+               "annotated_serializer": AnnotatedSerialized, "model_serializer": ModelSerialized}
+    definition, snapshot = _native_cpu_fixture(2)
+    snapshot.node_outputs["custom"] = outputs[shape]()
+    path = tmp_path / "progress.jsonl"
+    journal = CompiledProgressJournal(JsonlCheckpointStore(path))
+    if shape in {"excluded", "private"}:
+        journal.record(definition, snapshot)
+        saved = CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
+        assert json.loads(saved.data["snapshot_json"])["node_outputs"]["custom"] == {"value": "safe"}
+    else:
+        with pytest.raises(ValueError, match="raw bytes"):
+            journal.record(definition, snapshot)
+        assert not path.exists()
 
 
 @pytest.mark.asyncio

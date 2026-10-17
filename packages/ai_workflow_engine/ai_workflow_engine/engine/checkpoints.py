@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import tempfile
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Protocol
 
@@ -27,6 +28,7 @@ class CheckpointStore(Protocol):
         ...
 
     def put_value(self, workflow_id: str, value: Any) -> str:
+        """Idempotently publish content in this run; puts are not reference counts."""
         ...
 
     def load_value(self, workflow_id: str, digest: str) -> Any:
@@ -268,6 +270,52 @@ def jsonable_checkpoint_data(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
+@lru_cache(maxsize=8)
+def _plain_native_model(model: type) -> bool:
+    """Only owned plain envelopes may avoid their Python serialization projection."""
+    from ai_workflow_engine.models import WorkflowGoal, WorkflowRunContext
+    from ai_workflow_engine.snapshot import MachineSnapshot
+
+    if model not in (MachineSnapshot, WorkflowGoal, WorkflowRunContext):
+        return False
+    if model.__private_attributes__ or model.model_computed_fields:
+        return False
+
+    def has_projection(schema: Any) -> bool:
+        if isinstance(schema, dict):
+            return ("serialization" in schema or bool(schema.get("serialization_exclude"))
+                    or bool(schema.get("serialization_exclude_if"))
+                    or any(has_projection(value) for value in schema.values()))
+        return isinstance(schema, (list, tuple)) and any(has_projection(value) for value in schema)
+
+    return not has_projection(model.__pydantic_core_schema__)
+
+
+def _plain_native_state(value: Any, seen: set[int] | None = None) -> bool:
+    """Prove byte-free exact builtins, not identity-based reuse of mutable state.
+
+    Any user model/subclass/serializer keeps the original Python-dump check.
+    A fresh seen-set only avoids revisiting aliases within this ONE validation.
+    """
+    kind = type(value)
+    if kind in (type(None), bool, int, float, str):
+        return True
+    if kind not in (dict, list, tuple) and not _plain_native_model(kind):
+        return False
+    seen = set() if seen is None else seen
+    if id(value) in seen:
+        return True
+    seen.add(id(value))
+    if kind is dict:
+        return all(_plain_native_state(key, seen) and _plain_native_state(item, seen)
+                   for key, item in value.items())
+    if kind in (list, tuple):
+        return all(_plain_native_state(item, seen) for item in value)
+    return (not value.__pydantic_extra__
+            and all(_plain_native_state(getattr(value, name), seen)
+                    for name in kind.model_fields))
+
+
 class NativeProgressError(ValueError):
     """A claimed continuation cannot safely consume its native progress."""
 
@@ -293,6 +341,8 @@ class CompiledProgressJournal:
         # The fenced store re-reads the compact current revision under its lock.
         self._previous: WorkflowCheckpoint | None = None
         self._initialized = False
+        self._value_refs: dict[str, str] = {}
+        self._value_run_id: str | None = None
 
     @staticmethod
     def _digest(value: Any) -> str:
@@ -315,7 +365,18 @@ class CompiledProgressJournal:
         return checkpoint
 
     def _put(self, run_id: str, value: Any) -> str:
-        return self.store.put_value(run_id, value)
+        # Inputs here have already crossed the native Python projection/byte
+        # guard. Hash the current JSON CONTENT, including in-place mutations.
+        if self._value_run_id != run_id:
+            self._value_refs.clear()
+            self._value_run_id = run_id
+        digest = hashlib.sha256(_value_json(value)).hexdigest()
+        if digest in self._value_refs:
+            return self._value_refs[digest]
+        reference = self.store.put_value(run_id, value)
+        if reference == digest:  # Differently encoding custom ports keep their own put path.
+            self._value_refs[digest] = reference
+        return reference
 
     def _get(self, run_id: str, digest: str) -> Any:
         try:
@@ -533,7 +594,8 @@ class CompiledProgressJournal:
         if position not in {"before", "after"}:
             raise ValueError("native progress cursor position must be before or after")
         # Check the typed values BEFORE encoding: a JSON string must not launder bytes.
-        assert_byte_safe(snapshot.model_dump(), mode="persist", path="native_progress.snapshot")
+        # Deliberately naive proposal for the B1 regression RED only; unreleased.
+        assert_byte_safe(snapshot, mode="persist", path="native_progress.snapshot")
         run_id = snapshot.run_context.workflow_id
         initial_input = snapshot.node_outputs.get("__input__", snapshot.payload)
         input_digest = self._digest(json.loads(TypeAdapter(Any).dump_json(initial_input)))
