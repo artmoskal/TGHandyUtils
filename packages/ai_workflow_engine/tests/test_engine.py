@@ -907,6 +907,73 @@ def test_jsonl_latest_reads_the_relevant_tail_not_retained_history(tmp_path, mon
     assert len(JsonlCheckpointStore(path).list("first")) == 130
 
 
+@pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
+def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, record_property, cost):
+    """Content-free native-owner cost witness; cold readback must remain exact."""
+    import time
+    from ai_workflow_engine import MachineSnapshot, WorkflowBuilder
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+    from ai_workflow_engine.models import WorkflowRunContext
+
+    measurements = {"put_calls": 0, "snapshot_dump_modes": []}
+
+    class MeasuredStore(JsonlCheckpointStore):
+        def put_value(self, workflow_id, value):
+            measurements["put_calls"] += 1
+            return super().put_value(workflow_id, value)
+
+    original_dump = MachineSnapshot.model_dump
+
+    def measured_dump(self, *args, **kwargs):
+        measurements["snapshot_dump_modes"].append(kwargs.get("mode", "python"))
+        return original_dump(self, *args, **kwargs)
+
+    monkeypatch.setattr(MachineSnapshot, "model_dump", measured_dump)
+    definition = WorkflowBuilder("native-cpu-fixture").step("accepted").build()
+    facts = {"facts": [
+        {"index": index, "summary": f"fact-{index}:" + "x" * 256,
+         "evidence": {"ref_id": f"ref-{index}", "accepted": True}}
+        for index in range(256)
+    ]}
+    goal = WorkflowGoal(goal_id="cpu-goal", workflow_type=definition.workflow_id,
+                        objective="save accepted structured work without repeated conversion")
+    snapshot = MachineSnapshot(
+        schema_version="v0.11", workflow_id=definition.workflow_id,
+        suspended_node="accepted", payload=facts,
+        node_outputs={"__input__": facts, **{f"node-{i}": facts for i in range(6)}},
+        node_inputs={f"node-{i}": facts for i in range(6)},
+        node_results=[{"node_id": f"node-{i}", "status": "accepted", "output": facts}
+                      for i in range(6)],
+        node_status={"accepted": "accepted"}, goal=goal,
+        run_context=WorkflowRunContext(workflow_id="cpu-run", workflow_type=definition.workflow_id,
+                                       goal_id=goal.goal_id),
+    )
+    path = tmp_path / "progress.jsonl"
+    journal = CompiledProgressJournal(MeasuredStore(path))
+    journal.record(definition, snapshot)
+    measurements["put_calls"] = 0
+    measurements["snapshot_dump_modes"].clear()
+    started_wall, started_cpu = time.perf_counter(), time.process_time()
+    journal.record(definition, snapshot)
+    measured = {
+        **measurements,
+        "snapshot_dump_modes": list(measurements["snapshot_dump_modes"]),
+        "warm_wall_s": time.perf_counter() - started_wall,
+        "warm_cpu_s": time.process_time() - started_cpu,
+        "unique_fact_bytes": len(json.dumps(facts).encode()),
+    }
+    print("native_record_cpu_stats", json.dumps(measured, sort_keys=True))
+    record_property("native_record_cpu_stats", json.dumps(measured, sort_keys=True))
+    # The cache may reduce construction work, never become recovery authority.
+    cold = CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
+    assert cold.step_index == 1
+    assert json.loads(cold.data["snapshot_json"]) == snapshot.model_dump(mode="json")
+    if cost == "snapshot_dumps":
+        assert measured["snapshot_dump_modes"] == ["json"], measured
+    else:
+        assert measured["put_calls"] == 0, measured
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cost", ["retained_bytes", "latest_reads", "coordinator_usage_read_bytes"])
 @pytest.mark.parametrize("events_per_item", [6, 18])
