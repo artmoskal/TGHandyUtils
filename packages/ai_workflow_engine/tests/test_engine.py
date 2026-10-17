@@ -928,6 +928,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         "coordinator_write_bytes": 0, "coordinator_usage_read_bytes": 0,
         "coordinator_usage_write_bytes": 0,
         "immutable_wait_body_bytes": 0,
+        "committed_outcome_body_bytes": 0, "committed_outcome_count": 0,
     }
     private = tmp_path / "native"
     path = private / "progress.jsonl"
@@ -1058,6 +1059,21 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         return receipt
 
     monkeypatch.setattr(coordinator, "register", measured_register)
+    original_complete = coordinator.complete
+    committed_waits = set()
+
+    async def measured_complete(wait_id, claim, *, resolution_kind, outcome=None):
+        result = await original_complete(wait_id, claim, resolution_kind=resolution_kind, outcome=outcome)
+        if outcome is not None and wait_id not in committed_waits:
+            committed_waits.add(wait_id)
+            # Bound ONE mandatory public outcome from the accepted PORT INPUT,
+            # not discovered files: repeated copies/orphans remain in retained_bytes.
+            stats["committed_outcome_body_bytes"] += len(json.dumps(
+                outcome.model_dump(mode="json"), separators=(",", ":"), allow_nan=False).encode())
+            stats["committed_outcome_count"] += 1
+        return result
+
+    monkeypatch.setattr(coordinator, "complete", measured_complete)
     raw = MeasuredStore(path)
     builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
     builder.with_checkpoint_store(coordinator.checkpoint_store(raw))
@@ -1121,6 +1137,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     assert [row["proof"] for row in published[0]] == [identity * 4096 for identity in "ABC"]
     event_count = 3 * events_per_item
     assert len(outcome.run_result.usage.events) == event_count
+    assert stats["committed_outcome_count"] == 2
     stats.update(
         retained_bytes=sum(p.stat().st_size for p in private.rglob("*") if p.is_file()),
         journal_bytes=path.stat().st_size, elapsed_s=round(time.perf_counter() - started, 4),
@@ -1131,7 +1148,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     # Structural regression budgets, NOT product/spend/observer limits. Every
     # actual fact/output stays checked above; no smaller useful workload is used.
     budget = {
-        "retained_bytes": stats["immutable_wait_body_bytes"] + 8 * stats["unique_structured_bytes"] + event_count * 8192,
+        "retained_bytes": stats["immutable_wait_body_bytes"] + stats["committed_outcome_body_bytes"] + 8 * stats["unique_structured_bytes"] + event_count * 8192,
         "latest_reads": stats["progress_writes"] + 24,
         "coordinator_usage_read_bytes": event_count * 16384,
     }[cost]

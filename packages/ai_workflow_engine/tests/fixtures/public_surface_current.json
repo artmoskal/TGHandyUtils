@@ -139,6 +139,7 @@
     "WEAK_MODEL_CLEANER": "export",
     "WaitClaim": "export",
     "WaitCoordinator": "export",
+    "WaitDeliveryCommit": "export",
     "WaitDeliveryOutcome": "export",
     "WaitEvent": "export",
     "WaitHandle": "export",
@@ -9020,6 +9021,66 @@
       "title": "WaitClaim",
       "type": "object"
     },
+    "WaitDeliveryCommit": {
+      "additionalProperties": false,
+      "description": "Executor-independent, byte-free public result bound to one accepted event.\n\nAdapters commit this envelope and the terminal transition in ONE transaction.\nIt is not a trace cursor and cannot authorize another execution.",
+      "properties": {
+        "definition_digest": {
+          "title": "Definition Digest",
+          "type": "string"
+        },
+        "event_digest": {
+          "title": "Event Digest",
+          "type": "string"
+        },
+        "event_id": {
+          "title": "Event Id",
+          "type": "string"
+        },
+        "event_kind": {
+          "enum": [
+            "signal",
+            "timeout"
+          ],
+          "title": "Event Kind",
+          "type": "string"
+        },
+        "registration_id": {
+          "title": "Registration Id",
+          "type": "string"
+        },
+        "result": {
+          "additionalProperties": true,
+          "title": "Result",
+          "type": "object"
+        },
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "wait_id": {
+          "title": "Wait Id",
+          "type": "string"
+        },
+        "workflow_id": {
+          "title": "Workflow Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "wait_id",
+        "registration_id",
+        "run_id",
+        "workflow_id",
+        "definition_digest",
+        "event_id",
+        "event_kind",
+        "event_digest",
+        "result"
+      ],
+      "title": "WaitDeliveryCommit",
+      "type": "object"
+    },
     "WaitDeliveryOutcome": {
       "$defs": {
         "AccountingUncertainty": {
@@ -9101,7 +9162,7 @@
         }
       },
       "additionalProperties": false,
-      "description": "Typed result of the public durable-wait delivery door.\n\nThis DTO lives in the small wait contract leaf so API introspection never needs to\nimport the durable runtime implementation. ``run_result`` is a WorkflowRunResult for\nexecuted deliveries, kept as ``Any`` to preserve the leaf dependency direction.",
+      "description": "Typed result of the public durable-wait delivery door.\n\nThis DTO lives in the small wait contract leaf so API introspection never needs to\nimport the durable runtime implementation. ``run_result`` is a WorkflowRunResult for\nexecuted deliveries and authentic committed duplicates. In-flight duplicates have no\nresult. Kept as ``Any`` to preserve the leaf dependency direction.",
       "properties": {
         "accounting_uncertainty": {
           "anyOf": [
@@ -9152,7 +9213,8 @@
                 "progress_unavailable",
                 "accounting_unknown",
                 "unsafe_recovery",
-                "stale_claim"
+                "stale_claim",
+                "outcome_unpersistable"
               ],
               "type": "string"
             },
