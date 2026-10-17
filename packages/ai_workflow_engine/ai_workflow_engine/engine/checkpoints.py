@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import hashlib
 import os
+import re
+import tempfile
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Protocol
 
@@ -24,12 +26,123 @@ class CheckpointStore(Protocol):
     def list(self, workflow_id: str) -> list[WorkflowCheckpoint]:
         ...
 
+    def put_value(self, workflow_id: str, value: Any) -> str:
+        ...
+
+    def load_value(self, workflow_id: str, digest: str) -> Any:
+        ...
+
+
+def _value_json(value: Any) -> bytes:
+    # Preserve JSON object iteration order as well as values. Reordering here
+    # would change capability inputs and their already-declared work keys.
+    return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
+
+
+def _private_directory(path: Path) -> None:
+    for component in reversed((path.absolute(), *path.absolute().parents)):
+        if component.is_symlink():
+            raise ValueError("private native persistence refuses symlink paths")
+        if not component.exists():
+            try:
+                component.mkdir(mode=0o700)
+            except FileExistsError:
+                if component.is_symlink() or not component.is_dir():
+                    raise ValueError("private native directory changed during creation")
+            parent_fd = os.open(component.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(parent_fd)
+            finally:
+                os.close(parent_fd)
+
+
+class _ImmutableValues:
+    """Private adapter files, not a value service or a user-payload serializer.
+
+    A fact is durable before a manifest may reference it. Unreferenced facts are
+    retained; they cannot authorize acceptance or an older-prefix fallback.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self._written: set[tuple[str, str]] = set()
+
+    def _path(self, namespace: str, digest: str, *, create: bool = False) -> Path:
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid immutable native value digest")
+        directory = self.root / hashlib.sha256(namespace.encode()).hexdigest()
+        for component in (directory.absolute(), *directory.absolute().parents):
+            if component.is_symlink():
+                raise ValueError("private native persistence refuses symlink paths")
+        if create:
+            _private_directory(directory)
+        return directory / digest
+
+    def put(self, namespace: str, value: Any) -> str:
+        assert_checkpoint_payload_safe(value)
+        encoded = _value_json(value)
+        digest = hashlib.sha256(encoded).hexdigest()
+        if (namespace, digest) in self._written:
+            # This process already durably published it. A cursor is still
+            # fenced independently; every actual read re-verifies the bytes.
+            return digest
+        path = self._path(namespace, digest, create=True)
+        if path.exists() or path.is_symlink():
+            self.get(namespace, digest)  # Existing/corrupt is never silently repaired.
+            self._written.add((namespace, digest))
+            return digest
+        fd, temporary = tempfile.mkstemp(prefix="value-", dir=path.parent)
+        try:
+            with os.fdopen(fd, "wb") as output:
+                if output.write(encoded) != len(encoded):
+                    raise OSError("short immutable value write; no manifest accepted")
+                output.flush()
+                os.fsync(output.fileno())
+            try:
+                os.link(temporary, path)  # Publish once, never replace another writer.
+            except FileExistsError:
+                self.get(namespace, digest)
+            directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            os.unlink(temporary)
+        self._written.add((namespace, digest))
+        return digest
+
+    def get(self, namespace: str, digest: str) -> Any:
+        path = self._path(namespace, digest)
+        if path.is_symlink():
+            raise ValueError("private native value refuses symlink")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as source:
+            encoded = source.read()
+        if hashlib.sha256(encoded).hexdigest() != digest:
+            raise ValueError("immutable native value integrity mismatch")
+        return json.loads(encoded)
+
 
 class InMemoryCheckpointStore:
     """Checkpoint store for tests and short local runs."""
 
     def __init__(self) -> None:
         self._items: dict[str, list[WorkflowCheckpoint]] = {}
+        self._values: dict[tuple[str, str], bytes] = {}
+
+    def put_value(self, workflow_id: str, value: Any) -> str:
+        assert_checkpoint_payload_safe(value)
+        encoded = _value_json(value)
+        digest = hashlib.sha256(encoded).hexdigest()
+        self._values.setdefault((workflow_id, digest), encoded)
+        return digest
+
+    def load_value(self, workflow_id: str, digest: str) -> Any:
+        encoded = self._values[(workflow_id, digest)]
+        if hashlib.sha256(encoded).hexdigest() != digest:
+            raise ValueError("immutable native value integrity mismatch")
+        return json.loads(encoded)
 
     def save(self, checkpoint: WorkflowCheckpoint) -> None:
         assert_checkpoint_payload_safe(checkpoint.data)
@@ -48,22 +161,38 @@ class JsonlCheckpointStore:
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        _private_directory(self.path.parent)
+        self._values = _ImmutableValues(self.path.with_name(self.path.name + ".values"))
+
+    def put_value(self, workflow_id: str, value: Any) -> str:
+        return self._values.put(workflow_id, value)
+
+    def load_value(self, workflow_id: str, digest: str) -> Any:
+        return self._values.get(workflow_id, digest)
 
     def save(self, checkpoint: WorkflowCheckpoint) -> None:
         assert_checkpoint_payload_safe(checkpoint.data)
         # One append, then fsync BEFORE acknowledging durable acceptance. A short
         # write is loud; readers never skip a torn row and fall back to an older cursor.
         encoded = (checkpoint.model_dump_json() + "\n").encode("utf-8")
-        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        created = not self.path.exists()
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             if os.write(fd, encoded) != len(encoded):
                 raise OSError("short checkpoint append; durable acceptance was not committed")
             os.fsync(fd)
         finally:
             os.close(fd)
+        if created:
+            directory_fd = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
 
     def latest(self, workflow_id: str) -> WorkflowCheckpoint | None:
+        if self.path.is_symlink():
+            raise ValueError("private checkpoint journal refuses symlink")
         if not self.path.exists():
             return None
         with self.path.open("rb") as source:
@@ -76,6 +205,8 @@ class JsonlCheckpointStore:
         return None
 
     def list(self, workflow_id: str) -> list[WorkflowCheckpoint]:
+        if self.path.is_symlink():
+            raise ValueError("private checkpoint journal refuses symlink")
         if not self.path.exists():
             return []
         checkpoints: list[WorkflowCheckpoint] = []
@@ -154,17 +285,21 @@ class CompiledProgressJournal:
     the native claimed-delivery boundary; a store's mere presence is not a lease.
     """
 
-    schema = "compiled-progress-v1"
+    schema = "compiled-progress-v2"
 
     def __init__(self, store: CheckpointStore) -> None:
         self.store = store
+        # Writer-local construction state is never an authorization credential.
+        # The fenced store re-reads the compact current revision under its lock.
+        self._previous: WorkflowCheckpoint | None = None
+        self._initialized = False
 
     @staticmethod
     def _digest(value: Any) -> str:
         encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
         return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
-    def load(self, run_id: str) -> WorkflowCheckpoint | None:
+    def _manifest(self, run_id: str) -> WorkflowCheckpoint | None:
         checkpoint = self.store.latest(run_id)
         if checkpoint is None:
             return None
@@ -178,6 +313,67 @@ class CompiledProgressJournal:
         if not isinstance(expected, str) or self._digest(data) != expected:
             raise ValueError("native progress integrity mismatch; refusing an older-prefix fallback")
         return checkpoint
+
+    def _put(self, run_id: str, value: Any) -> str:
+        return self.store.put_value(run_id, value)
+
+    def _get(self, run_id: str, digest: str) -> Any:
+        try:
+            return self.store.load_value(run_id, digest)
+        except OSError as error:
+            raise ValueError("immutable native value unavailable; no older-prefix fallback") from error
+
+    def _pack_usage(self, run_id: str, usage: dict) -> dict:
+        usage = dict(usage)
+        usage["event_refs"] = [self._put(run_id, event) for event in usage.pop("events", [])]
+        return usage
+
+    def _pack_result(self, run_id: str, result: dict) -> dict:
+        return {**{k: v for k, v in result.items() if k != "output"},
+                "output_ref": self._put(run_id, result.get("output"))}
+
+    def _unpack_result(self, run_id: str, result: dict) -> dict:
+        return {**{k: v for k, v in result.items() if k != "output_ref"},
+                "output": self._get(run_id, result["output_ref"])}
+
+    def _pack_snapshot(self, run_id: str, snapshot: Any) -> dict:
+        data = snapshot.model_dump(mode="json")
+        # These are explicit native slots, never marker-shaped user dictionaries.
+        for key in ("payload", "goal", "run_context", "plan_artifact"):
+            data[key + "_ref"] = self._put(run_id, data.pop(key))
+        for key in ("node_inputs", "node_outputs"):
+            data[key] = {name: self._put(run_id, value) for name, value in data[key].items()}
+        data["node_results"] = [self._pack_result(run_id, result) for result in data["node_results"]]
+        data["artifacts"] = [self._put(run_id, artifact) for artifact in data["artifacts"]]
+        data["usage"] = self._pack_usage(run_id, data["usage"])
+        return data
+
+    def load(self, run_id: str) -> WorkflowCheckpoint | None:
+        """Materialize only at an actual recovery/public snapshot boundary."""
+        from ai_workflow_engine.snapshot import MachineSnapshot
+
+        saved = self._manifest(run_id)
+        if saved is None:
+            return None
+        data = saved.data
+        machine = dict(data["machine"])
+        for key in ("payload", "goal", "run_context", "plan_artifact"):
+            machine[key] = self._get(run_id, machine.pop(key + "_ref"))
+        for key in ("node_inputs", "node_outputs"):
+            machine[key] = {name: self._get(run_id, digest) for name, digest in machine[key].items()}
+        machine["node_results"] = [self._unpack_result(run_id, result) for result in machine["node_results"]]
+        machine["artifacts"] = [self._get(run_id, digest) for digest in machine["artifacts"]]
+        machine["usage"] = dict(machine["usage"])
+        machine["usage"]["events"] = [self._get(run_id, digest) for digest in machine["usage"].pop("event_refs")]
+        progress = {
+            node: {**entry, "accepted": {index: self._unpack_result(run_id, value)
+                                        for index, value in entry["accepted"].items()}}
+            for node, entry in data["fanout_progress"].items()
+        }
+        return saved.model_copy(update={"data": {
+            **data, "snapshot_json": MachineSnapshot.model_validate(machine).to_json(),
+            "fanout_progress": progress,
+        }})
 
     def validate_snapshot(self, definition: Any, snapshot: Any) -> WorkflowCheckpoint:
         from pydantic import TypeAdapter
@@ -198,8 +394,12 @@ class CompiledProgressJournal:
 
     def remaining_limits(self, run_id: str, current: Any) -> Any:
         """Continue never increases a persisted numeric allowance."""
-        saved = self.load(run_id)
+        saved = self._manifest(run_id)
         original = saved.data["limits"] if saved is not None else {}
+        return self._intersect_limits(original, current)
+
+    @staticmethod
+    def _intersect_limits(original: dict, current: Any) -> Any:
         values = current.model_dump()
         for key, prior in original.items():
             if prior is not None:
@@ -337,7 +537,10 @@ class CompiledProgressJournal:
         run_id = snapshot.run_context.workflow_id
         initial_input = snapshot.node_outputs.get("__input__", snapshot.payload)
         input_digest = self._digest(json.loads(TypeAdapter(Any).dump_json(initial_input)))
-        previous = self.load(run_id)
+        if not self._initialized:
+            self._previous = self._manifest(run_id)
+            self._initialized = True
+        previous = self._previous
         identity = {
             "definition_digest": definition.definition_digest(),
             "input_digest": input_digest,
@@ -350,25 +553,52 @@ class CompiledProgressJournal:
             "schema_version": self.schema,
             **identity,
             "cursor": {"node_id": snapshot.suspended_node, "position": position},
-            "snapshot_json": snapshot.to_json(),
+            "machine": self._pack_snapshot(run_id, snapshot),
         }
         assert_byte_safe(fanout_progress or {}, mode="persist", path="native_progress.items")
-        data["fanout_progress"] = json.loads(TypeAdapter(Any).dump_json(fanout_progress or {}))
-        data["pending_invocations"] = pending_invocations or {}
-        data["delivery"] = delivery or {}
-        data["limits"] = self.remaining_limits(run_id, limits).model_dump(mode="json") if limits is not None else {}
+        progress = json.loads(TypeAdapter(Any).dump_json(fanout_progress or {}))
+        data["fanout_progress"] = {
+            node: {**entry, "accepted": {index: self._pack_result(run_id, value)
+                                        for index, value in entry["accepted"].items()}}
+            for node, entry in progress.items()
+        }
+        data["pending_invocations"] = jsonable_checkpoint_data(pending_invocations or {})
+        data["delivery"] = dict(delivery or {})
+        prior_limits = previous.data["limits"] if previous is not None else {}
+        data["limits"] = self._intersect_limits(prior_limits, limits).model_dump(mode="json") if limits is not None else {}
         node_status = snapshot.node_status.get(snapshot.suspended_node)
         status = (
             "waiting" if node_status == "requires_user_input"
             else "failed" if node_status in {"failed", "rejected"}
             else "running"
         )
-        self.store.save(WorkflowCheckpoint(
+        self._save(run_id, definition.workflow_id, data, status=status)
+
+    def _save(self, run_id: str, workflow_type: str, data: dict, *, status: str) -> None:
+        previous = self._previous
+        checkpoint = WorkflowCheckpoint(
             workflow_id=run_id,
-            workflow_type=definition.workflow_id,
+            workflow_type=workflow_type,
             session_id=run_id,
             step_index=(previous.step_index + 1 if previous is not None else 0),
             status=status,
             data=data,
-            metadata={"content_sha256": self._digest(data)},
-        ))
+            metadata={"content_sha256": self._digest(data),
+                      "previous_content_sha256": previous.metadata["content_sha256"] if previous is not None else None},
+        )
+        self.store.save(checkpoint)
+        self._previous = checkpoint
+
+    def record_usage(self, *, run_id: str, node_id: str, usage: Any,
+                     active_elapsed_s: float, pending_invocations: dict, limits: Any) -> None:
+        """A usage revision changes facts/accounting, not accepted structured work."""
+        previous = self._previous
+        if previous is None or previous.workflow_id != run_id:
+            raise ValueError("native usage requires its preceding invocation checkpoint")
+        data = {**previous.data,
+                "cursor": {"node_id": node_id, "position": "before"},
+                "pending_invocations": jsonable_checkpoint_data(pending_invocations),
+                "limits": self._intersect_limits(previous.data["limits"], limits).model_dump(mode="json")}
+        data["machine"] = {**data["machine"], "active_elapsed_s": active_elapsed_s,
+                           "usage": self._pack_usage(run_id, usage.model_dump(mode="json"))}
+        self._save(run_id, previous.workflow_type, data, status="running")

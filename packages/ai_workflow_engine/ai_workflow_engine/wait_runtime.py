@@ -313,24 +313,25 @@ class DurableWaitRuntime:
                 detail=f"registered digest {record.definition_digest!r} does not match the "
                        f"currently registered definition {current_digest!r}; use its matching release",
             )
-        if preflight is not None and claim_eligible:
+        if claim_eligible:
             from ai_workflow_engine.engine.checkpoints import NativeProgressError
 
-            snapshot_json = await self.coordinator.load_snapshot(wait_id)
-            if snapshot_json:
-                try:
+            try:
+                snapshot_json = await self.coordinator.load_snapshot(wait_id)
+                await self.coordinator.load_definition(wait_id)
+                if snapshot_json and preflight is not None:
                     preflight(snapshot_json, {
                         "wait_id": wait_id, "event_id": event.event_id,
                         "registration_id": receipt.registration_id,
                         "wait_version": record.version + 1,
                     })
-                except NativeProgressError as error:
-                    return WaitDeliveryOutcome(
-                        kind="rejected", wait_id=wait_id, wait_status=record.status,
-                        attempt=record.resume_attempts, refusal_reason=error.reason,
-                        retryable=True, detail=str(error)[:500],
-                        accounting_uncertainty=error.accounting_uncertainty,
-                    )
+            except NativeProgressError as error:
+                return WaitDeliveryOutcome(
+                    kind="rejected", wait_id=wait_id, wait_status=record.status,
+                    attempt=record.resume_attempts, refusal_reason=error.reason,
+                    retryable=True, detail=str(error)[:500],
+                    accounting_uncertainty=error.accounting_uncertainty,
+                )
         lease_until = self.now() + timedelta(seconds=lease_seconds)
         outcome = await self.coordinator.claim_event(
             wait_id, event, registration_id=handle.registration_id, lease_until=lease_until

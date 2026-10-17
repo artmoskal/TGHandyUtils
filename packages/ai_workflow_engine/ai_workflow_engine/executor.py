@@ -245,7 +245,7 @@ class WorkflowExecutor:
             unsupported_node_error=UnsupportedNodeError,
         )
 
-    def _record_progress(self, definition: Any, node: Any, state: Dict[str, Any], *, position: str = "after") -> None:
+    def _record_progress(self, definition: Any, node: Any, state: Dict[str, Any], *, position: str = "after", usage_only: bool = False) -> None:
         if self.checkpoint_store is None:
             return
         from ai_workflow_engine._runtime_state import current_run_session
@@ -258,6 +258,18 @@ class WorkflowExecutor:
             # An opaque child commits at its declared parent boundary, not into
             # the root's native machine position from arbitrary Python locals.
             return
+        journal = getattr(session, "_native_progress_journal", None)
+        if journal is None:
+            journal = CompiledProgressJournal(self.checkpoint_store)
+            session._native_progress_journal = journal
+        if usage_only:
+            journal.record_usage(
+                run_id=session.run_context.workflow_id, node_id=node.id,
+                usage=session.usage_summary, active_elapsed_s=session.active_elapsed_s(),
+                pending_invocations=state.get("pending_invocations", {}),
+                limits=state[CONTEXT].limits,
+            )
+            return
         if position == "before" and node.kind == "subworkflow":
             # A completed child is reusable at its parent boundary, but there is
             # no persisted nested stack/cursor. Loss INSIDE an opaque child must
@@ -266,7 +278,7 @@ class WorkflowExecutor:
                 "node_id": node.id, "kind": "subworkflow", "recovery": "never",
             }
         snapshot = self._suspension.build_snapshot(definition, node.id, state, session)
-        CompiledProgressJournal(self.checkpoint_store).record(
+        journal.record(
             definition, snapshot, position=position,
             fanout_progress=state.get("fanout_progress", {}),
             pending_invocations=state.get("pending_invocations", {}),

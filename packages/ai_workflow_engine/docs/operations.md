@@ -285,10 +285,31 @@ keep them assigned to an engine without a store. Store-backed local resume requi
 journal row; a pre-store local snapshot has none and is refused, not implicitly imported.
 
 Public snapshots stay `v0.11`, wait records `wait-v2`; private compiled progress is
-`compiled-progress-v1`, checksummed and bound to the run/input/goal/definition. A missing, corrupt,
+`compiled-progress-v2`, checksummed and bound to the run/input/goal/definition. A missing, corrupt,
 torn or conflicting latest cursor refuses loudly; it never falls back to an older accepted prefix.
 The public local-resume door accepts a genuine committed local suspension, not an ordinary-work
 cursor read from the private store. Storage access alone is not authority to bypass a durable claim.
+
+Native progress stores unchanged structured values and individual usage events once under each
+logical run, then appends compact, complete machine manifests. Public snapshots still materialize
+the same complete values, including JSON object order. Usage-only acceptance does not re-encode
+accepted structured work. The locked file adapter checks both predecessor revision and digest,
+plus the existing claim/event/version; writer-local reuse is not permission to commit. Values and
+their directories are fsynced before a manifest can acknowledge them. Keep the `.jsonl.values`
+directory together with its journal. Custom checkpoint adapters used for native progress must
+implement the existing port's `put_value(run_id, value)` and `load_value(run_id, digest)` methods
+with immutable, lossless, byte-free, per-run values and verified digest reads.
+
+`FileWaitCoordinator` now stores `file-waits-v2` control metadata and immutable wait snapshot/
+definition bodies under `wait-values`, scoped to their registration incarnation. Claims, fences,
+enumeration and health read control metadata only; explicit loads and delivery validate exact body
+bytes. Later transitions do not rewrite bodies. Missing, corrupt or foreign bodies refuse before
+claim without failing the wait. Keep the complete private directory, including orphan values left
+by interrupted writes: those are retained disk, not accepted work. There is no automatic pruning.
+New adapters refuse pre-v2 file storage and pre-v2 native journals before claiming; use their
+matching historical installed engine and adapter to finish existing waits. There is no importer,
+on-read conversion or compatibility bridge. A storage-format refusal may raise an actionable
+`ValueError` before a delivery outcome is produced; no record/receipt/attempt is changed.
 
 Producer proof: `tests/test_durable_continuation.py` drives public run/claimed-delivery doors in
 fresh OS processes through the supported adapter. It includes real process loss, stale writers,

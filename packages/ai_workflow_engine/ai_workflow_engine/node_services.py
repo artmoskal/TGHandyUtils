@@ -89,7 +89,7 @@ class NodeExecutionServices(Protocol):
         fallback_reason: Optional[str] = None,
     ) -> Dict[str, Any]: ...
 
-    def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str) -> None: ...
+    def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str, usage_only: bool = False) -> None: ...
 
     async def invoke_bound(
         self,
@@ -240,9 +240,9 @@ class ExecutorNodeServices:
         self._progress_recorder = progress_recorder
         self.progress_enabled = False
 
-    def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str) -> None:
+    def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str, usage_only: bool = False) -> None:
         if self._progress_recorder is not None:
-            self._progress_recorder(definition, node, state, position=position)
+            self._progress_recorder(definition, node, state, position=position, usage_only=usage_only)
 
     def set_model_profiles(self, profiles: Dict[str, Any]) -> None:
         self._model_profiles = profiles
@@ -428,7 +428,7 @@ class ExecutorNodeServices:
                 pending = state["pending_invocations"][pending_key]
                 pending["usage_event_ids"].append(event.event_id)
                 event.metadata["native_work_id"] = context.metadata["work_idempotency"]
-                owner.record_progress(definition, node, state, position="before")
+                owner.record_progress(definition, node, state, position="before", usage_only=True)
                 if inner is not None:
                     inner.record(event)
 

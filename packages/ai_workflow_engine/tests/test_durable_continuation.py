@@ -42,6 +42,7 @@ from ai_workflow_engine import (
 from ai_workflow_engine.models import RuntimeLimits
 from ai_workflow_engine.usage_events import record_usage_event
 from ai_workflow_engine.budget import check_budget_before_call
+from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
 pytestmark = pytest.mark.unit
 _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
@@ -50,6 +51,10 @@ _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
 def _clock(root):
     path = root / "now.txt"
     return datetime.fromisoformat(path.read_text()) if path.exists() else _NOW
+
+
+def _progress(root, run_id):
+    return CompiledProgressJournal(JsonlCheckpointStore(root / "progress.jsonl")).load(run_id)
 
 
 class _Gate(BaseModel):
@@ -298,10 +303,28 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
 
 
 async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider="deterministic-fixture"):
-    if phase in {"registration-committed-crash", "completion-committed-crash"}:
+    if phase in {"value-before-fsync-crash", "value-committed-crash", "registration-committed-crash", "completion-committed-crash"}:
         from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
 
         coordinator = FileWaitCoordinator(root, clock=lambda: _NOW)
+        if phase == "value-before-fsync-crash":
+            import stat
+
+            original_sync = os.fsync
+            def crash_on_value_sync(fd):
+                if stat.S_ISREG(os.fstat(fd).st_mode):
+                    os._exit(44)
+                return original_sync(fd)
+            os.fsync = crash_on_value_sync
+        if phase == "value-committed-crash":
+            original_put = coordinator._values.put
+            def crash_after_value(namespace, value):
+                original_put(namespace, value)
+                os._exit(43)
+            coordinator._values.put = crash_after_value
+        if phase in {"value-before-fsync-crash", "value-committed-crash"}:
+            await coordinator.register(_record(_NOW), _snapshot_json(), _definition_json())
+            raise AssertionError("crash injection did not reach the value boundary")
         if phase == "registration-committed-crash":
             await coordinator.register(_record(_NOW), _snapshot_json(), _definition_json())
             os._exit(40)
@@ -432,7 +455,7 @@ def test_current_public_expression_checkpoints_accepted_work_before_process_loss
     calls = _calls(tmp_path)
     assert [c["stage"] for c in calls] == ["prepare", "A", "B"]
     accepted = next(c for c in calls if c["stage"] == "A")
-    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(accepted["run_id"])
+    saved = _progress(tmp_path, accepted["run_id"])
     assert saved is not None, "configured native checkpoint store must retain committed A before B/process loss"
     assert saved.data["cursor"] == {"node_id": "B", "position": "before"}
     from ai_workflow_engine import MachineSnapshot
@@ -554,7 +577,7 @@ async def test_raw_private_cursor_cannot_bypass_durable_claim_even_with_a_bare_c
     assert _invoke_phase(tmp_path, "crash").returncode == 37
     before = _calls(tmp_path)
     before_state = (tmp_path / "coordinator.json").read_bytes()
-    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(admitted["wait_handle"]["run_id"])
+    saved = _progress(tmp_path, admitted["wait_handle"]["run_id"])
     from ai_workflow_engine import MachineSnapshot
     cursor = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
     assert cursor.suspended_node == "B" and cursor.durable_wait_id is None
@@ -625,7 +648,7 @@ def test_mixed_out_of_order_active_siblings_commit_and_queued_item_stays_pending
     assert stopped["status"] == "requires_user_input", stopped
     assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(["prepare", "A", "B", "C"])
     handle = stopped["wait_handle"]
-    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(handle["run_id"])
+    saved = _progress(tmp_path, handle["run_id"])
     accepted = saved.data["fanout_progress"]["units"]["accepted"]
     assert list(sorted(accepted)) == ["0", "2"]
     assert accepted["0"]["output"]["id"] == "A"
@@ -685,7 +708,7 @@ def test_hours_suspended_keep_cumulative_cost_tokens_missing_usage_and_active_ti
     before = WorkflowUsageSummary.model_validate(stopped["usage"])
     assert before.text_call_count == 2 and before.total_tokens == 15
     assert before.metered_usd == 0.01
-    initial = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(stopped["wait_handle"]["run_id"])
+    initial = _progress(tmp_path, stopped["wait_handle"]["run_id"])
     from ai_workflow_engine import MachineSnapshot
     before_position = MachineSnapshot.model_validate_json(initial.data["snapshot_json"])
     (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
@@ -696,7 +719,7 @@ def test_hours_suspended_keep_cumulative_cost_tokens_missing_usage_and_active_ti
     assert after.metered_usd == 0.02
     assert [event.model_dump() for event in after.events[:2]] == [event.model_dump() for event in before.events]
     assert sum(event.usage_error == "usage_event_missing" for event in after.events) == 2
-    latest = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(stopped["wait_handle"]["run_id"])
+    latest = _progress(tmp_path, stopped["wait_handle"]["run_id"])
     final_position = MachineSnapshot.model_validate_json(latest.data["snapshot_json"])
     assert before_position.active_elapsed_s <= final_position.active_elapsed_s < 5.0
     assert final_position.run_timeout_s == 10.0
@@ -709,12 +732,12 @@ def test_uncapped_native_progress_measures_active_duration_without_adding_a_time
     stopped = _run_phase(tmp_path, "start", fanout=True)
     assert stopped["status"] == "requires_user_input"
     path = JsonlCheckpointStore(tmp_path / "progress.jsonl")
-    before = MachineSnapshot.model_validate_json(path.latest(stopped["wait_handle"]["run_id"]).data["snapshot_json"])
+    before = MachineSnapshot.model_validate_json(_progress(tmp_path, stopped["wait_handle"]["run_id"]).data["snapshot_json"])
     assert before.run_timeout_s is None and before.active_elapsed_s >= 0.04
     (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
     resumed = _run_phase(tmp_path, "continue", fanout=True)
     assert resumed["status"] == "completed", resumed
-    after = MachineSnapshot.model_validate_json(path.latest(stopped["wait_handle"]["run_id"]).data["snapshot_json"])
+    after = MachineSnapshot.model_validate_json(_progress(tmp_path, stopped["wait_handle"]["run_id"]).data["snapshot_json"])
     assert after.run_timeout_s is None
     assert before.active_elapsed_s + 0.01 <= after.active_elapsed_s < 5.0
 
@@ -772,6 +795,61 @@ async def test_file_coordinator_fences_stale_progress_after_reclaim(tmp_path):
     with pytest.raises(ValueError, match="stale claimant"):
         await coordinator.complete(record.wait_id, first.claim, resolution_kind="signal")
     assert store.latest(record.run_id).step_index == 1
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "resigned"])
+async def test_file_coordinator_checks_predecessor_digest_under_the_claim_lock(tmp_path, damage):
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+    from ai_workflow_engine.models import WorkflowCheckpoint
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    record = _record(_NOW)
+    receipt = await coordinator.register(record, _snapshot_json(), _definition_json())
+    event = WaitEvent(kind="signal", event_id="continue")
+    claimed = await coordinator.claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
+    path = tmp_path / "progress.jsonl"
+    store = coordinator.checkpoint_store(JsonlCheckpointStore(path))
+    data = {"schema_version": "compiled-progress-v2", "accepted": "original", "delivery": {
+        "wait_id": record.wait_id, "event_id": event.event_id, "wait_version": claimed.claim.wait_version,
+    }}
+    digest = CompiledProgressJournal._digest(data)
+    first = WorkflowCheckpoint(workflow_id=record.run_id, workflow_type=record.workflow_id,
+        session_id=record.run_id, step_index=0, data=data,
+        metadata={"content_sha256": digest, "previous_content_sha256": None})
+    store.save(first)
+    candidate_data = {**data, "accepted": "next"}
+    candidate = first.model_copy(update={"step_index": 1, "data": candidate_data,
+        "metadata": {"content_sha256": CompiledProgressJournal._digest(candidate_data),
+                     "previous_content_sha256": digest}})
+    tampered = json.loads(path.read_text())
+    tampered["data"]["accepted"] = "changed without advancing revision"
+    if damage == "resigned":
+        tampered["metadata"]["content_sha256"] = CompiledProgressJournal._digest(tampered["data"])
+    path.write_text(json.dumps(tampered) + "\n")
+    before = path.read_bytes()
+    with pytest.raises(NativeProgressError):
+        store.save(candidate)
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("phase,exit_code", [("value-before-fsync-crash", 44), ("value-committed-crash", 43)])
+async def test_private_wait_value_process_loss_grants_no_registration_and_keeps_orphans(tmp_path, phase, exit_code):
+    from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
+
+    crashed = _invoke_phase(tmp_path, phase)
+    assert crashed.returncode == exit_code, crashed.stdout + crashed.stderr
+    fresh = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    assert await fresh.get("w-1") is None and await fresh.load_receipt("w-1") is None
+    assert await fresh.load_snapshot("w-1") is None
+    orphans = {p: p.read_bytes() for p in (tmp_path / "wait-values").rglob("*") if p.is_file()}
+    assert orphans and sum(map(len, orphans.values())) > 0
+    assert not (tmp_path / "coordinator.json").exists()
+    receipt = await fresh.register(_record(_NOW), _snapshot_json(), _definition_json())
+    assert receipt.registration_id and (await fresh.get("w-1")).status == "pending"
+    assert await fresh.load_snapshot("w-1") == _snapshot_json()
+    assert {p: p.read_bytes() for p in orphans} == orphans
 
 
 async def test_file_coordinator_real_process_loss_after_registration_and_terminal_commit(tmp_path):
@@ -879,7 +957,7 @@ def test_private_progress_integrity_refuses_before_claim_without_prefix_fallback
             key = {"checksum": "input_digest", "input": "input_digest", "goal": "goal_digest"}[damage]
             last["data"][key] = "conflicting-native-identity"
         else:
-            last["data"]["fanout_progress"]["units"]["accepted"]["0"]["output"]["reference_id"] = "wrong-ref"
+            last["data"]["fanout_progress"]["units"]["accepted"]["0"]["output_ref"] = "0" * 64
         if damage in {"input", "goal"}:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
             last["metadata"]["content_sha256"] = CompiledProgressJournal._digest(last["data"])
@@ -891,6 +969,85 @@ def test_private_progress_integrity_refuses_before_claim_without_prefix_fallback
     assert (tmp_path / "coordinator.json").read_bytes() == before_state
     assert _calls(tmp_path) == before_calls
     assert not (tmp_path / "publication.json").exists()
+
+
+@pytest.mark.parametrize("damage", ["missing", "tampered", "foreign_namespace", "symlink"])
+def test_native_immutable_value_damage_refuses_before_claim(tmp_path, damage):
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    run_id = stopped["wait_handle"]["run_id"]
+    checkpoint = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(run_id)
+    digest = checkpoint.data["machine"]["node_outputs"]["__input__"]
+    values = tmp_path / "progress.jsonl.values"
+    path = values / hashlib.sha256(run_id.encode()).hexdigest() / digest
+    if damage == "missing":
+        path.unlink()
+    elif damage == "tampered":
+        path.write_bytes(b'{"changed":true}')
+    elif damage == "foreign_namespace":
+        other = values / hashlib.sha256(b"another-run").hexdigest()
+        other.mkdir()
+        path.rename(other / digest)
+    else:
+        target = tmp_path / "foreign-value"
+        path.rename(target)
+        path.symlink_to(target)
+    before_calls = _calls(tmp_path)
+    before = (tmp_path / "coordinator.json").read_bytes()
+    refused = _run_phase(tmp_path, "continue", fanout=True)
+    assert refused["status"] == "refused", refused
+    assert refused["delivery"]["retryable"] and refused["delivery"]["attempt"] == 0
+    assert refused["delivery"]["refusal_reason"] == "progress_unavailable"
+    assert (tmp_path / "coordinator.json").read_bytes() == before
+    assert _calls(tmp_path) == before_calls
+    assert not (tmp_path / "publication.json").exists()
+
+
+@pytest.mark.parametrize("table", ["snapshots", "definitions"])
+@pytest.mark.parametrize("damage", ["missing", "tampered", "symlink", "missing_ref", "wrong_incarnation"])
+def test_registered_wait_body_damage_refuses_before_claim(tmp_path, table, damage):
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    control = tmp_path / "coordinator.json"
+    state = json.loads(control.read_text())
+    wait_id = stopped["wait_handle"]["wait_id"]
+    reference = state[table][wait_id]
+    namespace = json.dumps([wait_id, reference["registration_id"], table])
+    path = tmp_path / "wait-values" / hashlib.sha256(namespace.encode()).hexdigest() / reference["digest"]
+    if damage == "missing":
+        path.unlink()
+    elif damage == "tampered":
+        path.write_bytes(b'"different exact bytes"')
+    elif damage == "symlink":
+        target = tmp_path / "foreign-body"
+        path.rename(target)
+        path.symlink_to(target)
+    else:
+        if damage == "missing_ref":
+            del state[table][wait_id]
+        else:
+            reference["registration_id"] = "another-registration"
+        control.write_text(json.dumps(state))
+    before_calls, before = _calls(tmp_path), control.read_bytes()
+    refused = _run_phase(tmp_path, "continue", fanout=True)
+    assert refused["status"] == "refused", refused
+    assert refused["delivery"]["retryable"] and refused["delivery"]["attempt"] == 0
+    assert refused["delivery"]["refusal_reason"] == "progress_unavailable"
+    assert control.read_bytes() == before and _calls(tmp_path) == before_calls
+    assert not (tmp_path / "publication.json").exists()
+
+
+def test_old_native_progress_format_refuses_before_claim(tmp_path):
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    path = tmp_path / "progress.jsonl"
+    rows = path.read_text().splitlines()
+    last = json.loads(rows[-1])
+    last["data"]["schema_version"] = "compiled-progress-v1"
+    last["metadata"]["content_sha256"] = CompiledProgressJournal._digest(last["data"])
+    path.write_text("\n".join([*rows[:-1], json.dumps(last)]) + "\n")
+    before, calls = (tmp_path / "coordinator.json").read_bytes(), _calls(tmp_path)
+    refused = _run_phase(tmp_path, "continue", fanout=True)
+    assert refused["status"] == "refused", refused
+    assert refused["delivery"]["retryable"] and refused["delivery"]["attempt"] == 0
+    assert (tmp_path / "coordinator.json").read_bytes() == before and _calls(tmp_path) == calls
 
 
 @pytest.mark.parametrize("limits", [{"timeout_s": 10.0}, {"max_estimated_usd": 0.10}])
@@ -910,7 +1067,7 @@ def test_unknown_crash_accounting_refuses_without_terminalizing_or_charging_time
     assert json.loads(path.read_text()) == before_state
     assert (tmp_path / "progress.jsonl").read_bytes() == before_progress
     assert _calls(tmp_path) == before_calls
-    saved = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(admitted["wait_handle"]["run_id"])
+    saved = _progress(tmp_path, admitted["wait_handle"]["run_id"])
     from ai_workflow_engine import MachineSnapshot
     assert MachineSnapshot.model_validate_json(saved.data["snapshot_json"]).active_elapsed_s < 5
 
@@ -1021,7 +1178,8 @@ async def test_uncertainty_acknowledgement_rechecks_progress_after_claim_without
             }}
             engine.checkpoint_store.save(saved.model_copy(update={
                 "step_index": saved.step_index + 1, "data": data,
-                "metadata": {"content_sha256": CompiledProgressJournal._digest(data)},
+                "metadata": {"content_sha256": CompiledProgressJournal._digest(data),
+                             "previous_content_sha256": saved.metadata["content_sha256"]},
             }))
         return result
 
@@ -1150,7 +1308,7 @@ def test_persisted_and_current_timeout_intersect_without_counting_suspended_hour
     result = _run_phase(tmp_path, "continue", fanout=True)
     assert result["status"] == "completed", result
     from ai_workflow_engine import MachineSnapshot
-    latest = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(stopped["wait_handle"]["run_id"])
+    latest = _progress(tmp_path, stopped["wait_handle"]["run_id"])
     snapshot = MachineSnapshot.model_validate_json(latest.data["snapshot_json"])
     assert snapshot.run_timeout_s == 2.0 and snapshot.active_elapsed_s < 2.0
 
@@ -1170,12 +1328,23 @@ async def test_file_coordinator_health_reports_corrupt_record_and_read_refuses_i
         await coordinator.get("w-1")
 
 
-def test_actual_v0124_wait_survives_new_release_refusal_and_old_release_delivery(tmp_path):
+@pytest.mark.parametrize("version", ["0.12.4", "0.12.5"])
+def test_actual_historical_wait_survives_new_release_refusal_and_old_release_delivery(tmp_path, version):
     """Qualification artifact is optional in ordinary CI, required in the release gate."""
-    wheel = Path(__file__).resolve().parents[3] / "infra/test-results/tools-claude-quota-20261013/release-published/ai_workflow_engine-0.12.4-py3-none-any.whl"
-    if not wheel.exists():
-        pytest.skip("published 0.12.4 wheel absent; run upgrade qualification with release evidence present")
-    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "8357d9c1a37d7d2f910596265e40c6da851915e2a4e95c29e92b1ba8e0106751"
+    from zipfile import ZipFile
+
+    published = Path(__file__).resolve().parents[3] / "infra/test-results/tools-claude-quota-20261013/release-published"
+    wheel = published / f"ai_workflow_engine-{version}-py3-none-any.whl"
+    adapter_wheel = published / "ai_workflow_engine-0.12.5-py3-none-any.whl"
+    if not wheel.exists() or not adapter_wheel.exists():
+        pytest.skip("published historical wheels absent; required in release upgrade qualification")
+    hashes = {"0.12.4": "8357d9c1a37d7d2f910596265e40c6da851915e2a4e95c29e92b1ba8e0106751",
+              "0.12.5": "c86ef197c0494590af50163fd5630ac445e850a92da0f1c3fde72f8265217899"}
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == hashes[version]
+    assert hashlib.sha256(adapter_wheel.read_bytes()).hexdigest() == hashes["0.12.5"]
+    historical_adapter = tmp_path / "released_file_adapter.py"
+    with ZipFile(adapter_wheel) as archive:
+        historical_adapter.write_bytes(archive.read("ai_workflow_engine/file_waits.py"))
     from ai_workflow_engine import file_waits
     # Pure Python wheels are importable zip archives. This selects the ACTUAL
     # immutable published code, not a guessed historical definition/serializer.
@@ -1201,6 +1370,9 @@ def gate(context, payload):
     event = context.metadata.get("resume_event")
     return Gate(status="answered", answer="yes") if event else Gate(status="pending")
 builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=clock)
+if package.__version__ == "0.12.5":
+    from ai_workflow_engine import JsonlCheckpointStore
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
 builder.register_capability("gate", gate, kind="deterministic")
 builder.register_capability("finish", lambda ctx, p: {"answer": p.answer if isinstance(p, Gate) else p["answer"]}, kind="deterministic")
 builder.register_capability("expired", lambda ctx, p: {"expired": True}, kind="deterministic")
@@ -1212,22 +1384,30 @@ async def main():
         (root / "handle.json").write_text(result.wait_handle.model_dump_json())
         print(json.dumps({"version": package.__version__, "status": result.status}))
     else:
-        result = await engine.deliver_wait_event(WaitHandle.model_validate_json((root / "handle.json").read_text()), {"kind": "signal", "event_id": "same-event", "payload": "yes"})
-        print(result.model_dump_json())
+        try:
+            result = await engine.deliver_wait_event(WaitHandle.model_validate_json((root / "handle.json").read_text()), {"kind": "signal", "event_id": "same-event", "payload": "yes"})
+            print(result.model_dump_json())
+        except ValueError as error:
+            print(json.dumps({"kind": "refused_format", "error": str(error)}))
 asyncio.run(main())
 '''
 
     def phase(name, historical):
+        adapter_path = historical_adapter if historical or version == "0.12.4" else Path(file_waits.__file__)
         run = subprocess.run([sys.executable, "-c", script, str(wheel) if historical else "",
-            file_waits.__file__, str(tmp_path), name], capture_output=True, text=True, timeout=30)
+            str(adapter_path), str(tmp_path), name], capture_output=True, text=True, timeout=30)
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
 
-    assert phase("create", True) == {"version": "0.12.4", "status": "requires_user_input"}
+    assert phase("create", True) == {"version": version, "status": "requires_user_input"}
     before = (tmp_path / "coordinator.json").read_bytes()
     refused = phase("wrong-release", False)
-    assert refused["kind"] == "rejected" and refused["retryable"]
-    assert refused["refusal_reason"] == "definition_mismatch" and refused["attempt"] == 0
+    if version == "0.12.4":
+        assert refused["kind"] == "rejected" and refused["retryable"]
+        assert refused["refusal_reason"] == "definition_mismatch" and refused["attempt"] == 0
+    else:
+        assert refused["kind"] == "refused_format", refused
+        assert "unsupported file wait storage version" in refused["error"]
     assert (tmp_path / "coordinator.json").read_bytes() == before
     matching = phase("matching-release", True)
     assert matching["kind"] == "executed" and matching["run_result"]["status"] == "completed"

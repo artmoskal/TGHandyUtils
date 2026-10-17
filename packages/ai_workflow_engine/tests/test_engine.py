@@ -907,6 +907,260 @@ def test_jsonl_latest_reads_the_relevant_tail_not_retained_history(tmp_path, mon
     assert len(JsonlCheckpointStore(path).list("first")) == 130
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cost", ["retained_bytes", "latest_reads", "coordinator_usage_read_bytes"])
+@pytest.mark.parametrize("events_per_item", [6, 18])
+async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structured_state(tmp_path, monkeypatch, record_property, cost, events_per_item):
+    """Scaled scalar-shape witness, real public claim/fanout/publication; no customer data."""
+    import resource
+    import time
+    from datetime import datetime, timezone
+    from pydantic import BaseModel
+    from ai_workflow_engine import (
+        DurableWaitPolicy, FileWaitCoordinator, WaitEvent, WorkflowBuilder, WorkflowEngineBuilder,
+    )
+    from ai_workflow_engine.usage_events import record_usage_event
+
+    stats = {
+        "latest_reads": 0, "progress_writes": 0, "read_bytes": 0,
+        "logical_write_bytes": 0, "fsync_calls": 0, "fsync_elapsed_s": 0.0,
+        "peak_retained_and_temp_bytes": 0, "coordinator_read_bytes": 0,
+        "coordinator_write_bytes": 0, "coordinator_usage_read_bytes": 0,
+        "coordinator_usage_write_bytes": 0,
+        "immutable_wait_body_bytes": 0,
+    }
+    private = tmp_path / "native"
+    path = private / "progress.jsonl"
+    run_id = "native-cost-witness"
+
+    class MeasuredStore(JsonlCheckpointStore):
+        def latest(self, workflow_id):
+            stats["latest_reads"] += 1
+            return super().latest(workflow_id)
+
+        def save(self, checkpoint):
+            super().save(checkpoint)
+            if checkpoint.workflow_id == run_id:
+                stats["progress_writes"] += 1
+
+    original_open = Path.open
+    original_os_open, original_os_write = os.open, os.write
+    original_fdopen, original_fsync, original_close = os.fdopen, os.fsync, os.close
+    owned_fds = {}
+
+    def observe_disk():
+        stats["peak_retained_and_temp_bytes"] = max(
+            stats["peak_retained_and_temp_bytes"],
+            sum(p.stat().st_size for p in private.rglob("*") if p.is_file()),
+        )
+
+    class ObservedHandle:
+        def __init__(self, handle, candidate):
+            self.handle = handle
+            self.coordinator = Path(candidate).name.startswith("coordinator")
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return self.handle.__exit__(*args)
+
+        def __getattr__(self, name):
+            return getattr(self.handle, name)
+
+        def read(self, *args):
+            value = self.handle.read(*args)
+            size = len(value.encode() if isinstance(value, str) else value)
+            stats["read_bytes"] += size
+            if self.coordinator:
+                stats["coordinator_read_bytes"] += size
+            return value
+
+        def __iter__(self):
+            for value in self.handle:
+                size = len(value.encode() if isinstance(value, str) else value)
+                stats["read_bytes"] += size
+                if self.coordinator:
+                    stats["coordinator_read_bytes"] += size
+                yield value
+
+        def write(self, value):
+            written = self.handle.write(value)
+            size = len(value[:written].encode() if isinstance(value, str) else value[:written])
+            stats["logical_write_bytes"] += size
+            if self.coordinator:
+                stats["coordinator_write_bytes"] += size
+            return written
+
+        def flush(self):
+            self.handle.flush()
+            observe_disk()
+
+    def observed_open(candidate, *args, **kwargs):
+        handle = original_open(candidate, *args, **kwargs)
+        return ObservedHandle(handle, candidate) if candidate.is_relative_to(private) else handle
+
+    def observed_os_open(candidate, *args, **kwargs):
+        fd = original_os_open(candidate, *args, **kwargs)
+        if isinstance(candidate, (str, bytes, os.PathLike)) and Path(os.fsdecode(candidate)).is_relative_to(private):
+            owned_fds[fd] = candidate
+        else:
+            owned_fds.pop(fd, None)
+        return fd
+
+    def observed_os_write(fd, value):
+        written = original_os_write(fd, value)
+        if fd in owned_fds:
+            stats["logical_write_bytes"] += written
+            if Path(owned_fds[fd]).name.startswith("coordinator"):
+                stats["coordinator_write_bytes"] += written
+        return written
+
+    def observed_fdopen(fd, *args, **kwargs):
+        handle = original_fdopen(fd, *args, **kwargs)
+        return ObservedHandle(handle, owned_fds[fd]) if fd in owned_fds else handle
+
+    def observed_fsync(fd):
+        started = time.perf_counter()
+        result = original_fsync(fd)
+        if fd in owned_fds:
+            stats["fsync_calls"] += 1
+            stats["fsync_elapsed_s"] += time.perf_counter() - started
+            observe_disk()
+        return result
+
+    def observed_close(fd):
+        owned_fds.pop(fd, None)
+        return original_close(fd)
+
+    monkeypatch.setattr(Path, "open", observed_open)
+    monkeypatch.setattr(os, "open", observed_os_open)
+    monkeypatch.setattr(os, "write", observed_os_write)
+    monkeypatch.setattr(os, "fdopen", observed_fdopen)
+    monkeypatch.setattr(os, "fsync", observed_fsync)
+    monkeypatch.setattr(os, "close", observed_close)
+    now = lambda: datetime(2026, 10, 17, 12, tzinfo=timezone.utc)
+    coordinator = FileWaitCoordinator(private, clock=now)
+    original_register = coordinator.register
+    registrations = set()
+
+    async def measured_register(record, snapshot_json, definition_json):
+        receipt = await original_register(record, snapshot_json, definition_json)
+        if receipt.registration_id not in registrations:
+            registrations.add(receipt.registration_id)
+            # The agreed exact-byte public contract retains these bodies ONCE.
+            # Bound this mandatory storage from API inputs, not files discovered
+            # afterward (which could hide repeated copies or crash orphans).
+            stats["immutable_wait_body_bytes"] += sum(
+                len(json.dumps(value, separators=(",", ":")).encode())
+                for value in (snapshot_json, definition_json)
+            )
+        return receipt
+
+    monkeypatch.setattr(coordinator, "register", measured_register)
+    raw = MeasuredStore(path)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(raw))
+
+    class Gate(BaseModel):
+        status: str
+        data: dict
+
+    source = "synthetic structured input; " * 4096
+    prepared = source + "synthetic prepared result; " * 2048
+    published = []
+    builder.register_capability("admission", lambda c, p: Gate(
+        status="answered" if c.metadata.get("resume_event") else "pending", data=p,
+    ), kind="human")
+    builder.register_capability("prepare", lambda c, p: {"prepared": prepared, "items": ["A", "B", "C"]})
+    builder.register_capability("midrun_admission", lambda c, p: Gate(
+        status="answered" if (c.metadata.get("resume_event") or {}).get("continue_midrun") else "pending", data=p,
+    ), kind="human")
+
+    def assess(context, identity):
+        before_read = stats["coordinator_read_bytes"]
+        before_write = stats["coordinator_write_bytes"]
+        for index in range(events_per_item):
+            record_usage_event(WorkflowUsageEvent(
+                event_id=f"{identity}-{index}", node="assess", provider="deterministic-fixture",
+                model="fixture", operation="chat", total_tokens=1, estimated_usd=0.001,
+            ))
+        stats["coordinator_usage_read_bytes"] += stats["coordinator_read_bytes"] - before_read
+        stats["coordinator_usage_write_bytes"] += stats["coordinator_write_bytes"] - before_write
+        return {"id": identity, "proof": identity * 4096}
+
+    builder.register_capability_spec(CapabilitySpec(
+        name="assess", kind="external", recovery="safe_retry", metered=True,
+    ), assess)
+    builder.register_capability("accept_item", lambda c, p: "accept", kind="deterministic")
+    builder.register_capability("publish", lambda c, p: published.append(p) or {"ids": [x["id"] for x in p]})
+    builder.register_capability("expired", lambda c, p: {"expired": True})
+    builder.register_workflow(WorkflowBuilder("native-cost").wait(
+        "admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired",
+    ).step("prepare").wait(
+        "midrun_admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired",
+    ).fanout(
+        "reviews", capability="assess", item_gate="accept_item", items_key="prepare.items", max_parallel=1,
+    ).step("publish").step("expired").build())
+    engine = builder.build()
+    started = time.perf_counter()
+    waiting = await engine.run("native-cost", {"source": source}, goal=WorkflowGoal(
+        goal_id="same-goal", workflow_type="native-cost", objective="bounded native cost witness",
+        metadata={"run_id": run_id},
+    ))
+    outcome = await engine.deliver_wait_event(waiting.wait_handle, WaitEvent(
+        kind="signal", event_id="continue", payload={"continue": True},
+    ))
+    assert outcome.kind == "executed" and outcome.run_result.status == "requires_user_input"
+    assert not published
+    outcome = await engine.deliver_wait_event(outcome.run_result.wait_handle, WaitEvent(
+        kind="signal", event_id="continue-midrun", payload={"continue_midrun": True},
+    ))
+    assert outcome.kind == "executed" and outcome.run_result.status == "completed"
+    assert len(published) == 1 and [row["id"] for row in published[0]] == ["A", "B", "C"]
+    assert [row["proof"] for row in published[0]] == [identity * 4096 for identity in "ABC"]
+    event_count = 3 * events_per_item
+    assert len(outcome.run_result.usage.events) == event_count
+    stats.update(
+        retained_bytes=sum(p.stat().st_size for p in private.rglob("*") if p.is_file()),
+        journal_bytes=path.stat().st_size, elapsed_s=round(time.perf_counter() - started, 4),
+        process_peak_rss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        unique_structured_bytes=len(source.encode()) + len(prepared.encode()) + 3 * 4096,
+        usage_event_count=event_count,
+    )
+    # Structural regression budgets, NOT product/spend/observer limits. Every
+    # actual fact/output stays checked above; no smaller useful workload is used.
+    budget = {
+        "retained_bytes": stats["immutable_wait_body_bytes"] + 8 * stats["unique_structured_bytes"] + event_count * 8192,
+        "latest_reads": stats["progress_writes"] + 24,
+        "coordinator_usage_read_bytes": event_count * 16384,
+    }[cost]
+    print("native_cost_stats", json.dumps({"cost": cost, "budget": budget, **stats}, sort_keys=True))
+    record_property("native_cost_stats", json.dumps({"cost": cost, "budget": budget, **stats}, sort_keys=True))
+    assert stats[cost] <= budget, json.dumps({"cost": cost, "budget": budget, **stats}, sort_keys=True)
+
+
+@pytest.mark.parametrize("kind", ["memory", "file"])
+def test_checkpoint_immutable_values_are_lossless_namespaced_and_byte_free(tmp_path, kind):
+    store = InMemoryCheckpointStore() if kind == "memory" else JsonlCheckpointStore(tmp_path / "history.jsonl")
+    value = {"__ref__": {"digest": "ordinary user data"}, "unicode": "Тест €", "nested": [None, 4, True]}
+    digest = store.put_value("run-one", value)
+    assert store.put_value("run-one", value) == digest
+    assert store.load_value("run-one", digest) == value
+    assert list(store.load_value("run-one", digest)) == list(value)
+    with pytest.raises((KeyError, OSError, ValueError)):
+        store.load_value("run-two", digest)
+    with pytest.raises(ValueError, match="raw bytes"):
+        store.put_value("run-one", {"raw": b"not durable JSON"})
+    restored = store.load_value("run-one", digest)
+    restored["nested"].append("caller mutation")
+    assert store.load_value("run-one", digest) == value
+    if kind == "file":
+        assert not (tmp_path / "history.jsonl").exists(), "orphan facts alone are not accepted progress"
+        assert JsonlCheckpointStore(tmp_path / "history.jsonl").load_value("run-one", digest) == value
+        assert len(list((tmp_path / "history.jsonl.values").rglob(digest))) == 1
+
+
 def test_jsonl_latest_reads_large_utf8_rows_and_interleaved_runs_in_a_fresh_process(tmp_path):
     import json
     import subprocess

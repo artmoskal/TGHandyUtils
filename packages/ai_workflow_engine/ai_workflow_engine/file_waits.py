@@ -18,6 +18,8 @@ from typing import Any, Callable
 
 from pydantic import TypeAdapter
 
+from ai_workflow_engine.engine.checkpoints import _ImmutableValues, _private_directory
+
 from ai_workflow_engine.waits import (
     InMemoryWaitCoordinator, WaitClaim, WaitClaimOutcome, WaitEvent, WaitHealth,
     WaitReceipt, WaitRecord, WaitRegistrationAbortOutcome,
@@ -38,19 +40,25 @@ class FileWaitCoordinator:
         if not callable(clock):
             raise ValueError("FileWaitCoordinator requires an injected clock callable")
         self.directory = Path(directory)
-        self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _private_directory(self.directory)
         self._clock = clock
         self._path = self.directory / "coordinator.json"
+        self._values = _ImmutableValues(self.directory / "wait-values")
 
     @contextmanager
     def _transaction(self):
-        fd = os.open(self.directory / "coordinator.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        _private_directory(self.directory)
+        fd = os.open(self.directory / "coordinator.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "rb") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             yield
 
     def _load(self, *, raw_records: bool = False) -> dict:
+        if self._path.is_symlink():
+            raise ValueError("private wait control refuses symlink")
         state = json.loads(self._path.read_text()) if self._path.exists() else {}
+        if state and state.get("schema_version") != "file-waits-v2":
+            raise ValueError("unsupported file wait storage version; use its matching historical engine")
         for table, model in (("records", WaitRecord), ("receipts", WaitReceipt), ("claims", WaitClaim)):
             if table == "records" and raw_records:
                 continue  # reference health owns representation-independent record checks
@@ -65,7 +73,44 @@ class FileWaitCoordinator:
         }
         return state
 
+    def _body(self, state: dict, table: str, wait_id: str) -> str | None:
+        from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+        reference = state.get(table, {}).get(wait_id)
+        if reference is None:
+            if wait_id in state["records"]:
+                raise NativeProgressError("registered wait immutable body reference missing")
+            return None
+        receipt = state["receipts"].get(wait_id)
+        if (not isinstance(reference, dict) or set(reference) != {"wait_id", "registration_id", "digest"}
+                or reference["wait_id"] != wait_id
+                or receipt is None
+                or reference["registration_id"] != receipt.registration_id):
+            raise NativeProgressError("immutable wait body belongs to a different registration")
+        namespace = json.dumps([wait_id, receipt.registration_id, table])
+        try:
+            value = self._values.get(namespace, reference["digest"])
+        except (OSError, ValueError) as error:
+            raise NativeProgressError("immutable registered wait body unavailable or corrupt") from error
+        if not isinstance(value, str):
+            raise NativeProgressError("immutable wait body must preserve its exact registered text")
+        return value
+
     def _commit(self, state: dict) -> None:
+        # Reference state transitions never need the other waits' bodies. A new
+        # or identical registration may carry only its own exact strings here.
+        state = {**state, "schema_version": "file-waits-v2"}
+        for table in ("snapshots", "definitions"):
+            values = dict(state.get(table, {}))
+            for wait_id, value in values.items():
+                if isinstance(value, str):
+                    registration_id = state["receipts"][wait_id].registration_id
+                    namespace = json.dumps([wait_id, registration_id, table])
+                    values[wait_id] = {
+                        "wait_id": wait_id, "registration_id": registration_id,
+                        "digest": self._values.put(namespace, value),
+                    }
+            state[table] = values
         encoded = TypeAdapter(dict).dump_json(state)
         fd, temporary = tempfile.mkstemp(prefix="coordinator-", suffix=".tmp", dir=self.directory)
         try:
@@ -85,7 +130,14 @@ class FileWaitCoordinator:
 
     async def _call(self, operation: str, *args, **kwargs):
         with self._transaction():
-            reference = InMemoryWaitCoordinator(clock=self._clock, shared_state=self._load(raw_records=operation == "health"))
+            state = self._load(raw_records=operation == "health")
+            if operation in {"load_snapshot", "load_definition"}:
+                return self._body(state, "snapshots" if operation == "load_snapshot" else "definitions", args[0])
+            if operation == "register" and args[0].wait_id in state["records"]:
+                wait_id = args[0].wait_id
+                for table in ("snapshots", "definitions"):
+                    state[table][wait_id] = self._body(state, table, wait_id)
+            reference = InMemoryWaitCoordinator(clock=self._clock, shared_state=state)
             reference.adapter_id = self.adapter_id
             result = await getattr(reference, operation)(*args, **kwargs)
             if operation in {"register", "claim_event", "abort_registration", "complete", "fail", "cancel"}:
@@ -147,7 +199,7 @@ class _ClaimFencedCheckpointStore:
         self.store = store
 
     def save(self, checkpoint) -> None:
-        from ai_workflow_engine.engine.checkpoints import NativeProgressError
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
 
         with self.coordinator._transaction():
             state = self.coordinator._load()
@@ -167,6 +219,16 @@ class _ClaimFencedCheckpointStore:
             elif any(record.run_id == checkpoint.workflow_id for record in state["records"].values()):
                 raise NativeProgressError("registered run requires its native claim before progress writes", reason="stale_claim")
             previous = self.store.latest(checkpoint.workflow_id)
+            if checkpoint.data.get("schema_version") == CompiledProgressJournal.schema:
+                expected_digest = None
+                if previous is not None:
+                    expected_digest = previous.metadata.get("content_sha256")
+                    if (previous.data.get("schema_version") != CompiledProgressJournal.schema
+                            or not isinstance(expected_digest, str)
+                            or CompiledProgressJournal._digest(previous.data) != expected_digest):
+                        raise NativeProgressError("native progress predecessor integrity mismatch")
+                if checkpoint.metadata.get("previous_content_sha256") != expected_digest:
+                    raise NativeProgressError("native progress predecessor changed before commit", reason="stale_claim")
             expected_index = previous.step_index + 1 if previous is not None else 0
             if checkpoint.step_index != expected_index:
                 raise NativeProgressError("native progress revision changed before commit", reason="stale_claim")
@@ -179,3 +241,11 @@ class _ClaimFencedCheckpointStore:
     def list(self, workflow_id):
         with self.coordinator._transaction():
             return self.store.list(workflow_id)
+
+    def put_value(self, workflow_id, value):
+        # Facts alone never grant acceptance. The cursor still crosses save's
+        # authoritative claim+revision fence AFTER these immutable facts fsync.
+        return self.store.put_value(workflow_id, value)
+
+    def load_value(self, workflow_id, digest):
+        return self.store.load_value(workflow_id, digest)
