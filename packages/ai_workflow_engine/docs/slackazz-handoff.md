@@ -121,8 +121,8 @@ The 13 async coordinator members are:
   `refused_active_claim`. Validate BEFORE mutating; refusals must change nothing
   - a live `not_creator`/`refused_reused` result is not clean cancellation: the engine raises
     `WaitRegistrationSettlementError` because it cannot revoke a handle another caller may hold
-- `complete(wait_id, claim, resolution_kind=...)`
-- `fail(wait_id, claim, error=..., failure_kind=...)`
+- `complete(wait_id, claim, resolution_kind=..., outcome=None)`
+- `fail(wait_id, claim, error=..., failure_kind=..., outcome=None)`
 - `due(now)`
 - `stalled(now)`
 - `cancel(wait_id, reason=...)`
@@ -141,6 +141,11 @@ record, observation = await engine.cancel_wait(wait_id, reason="case closed")
 
 Delivery kinds are closed: `executed`, `duplicate`, `already_processing`, `not_accepted`, `terminal`,
 `rejected`, and `attempts_exhausted`.
+Current adapters atomically persist `outcome=WaitDeliveryCommit` with the terminal claim;
+the engine always supplies it after a resumed result. The same committed event returns
+that full result/next handle as a duplicate, without executing again. In-flight duplicates
+have no result. Bind kind/payload as well as event ID; use the updated conformance kit and
+[lost-response recovery contract](operations.md#lost-delivery-response-or-application-save).
 
 ## Clock Driver
 
