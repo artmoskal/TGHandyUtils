@@ -907,7 +907,7 @@ def test_jsonl_latest_reads_the_relevant_tail_not_retained_history(tmp_path, mon
     assert len(JsonlCheckpointStore(path).list("first")) == 130
 
 
-def _native_cpu_fixture(fact_count=256):
+def _native_cpu_fixture(fact_count=256, node_count=6):
     from ai_workflow_engine import MachineSnapshot, WorkflowBuilder
     from ai_workflow_engine.models import WorkflowRunContext
     definition = WorkflowBuilder("native-cpu-fixture").step("accepted").build()
@@ -921,15 +921,159 @@ def _native_cpu_fixture(fact_count=256):
     snapshot = MachineSnapshot(
         schema_version="v0.11", workflow_id=definition.workflow_id,
         suspended_node="accepted", payload=facts,
-        node_outputs={"__input__": facts, **{f"node-{i}": facts for i in range(6)}},
-        node_inputs={f"node-{i}": facts for i in range(6)},
+        node_outputs={"__input__": facts, **{f"node-{i}": facts for i in range(node_count)}},
+        node_inputs={f"node-{i}": facts for i in range(node_count)},
         node_results=[{"node_id": f"node-{i}", "status": "accepted", "output": facts}
-                      for i in range(6)],
+                      for i in range(node_count)],
         node_status={"accepted": "accepted"}, usage={"events": []}, goal=goal,
         run_context=WorkflowRunContext(workflow_id="cpu-run", workflow_type=definition.workflow_id,
                                        goal_id=goal.goal_id),
     )
     return definition, snapshot
+
+
+@pytest.mark.parametrize("fact_count", [32, 512, 4096])
+def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_property, fact_count):
+    """Generic nested-state phases survive a failed bound; no application imports/data."""
+    import gc
+    import hashlib
+    import resource
+    import shutil
+    import time
+    from ai_workflow_engine import MachineSnapshot
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    proof = Path("infra/test-results") / f"native-load-phases-{fact_count}.jsonl"
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    metrics = {"value_reads": 0, "value_read_bytes": 0, "snapshot_json_encodes": 0,
+               "value_read_cpu_s": 0.0, "value_read_wall_s": 0.0}
+    phases = []
+
+    def emit(event):
+        with proof.open("a", encoding="utf-8") as output:
+            output.write(json.dumps({"fact_count": fact_count, **event}, sort_keys=True) + "\n")
+            output.flush()
+            os.fsync(output.fileno())
+
+    proof.write_text("")
+
+    def measured(name, operation):
+        emit({"phase": name, "edge": "begin", **metrics})
+        wall, cpu = time.perf_counter(), time.process_time()
+        try:
+            result = operation()
+        except BaseException as error:
+            emit({"phase": name, "edge": "failed", "exception": type(error).__name__, **metrics})
+            raise
+        sample = {"phase": name, "edge": "end", "wall_s": time.perf_counter() - wall,
+                  "cpu_s": time.process_time() - cpu,
+                  "maxrss_platform_units": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                  **metrics}
+        phases.append(sample)
+        emit(sample)
+        return result
+
+    class MeasuredStore(JsonlCheckpointStore):
+        def load_value(self, run_id, digest):
+            metrics["value_reads"] += 1
+            metrics["value_read_bytes"] += self._values._path(run_id, digest).stat().st_size
+            if metrics["value_reads"] == 1 or metrics["value_reads"] % 64 == 0:
+                emit({"phase": "native.value_materialization", "edge": "progress", **metrics})
+            wall, cpu = time.perf_counter(), time.process_time()
+            try:
+                return super().load_value(run_id, digest)
+            finally:
+                metrics["value_read_cpu_s"] += time.process_time() - cpu
+                metrics["value_read_wall_s"] += time.perf_counter() - wall
+
+    original_to_json = MachineSnapshot.to_json
+
+    def observed_to_json(snapshot):
+        metrics["snapshot_json_encodes"] += 1
+        return measured("native.snapshot_wire_encode", lambda: original_to_json(snapshot))
+
+    monkeypatch.setattr(MachineSnapshot, "to_json", observed_to_json)
+    original_validate = MachineSnapshot.model_validate
+    monkeypatch.setattr(MachineSnapshot, "model_validate", classmethod(
+        lambda cls, value, *args, **kwargs: measured("native.snapshot_model_validation",
+            lambda: original_validate(value, *args, **kwargs))))
+    original_dump = MachineSnapshot.model_dump
+    monkeypatch.setattr(MachineSnapshot, "model_dump", lambda self, *args, **kwargs:
+        measured("native.snapshot_projection_" + kwargs.get("mode", "python"),
+                 lambda: original_dump(self, *args, **kwargs)))
+    original_pack = CompiledProgressJournal._pack_snapshot
+    monkeypatch.setattr(CompiledProgressJournal, "_pack_snapshot", lambda self, run_id, snapshot:
+        measured("native.snapshot_pack", lambda: original_pack(self, run_id, snapshot)))
+
+    def seed():
+        definition, snapshot = _native_cpu_fixture(fact_count, node_count=34)
+        snapshot.usage["events"] = [
+            {"event_id": f"event-{index}", "provider": "fixture", "model": "offline",
+             "operation": "tool", "input_tokens": index, "output_tokens": 1}
+            for index in range(201)
+        ]
+        accepted = {str(index): {"node_id": "fanout", "status": "accepted",
+                    "output": {"item": index, "facts": snapshot.payload["facts"][:min(512, fact_count)]}}
+                    for index in range(124)}
+        progress = {"fanout": {"accepted": accepted}}
+        store = JsonlCheckpointStore(tmp_path / "source" / "journal.jsonl")
+        CompiledProgressJournal(store).record(definition, snapshot, fanout_progress=progress)
+        return definition
+
+    definition = measured("fixture.seed_publication", seed)
+    gc.collect()
+    measured("harness.copy", lambda: shutil.copytree(tmp_path / "source", tmp_path / "captured"))
+
+    def inventory():
+        files = [path for path in (tmp_path / "captured").rglob("*") if path.is_file()]
+        total = 0
+        for path in files:
+            body = path.read_bytes()
+            hashlib.sha256(body).hexdigest()
+            total += len(body)
+        return total
+
+    captured_bytes = measured("harness.hash_inventory", inventory)
+    source = MeasuredStore(tmp_path / "captured" / "journal.jsonl")
+    loaded = measured("native.load", lambda: CompiledProgressJournal(source).load("cpu-run"))
+    snapshot = measured("caller.snapshot_model_decode", lambda: MachineSnapshot.model_validate_json(loaded.data["snapshot_json"]))
+    measured("harness.definition_validation", lambda: type(definition).model_validate_json(definition.model_dump_json()))
+    journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "destination" / "journal.jsonl"))
+    progress = loaded.data["fanout_progress"]
+    del loaded
+    gc.collect()
+    measured("native.first_record", lambda: journal.record(definition, snapshot, fanout_progress=progress))
+    measured("native.warm_record", lambda: journal.record(definition, snapshot, fanout_progress=progress))
+    latest = journal.store.latest("cpu-run")
+    assert latest.step_index == 1
+    assert len(latest.data["machine"]["node_outputs"]) == 35
+    assert len(latest.data["machine"]["usage"]["event_refs"]) == 201
+    assert len(latest.data["fanout_progress"]["fanout"]["accepted"]) == 124
+    summary = {"captured_bytes": captured_bytes, "phases": phases, **metrics}
+    record_property("native_load_phase_cost", json.dumps(summary, sort_keys=True))
+    print("NATIVE_LOAD_PHASE_COST", json.dumps(summary, sort_keys=True), flush=True)
+
+
+def test_native_recovery_does_not_materialize_the_same_revision_twice(tmp_path, monkeypatch):
+    """Binding revalidation needs fresh authority, not a second full state body."""
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    definition, snapshot = _native_cpu_fixture(2)
+    delivery = {"wait_id": "wait", "event_id": "event", "registration_id": "registration", "wait_version": 1}
+    snapshot.durable_wait_id = "wait"
+    journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "journal.jsonl"))
+    journal.record(definition, snapshot, delivery=delivery)
+    calls = []
+    original = journal.load
+
+    def observed_load(run_id):
+        calls.append(run_id)
+        return original(run_id)
+
+    monkeypatch.setattr(journal, "load", observed_load)
+    restored = journal.recovery_snapshot(definition, snapshot, delivery)
+    assert restored.model_dump(mode="json") == snapshot.model_dump(mode="json")
+    assert len(calls) == 1, f"same recovery materialized full state {len(calls)} times"
 
 
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
