@@ -1367,9 +1367,11 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         DurableWaitPolicy, FileWaitCoordinator, WaitEvent, WorkflowBuilder, WorkflowEngineBuilder,
     )
     from ai_workflow_engine.usage_events import record_usage_event
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
     stats = {
         "latest_reads": 0, "progress_writes": 0, "read_bytes": 0,
+        "fresh_binding_reads": 0,
         "logical_write_bytes": 0, "fsync_calls": 0, "fsync_elapsed_s": 0.0,
         "peak_retained_and_temp_bytes": 0, "coordinator_read_bytes": 0,
         "coordinator_write_bytes": 0, "coordinator_usage_read_bytes": 0,
@@ -1380,10 +1382,24 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     private = tmp_path / "native"
     path = private / "progress.jsonl"
     run_id = "native-cost-witness"
+    binding_depth = 0
+    original_binding_check = CompiledProgressJournal.validate_loaded_snapshot
+
+    def measured_binding_check(self, *args, **kwargs):
+        nonlocal binding_depth
+        binding_depth += 1
+        try:
+            return original_binding_check(self, *args, **kwargs)
+        finally:
+            binding_depth -= 1
+
+    monkeypatch.setattr(CompiledProgressJournal, "validate_loaded_snapshot", measured_binding_check)
 
     class MeasuredStore(JsonlCheckpointStore):
         def latest(self, workflow_id):
             stats["latest_reads"] += 1
+            if binding_depth:
+                stats["fresh_binding_reads"] += 1
             return super().latest(workflow_id)
 
         def save(self, checkpoint):
@@ -1599,9 +1615,17 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         "latest_reads": stats["progress_writes"] + 24,
         "coordinator_usage_read_bytes": event_count * 16384,
     }[cost]
-    print("native_cost_stats", json.dumps({"cost": cost, "budget": budget, **stats}, sort_keys=True))
-    record_property("native_cost_stats", json.dumps({"cost": cost, "budget": budget, **stats}, sort_keys=True))
-    assert stats[cost] <= budget, json.dumps({"cost": cost, "budget": budget, **stats}, sort_keys=True)
+    # Two waits each cross capture, claimed preflight and executor restoration.
+    # Keep all raw reads/bytes above, bound the six required fresh-revision reads
+    # separately, and retain the old construction/write budget unchanged. This
+    # cannot hide a repeated read inside validation: either extra or missing
+    # checks fail the exact freshness count.
+    assert stats["fresh_binding_reads"] == 2 * 3, stats
+    checked_cost = stats[cost] - stats["fresh_binding_reads"] if cost == "latest_reads" else stats[cost]
+    measured = {"cost": cost, "budget": budget, "checked_cost": checked_cost, **stats}
+    print("native_cost_stats", json.dumps(measured, sort_keys=True))
+    record_property("native_cost_stats", json.dumps(measured, sort_keys=True))
+    assert checked_cost <= budget, json.dumps(measured, sort_keys=True)
 
 
 @pytest.mark.parametrize("kind", ["memory", "file"])
