@@ -310,6 +310,7 @@ def _isolated_native_projection(value: Any, seen: set[int] | None = None) -> boo
                 or kind.model_dump is not BaseModel.model_dump
                 or kind.__getattribute__ is not BaseModel.__getattribute__
                 or kind.__getattr__ is not BaseModel.__getattr__
+                or any(name in kind.__dict__ for name in kind.model_fields)
                 or kind.__private_attributes__ or kind.model_computed_fields
                 or _has_native_projection(kind.__pydantic_core_schema__)):
             return False
