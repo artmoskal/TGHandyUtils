@@ -1361,6 +1361,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     """Scaled scalar-shape witness, real public claim/fanout/publication; no customer data."""
     import resource
     import time
+    import weakref
     from datetime import datetime, timezone
     from pydantic import BaseModel
     from ai_workflow_engine import (
@@ -1383,7 +1384,15 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     path = private / "progress.jsonl"
     run_id = "native-cost-witness"
     binding_depth = 0
+    discarded_validation_snapshots = []
     original_binding_check = CompiledProgressJournal.validate_loaded_snapshot
+    original_snapshot_check = CompiledProgressJournal.validate_snapshot
+
+    def measured_snapshot_check(self, *args, **kwargs):
+        result = original_snapshot_check(self, *args, **kwargs)
+        if sys._getframe(1).f_code.co_name == "_resume_from_snapshot":
+            discarded_validation_snapshots.append(weakref.ref(result[1]))
+        return result
 
     def measured_binding_check(self, *args, **kwargs):
         nonlocal binding_depth
@@ -1394,6 +1403,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
             binding_depth -= 1
 
     monkeypatch.setattr(CompiledProgressJournal, "validate_loaded_snapshot", measured_binding_check)
+    monkeypatch.setattr(CompiledProgressJournal, "validate_snapshot", measured_snapshot_check)
 
     class MeasuredStore(JsonlCheckpointStore):
         def latest(self, workflow_id):
@@ -1557,6 +1567,10 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     ), kind="human")
 
     def assess(context, identity):
+        assert discarded_validation_snapshots
+        assert all(reference() is None for reference in discarded_validation_snapshots), (
+            "executor retained an unused full validation snapshot during capability execution"
+        )
         before_read = stats["coordinator_read_bytes"]
         before_write = stats["coordinator_write_bytes"]
         for index in range(events_per_item):
