@@ -10,7 +10,7 @@ retryably before claiming. No automatic importer or source-mount deployment is p
 The candidate retains strict bundle v4 and its bounded engine-owned readers, and makes Codex CLI
 failure diagnostics bounded and causal in the optional tools wheel. It does not change GoPro's
 direct-VLM workflow contract; GoPro may continue consuming only the engine wheel.
-Until the candidate is published, GoPro should pin tag `engine-v0.12.9`. After publication it must
+Until the candidate is published, GoPro should pin tag `engine-v0.12.10`. After publication it must
 verify the complete v0.12.11 release directory, record the source
 commit and consumed wheel hash, and
 run its sidecar canary before changing the production image. Do not

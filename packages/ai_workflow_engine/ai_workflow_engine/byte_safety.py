@@ -52,9 +52,9 @@ def _iter_strict_json_chunks(value: Any) -> Iterator[str]:
 
 def _builtin_json_tree(value: Any, seen: set[int]) -> bool:
     kind = type(value)
-    if kind in _EXACT_PRIMITIVES:
+    if kind is str or kind is int or kind is float or kind is bool or kind is type(None):
         return True
-    if kind not in (dict, list, tuple):
+    if kind is not dict and kind is not list and kind is not tuple:
         return False
     if id(value) in seen:
         return True  # The stdlib encoder still owns circular-reference refusal.

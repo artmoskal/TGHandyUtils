@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import json
 import uuid
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Dict, Literal, Optional, Protocol, Union, runtime_checkable
 
@@ -306,8 +307,7 @@ class WaitDeliveryCommit(BaseModel):
         # No fallback serializer, stringification, NaN conversion or dropped fields.
         # Validate the same JSON contract without concatenating a result-sized
         # string. The caller's full typed result remains live during this check.
-        for _ in _iter_strict_json_chunks(value):
-            pass
+        deque(_iter_strict_json_chunks(value), maxlen=0)
         return value
 
     def content_digest(self) -> str:

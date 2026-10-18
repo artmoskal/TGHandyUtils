@@ -1,16 +1,11 @@
 # MageQA Engine Adoption Guide
 
 Status: **`engine-v0.12.11` is the release candidate; MageQA's pin file owns deployed identity.**
-This candidate reduces aggregate buffering in native completed-result return. It retains native
-accepted-work continuation, supported file persistence and claim-fenced progress.
+This candidate reduces aggregate buffering in native completed-result return while retaining native checkpoint projections, accepted-work continuation, supported file persistence and claim-fenced progress.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
 Repin only `0.12.11 / 0.7.10 / 0.4.10` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
-Tools/viewer changes are release identity only; keep the existing pin. Prior producer tag is
-`engine-v0.12.10`; the product's pin file remains authoritative and must never be downgraded.
-Full ordered results, strict JSON refusal, claim binding and cold duplicate recovery are unchanged.
-Projections, defensive copies and giant strings still have costs; synthetic memory gains do not
-qualify the real retained return or establish whole-audit fit. Run that bounded installed check.
-Native checkpoint projection cost improves at the existing engine record port, without MageQA payload/orchestration/schema/spend changes. Generic save-time/memory gains do NOT prove retained C finishes: C-adequacy, remaining-tail cost and whole-product memory fit remain UNPROVEN. Qualify actual report/publication.
+Tools/viewer changes are release identity only; keep the existing pin. Prior producer tag is `engine-v0.12.10`; the product's pin file remains authoritative and must never be downgraded.
+Full ordered results, strict JSON refusal, claim binding and cold duplicate recovery are unchanged. Projections, defensive copies and giant strings still have costs; synthetic gains do not prove retained C completion, remaining-tail cost or whole-audit fit. Qualify the actual return and report/publication on installed wheels; MageQA payload/orchestration/schema/spend contracts are unchanged.
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
 This successor adds durable delivery-result readback after caller/SQL-save loss. Redeliver the exact saved full handle and event: a committed duplicate returns its original public result or next FULL handle, without model/effect replay. An in-flight duplicate has no result; inspect run_result.status, not the old wait's completed status.
 Use a fresh file-waits-v3 namespace (progress remains v2); keep 0.12.7 waits on their matching release. Qualify actual lost-SQL-save recovery and the complete audit/report path on the verified installed successor; source tests do not prove that product result.
