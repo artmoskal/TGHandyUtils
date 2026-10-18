@@ -1074,7 +1074,8 @@ async def main():
     refs.extend(row["output_ref"] for row in machine["node_results"])
     refs.extend(machine["artifacts"])
     refs.extend(machine["usage"]["event_refs"])
-    refs.extend(row["output_ref"] for group in saved.data["fanout_progress"].values() for row in group["accepted"].values())
+    packed_progress = raw.latest(handle.run_id).data["fanout_progress"]
+    refs.extend(row["output_ref"] for group in packed_progress.values() for row in group["accepted"].values())
     sizes = {ref: raw._values._path(handle.run_id, ref).stat().st_size for ref in set(refs)}
     emit(phase="verified", edge="end", logical_bytes=sum(sizes[ref] for ref in refs), unique_bytes=sum(sizes.values()),
          references=len(refs), unique_values=len(sizes), accepted=sum(len(g["accepted"]) for g in saved.data["fanout_progress"].values()),
