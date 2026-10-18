@@ -1893,5 +1893,115 @@ async def test_stale_claim_cannot_publish_an_outcome_body_or_terminal_state(tmp_
     await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
 
 
+@pytest.mark.parametrize("size_mib", [4, 32, 128])
+async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, size_mib):
+    """Real terminal commit, with the loaded public result outside the cost window."""
+    import gc
+    import time
+    import tracemalloc
+
+    from ai_workflow_engine import WorkflowRunResult
+    from ai_workflow_engine.executor import NodeResult
+    from ai_workflow_engine.models import WorkflowTraceEvent
+    from ai_workflow_engine.wait_runtime import DurableWaitRuntime, WaitRegistrationRequest
+
+    selected = any("test_native_delivery_return_buffer_cost_and_cold_wire" in str(arg)
+                   for arg in request.config.invocation_params.args)
+    if size_mib > 4 and not selected:
+        pytest.skip("select the return-cost node explicitly through ./test.sh")
+    # Output plus the node slices carry each fact twice on the public wire.
+    # The live aliases are deliberate; cold reconstruction must not depend on them.
+    facts = [{"index": i, "text": f"{i:08d}" + "x" * 4088}
+             for i in range(size_mib * 1024 * 1024 // (2 * 4096))]
+    result = WorkflowRunResult(
+        workflow_id="generic-return-cost", status="completed",
+        output={"facts": facts, "ordered": {"z": [1, 2], "a": "Ї→"}},
+        node_results=[NodeResult(node_id=f"node-{i}", kind="step", status="accepted",
+                                 output={"facts": facts[i::47]}) for i in range(47)],
+        trace=[WorkflowTraceEvent(node=f"node-{i}", decision="accepted") for i in range(47)],
+        usage=WorkflowUsageSummary(worker_call_count=7),
+    )
+    oracle = result.model_dump_json().encode()
+    expected_digest = hashlib.sha256(oracle).hexdigest()
+    public_bytes = len(oracle)
+    del oracle, facts
+    definition = WorkflowBuilder(result.workflow_id).step("return_fixture").build()
+    coordinator = FileWaitCoordinator(tmp_path / "waits", clock=lambda: _NOW)
+    resumed = 0
+
+    async def resume(snapshot, event):
+        nonlocal resumed
+        assert snapshot == '{"fixture":"return-only"}'
+        resumed += 1
+        return result
+
+    runtime = DurableWaitRuntime(coordinator, clock=lambda: _NOW, resume_port=resume)
+    registered = await runtime.register_suspension(WaitRegistrationRequest(
+        run_id="generic-return-run", workflow_id=result.workflow_id,
+        definition_digest=definition.definition_digest(), suspended_node="return_fixture",
+        occurrence=0, policy=DurableWaitPolicy(timeout_s=900),
+        snapshot_json='{"fixture":"return-only"}', definition_json=definition.model_dump_json(),
+    ))
+    event = WaitEvent(kind="signal", event_id="generic-return", payload={"signal": True})
+    gc.collect()
+    tracemalloc.start()
+    wall, cpu = time.monotonic(), time.process_time()
+    delivered = await runtime.deliver(registered.handle, event,
+                                      current_digest=definition.definition_digest())
+    cpu, wall = time.process_time() - cpu, time.monotonic() - wall
+    retained, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert delivered.kind == "executed" and delivered.run_result is result and resumed == 1
+    assert hashlib.sha256(result.model_dump_json().encode()).hexdigest() == expected_digest
+    proof = {"size_mib": size_mib, "public_bytes": public_bytes,
+             "return_wall_s": wall, "return_cpu_s": cpu,
+             "return_traced_retained_bytes": retained, "return_traced_peak_bytes": peak,
+             "node_results": len(result.node_results), "resume_calls": resumed}
+    # The child loads only the saved capability/control values, never a serialized
+    # result supplied by the parent. Its public duplicate must not execute again.
+    (tmp_path / "handle.json").write_text(registered.handle.model_dump_json())
+    cold = subprocess.run([sys.executable, "-c", r'''
+import asyncio, hashlib, json, sys, time, tracemalloc
+from datetime import datetime, timezone
+from pathlib import Path
+from ai_workflow_engine import FileWaitCoordinator, WorkflowBuilder, WorkflowEngineBuilder, WaitEvent
+root = Path(sys.argv[1])
+now = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
+definition = WorkflowBuilder("generic-return-cost").step("return_fixture").build()
+engine = (WorkflowEngineBuilder().with_wait_coordinator(
+    FileWaitCoordinator(root / "waits", clock=lambda: now), clock=lambda: now)
+    .register_workflow(definition).build())
+async def forbidden(*args, **kwargs):
+    raise AssertionError("committed duplicate replayed the resume port")
+engine.executor.wait_runtime._resume_port = forbidden
+async def main():
+    tracemalloc.start()
+    wall, cpu = time.monotonic(), time.process_time()
+    duplicate = await engine.deliver_wait_event(json.loads((root / "handle.json").read_text()),
+        WaitEvent(kind="signal", event_id="generic-return", payload={"signal": True}))
+    cpu, wall = time.process_time() - cpu, time.monotonic() - wall
+    retained, peak = tracemalloc.get_traced_memory()
+    tracemalloc.stop()
+    assert duplicate.kind == "duplicate" and duplicate.run_result.status == "completed"
+    assert len(duplicate.run_result.node_results) == 47
+    assert duplicate.run_result.usage.worker_call_count == 7
+    assert hashlib.sha256(duplicate.run_result.model_dump_json().encode()).hexdigest() == sys.argv[2]
+    print(json.dumps({"cold_wall_s": wall, "cold_cpu_s": cpu,
+        "cold_traced_retained_bytes": retained, "cold_traced_peak_bytes": peak,
+        "complete_ordered_wire_equal": True, "fresh_process": True}))
+asyncio.run(main())
+''', str(tmp_path), expected_digest], capture_output=True, text=True, timeout=300)
+    assert cold.returncode == 0, cold.stdout + cold.stderr
+    proof.update(json.loads(cold.stdout.splitlines()[-1]))
+    proof_path = ((Path("infra/test-results") if selected else tmp_path)
+                  / f"native-return-buffer-{size_mib}.json")
+    proof_path.parent.mkdir(parents=True, exist_ok=True)
+    proof_path.write_text(json.dumps(proof, indent=2))
+    request.node.user_properties.append(("return_buffer_proof", json.dumps(proof)))
+    # A whole encoded-result buffer is not required to commit an already loaded
+    # small-leaf result. This is a fixture regression bound, NOT a product cap.
+    assert peak < public_bytes, proof
+
+
 if __name__ == "__main__":
     asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))
