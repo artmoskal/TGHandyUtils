@@ -2160,11 +2160,20 @@ asyncio.run(main())
     # additive or an attributed share of the consumer's measured 273 seconds.
     from copy import deepcopy
     from ai_workflow_engine import WaitDeliveryCommit
+    from ai_workflow_engine.byte_safety import assert_byte_safe
     from ai_workflow_engine.engine.checkpoints import _ImmutableValues
 
     passes = {}
 
     def measured(name, operation):
+        gc.collect()
+        # CPU without tracing is the useful comparison with the former C path.
+        # Also retain separately instrumented allocation costs, never mix them.
+        started_wall, started_cpu = time.monotonic(), time.process_time()
+        value = operation()
+        untraced = {"untraced_wall_s": time.monotonic() - started_wall,
+                    "untraced_cpu_s": time.process_time() - started_cpu}
+        del value
         gc.collect()
         tracemalloc.start()
         started_wall, started_cpu = time.monotonic(), time.process_time()
@@ -2174,7 +2183,7 @@ asyncio.run(main())
             passes[name] = {"wall_s": time.monotonic() - started_wall,
                             "cpu_s": time.process_time() - started_cpu,
                             "traced_retained_bytes": current,
-                            "traced_peak_bytes": maximum}
+                            "traced_peak_bytes": maximum, **untraced}
             return value
         finally:
             tracemalloc.stop()
@@ -2187,8 +2196,11 @@ asyncio.run(main())
         result=payload,
     )
     # These call the actual validator/digest/store, not a replacement serializer.
-    measured("old_C_json_validation", lambda: json.dumps(payload,
-             separators=(",", ":"), allow_nan=False))
+    def old_validate():
+        assert_byte_safe(payload, mode="persist", path="wait_outcome.result")
+        json.dumps(payload, separators=(",", ":"), allow_nan=False)
+        return payload
+    measured("old_C_json_validation", old_validate)
     measured("stream_json_validation", lambda: WaitDeliveryCommit._public_json_only(payload))
     old_digest = measured("old_C_project_encode_hash", lambda: hashlib.sha256(
         json.dumps(commit.model_dump(mode="json"), separators=(",", ":"),
@@ -2197,7 +2209,11 @@ asyncio.run(main())
     projected = measured("commit_json_projection", lambda: commit.model_dump(mode="json"))
     measured("defensive_container_copy", lambda: deepcopy(projected))
     store = _ImmutableValues(tmp_path / "pass-values")
-    assert measured("stream_hash_write_fsync_publish", lambda: store.put("passes", projected)) == old_digest
+    # Distinct namespaces ensure BOTH timed invocations are real new publishes,
+    # rather than measuring a cache-hit write for the instrumented half.
+    namespaces = iter(("untraced", "passes"))
+    assert measured("stream_hash_write_fsync_publish",
+                    lambda: store.put(next(namespaces), projected)) == old_digest
     assert measured("stream_existing_value_hash_write", lambda: store.put("passes", projected)) == old_digest
     assert hashlib.sha256(store._path("passes", old_digest).read_bytes()).hexdigest() == old_digest
     proof["passes"] = passes
