@@ -1457,9 +1457,9 @@ def test_native_slot_proof_failure_guards_each_later_model_alias(tmp_path, monke
     assert calls == [{"node_outputs": {"first": True}}, {"node_outputs": {"second": True}}]
 
 
-@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "model_override", "field_descriptor"])
+@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor"])
 def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypatch, opaque):
-    from pydantic import BaseModel, field_serializer
+    from pydantic import BaseModel, create_model, field_serializer
     from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
@@ -1487,6 +1487,13 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
     reads = []
     if opaque == "snapshot_subclass":
         snapshot = SnapshotSubclass.model_validate(snapshot.model_dump())
+    elif opaque == "snapshot_lookalike":
+        from copy import deepcopy
+
+        alternate = create_model("AlternateSnapshot", **{
+            name: (field.annotation, deepcopy(field)) for name, field in MachineSnapshot.model_fields.items()
+        })
+        snapshot = alternate(**{name: getattr(snapshot, name) for name in MachineSnapshot.model_fields})
     elif opaque == "field_descriptor":
         value = Described(data={"actual": [1, 2]})
         Described.data = property(lambda self: reads.append("getter") or self.__dict__["data"])
@@ -1495,19 +1502,93 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
         snapshot.node_outputs["opaque"] = (Serialized if opaque == "serializer" else Overridden)(data={"actual": [1, 2]})
     expected = snapshot.model_dump(mode="json")
     calls = []
-    dump = MachineSnapshot.model_dump
+    dump = BaseModel.model_dump
 
     def observed(self, *args, **kwargs):
-        calls.append((kwargs.get("mode", "python"), kwargs.get("include")))
+        if self is snapshot:
+            calls.append((kwargs.get("mode", "python"), kwargs.get("include")))
         return dump(self, *args, **kwargs)
 
-    monkeypatch.setattr(MachineSnapshot, "model_dump", observed)
+    monkeypatch.setattr(BaseModel, "model_dump", observed)
     path = tmp_path / "progress.jsonl"
     CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
     assert not reads, "eligibility must not invoke a user field descriptor"
     assert calls == [("python", None), ("json", None)]
     loaded = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
     assert loaded.model_dump(mode="json") == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("local_items,portfolio_items", [(0, 0), (2, 0), (3, 2)])
+async def test_native_successful_tail_record_geometry(tmp_path, local_items, portfolio_items):
+    """Validate the completion-envelope fixed write count, not application report quality."""
+    from datetime import datetime, timezone
+    from pydantic import BaseModel
+    from ai_workflow_engine import (
+        DurableWaitPolicy, FileWaitCoordinator, ObservationConfig, WaitEvent,
+        WorkflowBuilder, WorkflowEngineBuilder,
+    )
+
+    class Answer(BaseModel):
+        status: str
+        data: object
+
+    now = lambda: datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
+    coordinator = FileWaitCoordinator(tmp_path / "native", clock=now)
+    raw = JsonlCheckpointStore(tmp_path / "native" / "progress.jsonl")
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(raw))
+    builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(tmp_path / "observations"),
+                                             capture="full", artifacts="copy"))
+    builder.register_capability("admission", lambda c, p: Answer(
+        status="answered" if c.metadata.get("resume_event") else "pending", data=p,
+    ), kind="human")
+    published = []
+    callbacks = {
+        "prepare": lambda c, p: {"units": [{"context": True}, *({"local": i} for i in range(local_items))]},
+        "identity": lambda c, p: p,
+        "accept": lambda c, p: "accept",
+        "ready": lambda c, p: "ready",
+        "continue": lambda c, p: "continue",
+        "portfolio-input": lambda c, p: {"units": [{"context": True}, *({"portfolio": i} for i in range(portfolio_items))]},
+        "merge": lambda c, p: {"accepted": p},
+        "report-input": lambda c, p: {"jobs": [{"data": p}]},
+        "publish": lambda c, p: published.append(p) or {"published": p},
+        "complete": lambda c, p: p[0],
+        "expired": lambda c, p: pytest.fail("no timeout in this successful path"),
+    }
+    for name, callback in callbacks.items():
+        builder.register_capability(name, callback, kind="deterministic")
+    policy = DurableWaitPolicy(timeout_s=600)
+    graph = WorkflowBuilder("tail-write-geometry").wait("admission", wait_policy=policy, timeout_to="expired").step("prepare")
+
+    def group(name, *, items, capability, ready_to):
+        graph.fanout(name, capability=capability, item_gate="accept", items_key=items, max_parallel=1)
+        graph.branch(name+"-route", {"pending": name+"-wait", "ready": ready_to}, decider="ready")
+        graph.wait(name+"-wait", capability="admission", wait_policy=policy, timeout_to="expired")
+        graph.branch(name+"-continue", {"continue": name}, decider="continue", bounds={"continue": 1})
+
+    group("locals", items="prepare.units", capability="identity", ready_to="portfolio-input")
+    graph.step("portfolio-input", input_key="locals")
+    group("portfolio", items="portfolio-input.units", capability="identity", ready_to="merge")
+    graph.step("merge", input_key="portfolio").step("truth", capability="identity")
+    graph.step("report-input")
+    group("reports", items="report-input.jobs", capability="publish", ready_to="complete")
+    graph.step("complete", input_key="reports").step("expired")
+    definition = graph.build()
+    builder.register_workflow(definition)
+    engine = builder.build()
+    waiting = await engine.run(definition.workflow_id, {}, goal=WorkflowGoal(
+        goal_id="geometry-goal", workflow_type=definition.workflow_id,
+        objective="count successful control and accepted-item checkpoints", metadata={"run_id": "geometry-run"},
+    ))
+    assert waiting.status == "requires_user_input", waiting.error
+    delivered = await engine.deliver_wait_event(waiting.wait_handle, WaitEvent(kind="signal", event_id="continue", payload={"continue": True}))
+    assert delivered.kind == "executed" and delivered.run_result.status == "completed", delivered
+    assert len(published) == 1
+    rows = raw.list("geometry-run")
+    start = next(i for i, row in enumerate(rows) if row.data["cursor"] == {"node_id": "prepare", "position": "after"})
+    assert len(rows) - start == 37 + 2*local_items + 2*portfolio_items
 
 
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
