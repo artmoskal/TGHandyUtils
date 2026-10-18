@@ -4,13 +4,8 @@ Status: **`engine-v0.12.10` is the release candidate; MageQA's pin file owns dep
 This candidate adds native accepted-work continuation, supported file persistence and claim-fenced progress.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
 Repin only `0.12.10 / 0.7.9 / 0.4.9` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
-Tools/viewer changes are release identity only; keep the existing pin. Latest published producer tag is `engine-v0.12.9`; never downgrade a newer verified product pin.
-
-This candidate reduces native checkpoint projection cost at the existing engine record port;
-no MageQA payload, orchestration, stored schema or spend policy changes. Generic composed
-save-time/memory gains are NOT proof that retained C finishes: C-adequacy, remaining-tail cost
-and whole-product memory fit remain UNPROVEN. Qualify the actual report/publication path.
-
+Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.9`; never downgrade a newer verified product pin.
+Native checkpoint projection cost improves at the existing engine record port, without MageQA payload/orchestration/schema/spend changes. Generic save-time/memory gains do NOT prove retained C finishes: C-adequacy, remaining-tail cost and whole-product memory fit remain UNPROVEN. Qualify actual report/publication.
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
 This successor adds durable delivery-result readback after caller/SQL-save loss. Redeliver the exact saved full handle and event: a committed duplicate returns its original public result or next FULL handle, without model/effect replay. An in-flight duplicate has no result; inspect run_result.status, not the old wait's completed status.
 Use a fresh file-waits-v3 namespace (progress remains v2); keep 0.12.7 waits on their matching release. Qualify actual lost-SQL-save recovery and the complete audit/report path on the verified installed successor; source tests do not prove that product result.
