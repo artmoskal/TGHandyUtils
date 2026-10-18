@@ -1140,6 +1140,41 @@ def test_native_materialization_refuses_a_newer_revision_before_binding(tmp_path
     assert store.latest("cpu-run").step_index == 1
 
 
+@pytest.mark.asyncio
+async def test_native_registration_recovery_materializes_once_without_wire_round_trip(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from ai_workflow_engine import MachineSnapshot
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+    from ai_workflow_engine.suspension import SuspensionCoordinator
+
+    definition, snapshot = _native_cpu_fixture(2)
+    snapshot.node_status["accepted"] = "requires_user_input"
+    snapshot.durable_wait_id = "pending-wait"
+    store = JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    CompiledProgressJournal(store).record(definition, snapshot)
+    coordinator = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status="pending")))
+    owner = SuspensionCoordinator(None, wait_runtime=SimpleNamespace(coordinator=coordinator))
+    owner.checkpoint_store = store
+    calls = []
+    original_validate = MachineSnapshot.model_validate
+
+    def observed_validate(cls, value, *args, **kwargs):
+        calls.append(True)
+        return original_validate(value, *args, **kwargs)
+
+    def unexpected_wire(self):
+        pytest.fail("native registration recovery serialized an internal wire snapshot")
+
+    monkeypatch.setattr(MachineSnapshot, "model_validate", classmethod(observed_validate))
+    monkeypatch.setattr(MachineSnapshot, "to_json", unexpected_wire)
+    recovered = await owner.recover_registration(definition, snapshot.payload, SimpleNamespace(
+        goal=snapshot.goal, run_context=snapshot.run_context,
+    ))
+    assert recovered.model_dump(mode="json") == snapshot.model_dump(mode="json")
+    assert len(calls) == 1
+    coordinator.get.assert_awaited_once_with("pending-wait")
+
+
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
 def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, record_property, cost):
     """Content-free native-owner cost witness; cold readback must remain exact."""

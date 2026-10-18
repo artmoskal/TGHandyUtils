@@ -1,9 +1,9 @@
 # MageQA Engine Adoption Guide
 
-Status: **`engine-v0.12.8` is the release candidate; MageQA's pin file owns deployed identity.**
+Status: **`engine-v0.12.9` is the release candidate; MageQA's pin file owns deployed identity.**
 This candidate adds native accepted-work continuation, supported file persistence and claim-fenced progress.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
-Repin only `0.12.8 / 0.7.7 / 0.4.7` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
+Repin only `0.12.9 / 0.7.8 / 0.4.8` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
 Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.7`; never downgrade a newer verified pin.
 
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
@@ -52,18 +52,18 @@ a defect.
 
 | Package | MageQA use |
 |---|---|
-| `ai-workflow-engine==0.12.8` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
-| `ai-workflow-tools==0.7.7` | Generic provider/CLI/tool companion with bounded failure diagnostics |
-| `ai-workflow-viewer==0.4.7` | Bundle-v4 investigation companion; release identity only |
+| `ai-workflow-engine==0.12.9` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
+| `ai-workflow-tools==0.7.8` | Generic provider/CLI/tool companion with bounded failure diagnostics |
+| `ai-workflow-viewer==0.4.8` | Bundle-v4 investigation companion; release identity only |
 
-> **Candidate matrix:** `engine-v0.12.8` + `ai-workflow-tools==0.7.7` +
-> `ai-workflow-viewer==0.4.7`.
+> **Candidate matrix:** `engine-v0.12.9` + `ai-workflow-tools==0.7.8` +
+> `ai-workflow-viewer==0.4.8`.
 >
-> Do not install this matrix until `engine-v0.12.8` is cut.
+> Do not install this matrix until `engine-v0.12.9` is cut.
 
 ### Immutable release evidence
 
-- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.12.8/`; retrieve the complete directory through the existing Mini SSH identity or matching read-only executor mount, not an Internet/MacBook-local URL. No public GitHub upload is authorized.
+- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.12.9/`; retrieve the complete directory through the existing Mini SSH identity or matching read-only executor mount, not an Internet/MacBook-local URL. No public GitHub upload is authorized.
 - Verify `SHA256SUMS`, then run the bundled `release_artifacts.py verify-bundle` before installing.
 - Read the source commit, annotated tag object, package hashes, and producer gate evidence from the
   verified `release-manifest.json`; record those consumed values in MageQA's own adoption record.
@@ -309,11 +309,11 @@ with a scenario and acceptance proof. Upgrade via [`operations.md`](operations.m
 
 ## v0.12 Release Contract
 
-`engine-v0.12.8` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.12.9` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.11`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` bundle, then install engine
-`0.12.8`, tools `0.7.7`, and viewer `0.4.7`) and re-run canaries before changing any deployed pin.
+`0.12.9`, tools `0.7.8`, and viewer `0.4.8`) and re-run canaries before changing any deployed pin.
 `wait-v1` records written by v0.11.5 are non-current: settle or discard them under v0.11.5 and
 start a new coordinator namespace before v0.11.6 writes `wait-v2`.
 
