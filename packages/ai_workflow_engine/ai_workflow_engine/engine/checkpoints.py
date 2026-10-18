@@ -282,14 +282,63 @@ def _plain_native_model(model: type) -> bool:
     if model.__private_attributes__ or model.model_computed_fields:
         return False
 
-    def has_projection(schema: Any) -> bool:
-        if isinstance(schema, dict):
-            return ("serialization" in schema or bool(schema.get("serialization_exclude"))
-                    or bool(schema.get("serialization_exclude_if"))
-                    or any(has_projection(value) for value in schema.values()))
-        return isinstance(schema, (list, tuple)) and any(has_projection(value) for value in schema)
+    return not _has_native_projection(model.__pydantic_core_schema__)
 
-    return not has_projection(model.__pydantic_core_schema__)
+
+def _has_native_projection(schema: Any) -> bool:
+    if isinstance(schema, dict):
+        return ("serialization" in schema or bool(schema.get("serialization_exclude"))
+                or bool(schema.get("serialization_exclude_if"))
+                or any(_has_native_projection(value) for value in schema.values()))
+    return isinstance(schema, (list, tuple)) and any(_has_native_projection(value) for value in schema)
+
+
+def _isolated_native_projection(value: Any, seen: set[int] | None = None) -> bool:
+    """Can slots be projected independently without invoking user serialization hooks?
+
+    This does NOT prove byte safety of models or whitelist them for the plain
+    guard. Standard direct BaseModels still cross their Python projection below.
+    Opaque values retain the old whole-snapshot serialization/refusal ordering.
+    """
+    from pydantic import BaseModel
+
+    kind = type(value)
+    if kind in (type(None), bool, int, float, str):
+        return True
+    if kind not in (dict, list, tuple) and not _plain_native_model(kind):
+        if (not isinstance(value, BaseModel) or kind.__bases__ != (BaseModel,)
+                or kind.model_dump is not BaseModel.model_dump
+                or kind.__getattribute__ is not BaseModel.__getattribute__
+                or kind.__getattr__ is not BaseModel.__getattr__
+                or kind.__private_attributes__ or kind.model_computed_fields
+                or _has_native_projection(kind.__pydantic_core_schema__)):
+            return False
+    seen = set() if seen is None else seen
+    if id(value) in seen:
+        return True
+    seen.add(id(value))
+    if kind is dict:
+        return all(_isolated_native_projection(key, seen) and _isolated_native_projection(item, seen)
+                   for key, item in value.items())
+    if kind in (list, tuple):
+        return all(_isolated_native_projection(item, seen) for item in value)
+    return (not value.__pydantic_extra__
+            and all(_isolated_native_projection(getattr(value, name), seen)
+                    for name in kind.model_fields))
+
+
+def _native_snapshot_slots(snapshot: Any) -> Iterator[tuple[str, Any, Any]]:
+    """Full native values and their Pydantic include selector, in field order."""
+    for field in type(snapshot).model_fields:
+        value = getattr(snapshot, field)
+        if field in {"node_inputs", "node_outputs"}:
+            for name, item in value.items():
+                yield field, {field: {name: True}}, item
+        elif field in {"node_results", "artifacts"}:
+            for index, item in enumerate(value):
+                yield field, {field: {index: True}}, item
+        else:
+            yield field, {field: True}, value
 
 
 def _plain_native_state(value: Any, seen: set[int] | None = None) -> bool:
@@ -398,7 +447,9 @@ class CompiledProgressJournal:
         return {**{k: v for k, v in result.items() if k != "output_ref"},
                 "output": self._get(run_id, result["output_ref"])}
 
-    def _pack_snapshot(self, run_id: str, snapshot: Any) -> dict:
+    def _pack_snapshot(self, run_id: str, snapshot: Any, *, isolated: bool = False) -> dict:
+        if isolated:
+            return self._pack_snapshot_slots(run_id, snapshot)
         data = snapshot.model_dump(mode="json")
         # These are explicit native slots, never marker-shaped user dictionaries.
         for key in ("payload", "goal", "run_context", "plan_artifact"):
@@ -408,6 +459,43 @@ class CompiledProgressJournal:
         data["node_results"] = [self._pack_result(run_id, result) for result in data["node_results"]]
         data["artifacts"] = [self._put(run_id, artifact) for artifact in data["artifacts"]]
         data["usage"] = self._pack_usage(run_id, data["usage"])
+        return data
+
+    def _pack_snapshot_slots(self, run_id: str, snapshot: Any) -> dict:
+        # Keep control-key/ref order identical to whole-dump packing. Only ONE
+        # logical value projection is retained at a time, never a full JSON tree.
+        body_fields = {"payload", "goal", "run_context", "plan_artifact"}
+        collections = {"node_inputs", "node_outputs", "node_results", "artifacts"}
+        data = snapshot.model_dump(mode="json", include=set(type(snapshot).model_fields) - body_fields - collections - {"usage"})
+        for field in type(snapshot).model_fields:
+            if field in {"node_inputs", "node_outputs"}:
+                data[field] = {}
+            elif field in {"node_results", "artifacts"}:
+                data[field] = []
+            elif field == "usage":
+                data[field] = None
+        # Reestablish the ORIGINAL relative control/collection field order;
+        # references are appended in the old payload/goal/context/plan order.
+        data = {field: data[field] for field in type(snapshot).model_fields if field in data}
+        references = {}
+        for field, include, _value in _native_snapshot_slots(snapshot):
+            if field not in body_fields | collections | {"usage"}:
+                continue
+            projected = snapshot.model_dump(mode="json", include=include)[field]
+            if field in body_fields:
+                references[field] = self._put(run_id, projected)
+            elif field in {"node_inputs", "node_outputs"}:
+                name, value = next(iter(projected.items()))
+                data[field][name] = self._put(run_id, value)
+            elif field == "node_results":
+                data[field].append(self._pack_result(run_id, projected[0]))
+            elif field == "artifacts":
+                data[field].append(self._put(run_id, projected[0]))
+            else:
+                data[field] = self._pack_usage(run_id, projected)
+            del projected
+        for field in ("payload", "goal", "run_context", "plan_artifact"):
+            data[field + "_ref"] = references[field]
         return data
 
     def load(self, run_id: str) -> WorkflowCheckpoint | None:
@@ -626,7 +714,14 @@ class CompiledProgressJournal:
         # Check the typed values BEFORE encoding: a JSON string must not launder bytes.
         # Exact plain JSON needs no projection to establish byte-freedom. User
         # models retain the old Python projection, including excludes/serializers.
-        if not _plain_native_state(snapshot):
+        isolated = _isolated_native_projection(snapshot)
+        if isolated:
+            for _field, include, value in _native_snapshot_slots(snapshot):
+                # A failed proof's seen set must never authorize a later alias.
+                if not _plain_native_state(value):
+                    assert_byte_safe(snapshot.model_dump(mode="python", include=include),
+                                     mode="persist", path="native_progress.snapshot")
+        elif not _plain_native_state(snapshot):
             assert_byte_safe(snapshot.model_dump(), mode="persist", path="native_progress.snapshot")
         run_id = snapshot.run_context.workflow_id
         initial_input = snapshot.node_outputs.get("__input__", snapshot.payload)
@@ -647,7 +742,7 @@ class CompiledProgressJournal:
             "schema_version": self.schema,
             **identity,
             "cursor": {"node_id": snapshot.suspended_node, "position": position},
-            "machine": self._pack_snapshot(run_id, snapshot),
+            "machine": self._pack_snapshot(run_id, snapshot, isolated=isolated),
         }
         assert_byte_safe(fanout_progress or {}, mode="persist", path="native_progress.items")
         progress = json.loads(TypeAdapter(Any).dump_json(fanout_progress or {}))

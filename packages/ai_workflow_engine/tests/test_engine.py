@@ -1006,8 +1006,8 @@ def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_p
         measured("native.snapshot_projection_" + kwargs.get("mode", "python"),
                  lambda: original_dump(self, *args, **kwargs)))
     original_pack = CompiledProgressJournal._pack_snapshot
-    monkeypatch.setattr(CompiledProgressJournal, "_pack_snapshot", lambda self, run_id, snapshot:
-        measured("native.snapshot_pack", lambda: original_pack(self, run_id, snapshot)))
+    monkeypatch.setattr(CompiledProgressJournal, "_pack_snapshot", lambda self, run_id, snapshot, **kwargs:
+        measured("native.snapshot_pack", lambda: original_pack(self, run_id, snapshot, **kwargs)))
 
     def seed():
         definition, snapshot = _native_cpu_fixture(fact_count, node_count=34)
@@ -1191,6 +1191,7 @@ def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_pa
     if mixed:
         snapshot.node_outputs["wait"] = Answer(data={"items": [{"value": 4}]})
     expected = snapshot.model_dump(mode="json")
+    expected_wire = json.loads(snapshot.model_dump_json())
     expected_python = snapshot.model_dump(mode="python")
     calls = []
     dump = MachineSnapshot.model_dump
@@ -1225,7 +1226,7 @@ def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_pa
             else:
                 assert selected == source[field]
     recovered = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
-    assert recovered.model_dump(mode="json") == expected
+    assert recovered.model_dump(mode="json") == expected_wire
     assert list(recovered.node_outputs["ordered"]) == ["second", "first"]
 
 
@@ -1239,6 +1240,30 @@ def test_native_slot_proof_failure_cannot_make_a_later_alias_byte_safe(tmp_path)
     with pytest.raises(ValueError, match="raw bytes"):
         CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
     assert not path.exists()
+
+
+def test_native_slot_proof_failure_guards_each_later_model_alias(tmp_path, monkeypatch):
+    from pydantic import BaseModel
+    from ai_workflow_engine import MachineSnapshot
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    class Answer(BaseModel):
+        data: object
+
+    definition, snapshot = _native_cpu_fixture(2)
+    shared = [Answer(data={"value": 4})]
+    snapshot.node_outputs.update(first=shared, second=shared)
+    calls = []
+    dump = MachineSnapshot.model_dump
+
+    def observed(self, *args, **kwargs):
+        if kwargs.get("mode", "python") == "python":
+            calls.append(kwargs.get("include"))
+        return dump(self, *args, **kwargs)
+
+    monkeypatch.setattr(MachineSnapshot, "model_dump", observed)
+    CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "progress.jsonl")).record(definition, snapshot)
+    assert calls == [{"node_outputs": {"first": True}}, {"node_outputs": {"second": True}}]
 
 
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
@@ -1284,7 +1309,8 @@ def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, 
     assert cold.step_index == 1
     assert json.loads(cold.data["snapshot_json"]) == snapshot.model_dump(mode="json")
     if cost == "snapshot_dumps":
-        assert measured["snapshot_dump_modes"] == ["json"], measured
+        assert len(measured["snapshot_dump_modes"]) > 1, measured
+        assert set(measured["snapshot_dump_modes"]) == {"json"}, measured
     else:
         assert measured["put_calls"] == 0, measured
 
