@@ -1011,7 +1011,7 @@ async def main():
     small = CompiledProgressJournal(store).load_snapshot(handle.run_id)[1]
     context = capability_context_for_goal(small.goal, workflow_id=handle.run_id)
     context = context.model_copy(update={"metadata": {**context.metadata, "wait_delivery": delivery}})
-    summary = WorkflowUsageSummary(events=[WorkflowUsageEvent(event_id=f"event-{i}", provider="fixture", model="offline", operation="tool") for i in range(201)])
+    summary = WorkflowUsageSummary(events=[WorkflowUsageEvent(event_id=f"event-{i}", node="node-33", provider="fixture", model="offline", operation="tool") for i in range(201)])
     session = WorkflowRunSession(workflow_id=definition.workflow_id, context=context, usage_summary=summary, definition=definition)
     session.start_execution_window(run_timeout_s=None)
     emit(phase="setup", edge="end", module=ai_workflow_engine.__file__, run_id=handle.run_id,
