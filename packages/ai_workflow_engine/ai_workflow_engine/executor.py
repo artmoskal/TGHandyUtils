@@ -586,7 +586,7 @@ class WorkflowExecutor:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
             journal = CompiledProgressJournal(self.checkpoint_store)
-            saved = journal.validate_snapshot(definition, snapshot)
+            saved, _ = journal.validate_snapshot(definition, snapshot)
             state["fanout_progress"] = saved.data.get("fanout_progress", {})
             state["pending_invocations"] = saved.data.get("pending_invocations", {})
             delivery = context.metadata.get("wait_delivery")

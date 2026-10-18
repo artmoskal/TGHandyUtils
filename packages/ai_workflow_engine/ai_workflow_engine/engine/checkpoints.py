@@ -7,6 +7,7 @@ import hashlib
 import os
 import re
 import tempfile
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Protocol
@@ -411,13 +412,27 @@ class CompiledProgressJournal:
 
     def load(self, run_id: str) -> WorkflowCheckpoint | None:
         """Materialize only at an actual recovery/public snapshot boundary."""
+        loaded = self.load_snapshot(run_id)
+        if loaded is None:
+            return None
+        saved, snapshot = loaded
+        return saved.model_copy(update={"data": {**saved.data, "snapshot_json": snapshot.to_json()}})
+
+    def load_snapshot(self, run_id: str) -> tuple[WorkflowCheckpoint, Any] | None:
+        """Native typed boundary; authenticate each body without a wire round trip.
+
+        Every get decodes fresh bytes. Equal content in separate slots therefore
+        remains independently mutable; no live payload is kept on the journal.
+        """
         from ai_workflow_engine.snapshot import MachineSnapshot
 
         saved = self._manifest(run_id)
         if saved is None:
             return None
         data = saved.data
-        machine = dict(data["machine"])
+        # Control metadata also belongs to this snapshot, not the returned
+        # manifest or a custom store's mutable row. Large bodies remain refs here.
+        machine = deepcopy(data["machine"])
         for key in ("payload", "goal", "run_context", "plan_artifact"):
             machine[key] = self._get(run_id, machine.pop(key + "_ref"))
         for key in ("node_inputs", "node_outputs"):
@@ -431,17 +446,21 @@ class CompiledProgressJournal:
                                         for index, value in entry["accepted"].items()}}
             for node, entry in data["fanout_progress"].items()
         }
-        return saved.model_copy(update={"data": {
-            **data, "snapshot_json": MachineSnapshot.model_validate(machine).to_json(),
-            "fanout_progress": progress,
-        }})
+        snapshot = MachineSnapshot.model_validate(machine)
+        return saved.model_copy(update={"data": {**data, "fanout_progress": progress}}), snapshot
 
-    def validate_snapshot(self, definition: Any, snapshot: Any) -> WorkflowCheckpoint:
+    def validate_snapshot(self, definition: Any, snapshot: Any) -> tuple[WorkflowCheckpoint, Any]:
+        loaded = self.load_snapshot(snapshot.run_context.workflow_id)
+        if loaded is None:
+            raise ValueError("native progress record missing; refusing continuation")
+        saved, committed = loaded
+        self.validate_loaded_snapshot(definition, snapshot, saved)
+        return saved, committed
+
+    def validate_loaded_snapshot(self, definition: Any, snapshot: Any, saved: WorkflowCheckpoint) -> None:
+        """Recheck fresh compact authority, never rematerialize the same bodies."""
         from pydantic import TypeAdapter
 
-        saved = self.load(snapshot.run_context.workflow_id)
-        if saved is None:
-            raise ValueError("native progress record missing; refusing continuation")
         initial = snapshot.node_outputs.get("__input__", snapshot.payload)
         expected = {
             "definition_digest": definition.definition_digest(),
@@ -449,9 +468,13 @@ class CompiledProgressJournal:
             "goal_id": snapshot.goal.goal_id,
             "goal_digest": self._digest(snapshot.goal.model_dump(mode="json")),
         }
-        if saved.workflow_type != definition.workflow_id or any(saved.data.get(k) != v for k, v in expected.items()):
+        current = self._manifest(snapshot.run_context.workflow_id)
+        if (current is None or current.workflow_id != saved.workflow_id
+                or current.workflow_type != saved.workflow_type or current.step_index != saved.step_index
+                or current.metadata["content_sha256"] != saved.metadata["content_sha256"]):
+            raise NativeProgressError("native progress revision changed during materialization; retry current progress")
+        if current.workflow_type != definition.workflow_id or any(current.data.get(k) != v for k, v in expected.items()):
             raise ValueError("native progress run/input/definition/goal binding changed")
-        return saved
 
     def remaining_limits(self, run_id: str, current: Any) -> Any:
         """Continue never increases a persisted numeric allowance."""
@@ -469,10 +492,7 @@ class CompiledProgressJournal:
 
     def validate_local_resume(self, definition: Any, snapshot: Any) -> None:
         """A private ordinary-work cursor is not a public local suspension."""
-        from ai_workflow_engine.snapshot import MachineSnapshot
-
-        saved = self.validate_snapshot(definition, snapshot)
-        committed = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
+        saved, committed = self.validate_snapshot(definition, snapshot)
         if (saved.data["cursor"] != {"node_id": snapshot.suspended_node, "position": "after"}
                 or committed.durable_wait_id is not None
                 or committed.node_status.get(snapshot.suspended_node) != "requires_user_input"):
@@ -494,10 +514,8 @@ class CompiledProgressJournal:
         the SAME accepted event may advance to the engine's private journal, never
         a consumer-supplied cursor or an older prefix.
         """
-        from ai_workflow_engine.snapshot import MachineSnapshot
-
         try:
-            saved = self.validate_snapshot(definition, snapshot)
+            saved, recovered = self.validate_snapshot(definition, snapshot)
             owner = saved.data.get("delivery") or {}
             if not owner or owner.get("wait_id") != delivery["wait_id"]:
                 return self._validate_accounting(snapshot, limits, saved, delivery, acknowledgement)
@@ -510,8 +528,7 @@ class CompiledProgressJournal:
                     f"unknown in-flight effects at {unsafe!r}; explicit capability safe_retry/"
                     "idempotent disposition is required before recovery", reason="unsafe_recovery",
                 )
-            recovered = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
-            self.validate_snapshot(definition, recovered)
+            self.validate_loaded_snapshot(definition, recovered, saved)
             if unknown:
                 from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
 
