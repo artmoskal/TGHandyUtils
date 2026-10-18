@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import numbers
 from collections.abc import Iterator, Mapping
 from dataclasses import fields, is_dataclass
@@ -33,6 +34,35 @@ _ALLOWED_VALUE_LEAVES = (
     IPv4Address,
     IPv6Address,
 )
+
+
+def _iter_strict_json_chunks(value: Any) -> Iterator[str]:
+    """Keep the old C encoder for custom types, whose operators Python can invoke.
+
+    This is the same stdlib JSON wire, not a serializer for additional types.
+    Exceptional values retain the old buffering cost instead of changing their
+    acceptance/refusal behavior. Callers still own raw-byte validation first.
+    """
+    encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
+    if _builtin_json_tree(value, set()):
+        yield from encoder.iterencode(value)
+    else:
+        yield encoder.encode(value)
+
+
+def _builtin_json_tree(value: Any, seen: set[int]) -> bool:
+    kind = type(value)
+    if kind in _EXACT_PRIMITIVES:
+        return True
+    if kind not in (dict, list, tuple):
+        return False
+    if id(value) in seen:
+        return True  # The stdlib encoder still owns circular-reference refusal.
+    seen.add(id(value))
+    if kind is dict:
+        return all(_builtin_json_tree(key, seen) and _builtin_json_tree(item, seen)
+                   for key, item in value.items())
+    return all(_builtin_json_tree(item, seen) for item in value)
 
 
 def assert_byte_safe(value: Any, *, mode: ByteSafetyMode, path: str = "state") -> None:

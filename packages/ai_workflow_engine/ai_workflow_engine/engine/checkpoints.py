@@ -12,7 +12,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Protocol
 
-from ai_workflow_engine.byte_safety import assert_byte_safe
+from ai_workflow_engine.byte_safety import assert_byte_safe, _iter_strict_json_chunks
 from ai_workflow_engine.models import WorkflowCheckpoint
 
 
@@ -90,11 +90,10 @@ class _ImmutableValues:
         fd, temporary = tempfile.mkstemp(prefix="value-", dir=directory)
         try:
             hasher = hashlib.sha256()
-            encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
             with os.fdopen(fd, "wb") as output:
                 # Written chunks ARE the hashed chunks: no aggregate text/bytes
                 # buffer and no second encoding pass. Keep the existing wire.
-                for text in encoder.iterencode(value):
+                for text in _iter_strict_json_chunks(value):
                     encoded = text.encode("utf-8")
                     if output.write(encoded) != len(encoded):
                         raise OSError("short immutable value write; no manifest accepted")

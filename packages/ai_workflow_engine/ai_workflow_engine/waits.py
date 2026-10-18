@@ -300,20 +300,21 @@ class WaitDeliveryCommit(BaseModel):
     @field_validator("result")
     @classmethod
     def _public_json_only(cls, value):
-        from ai_workflow_engine.byte_safety import assert_byte_safe
+        from ai_workflow_engine.byte_safety import assert_byte_safe, _iter_strict_json_chunks
 
         assert_byte_safe(value, mode="persist", path="wait_outcome.result")
         # No fallback serializer, stringification, NaN conversion or dropped fields.
         # Validate the same JSON contract without concatenating a result-sized
         # string. The caller's full typed result remains live during this check.
-        for _ in json.JSONEncoder(separators=(",", ":"), allow_nan=False).iterencode(value):
+        for _ in _iter_strict_json_chunks(value):
             pass
         return value
 
     def content_digest(self) -> str:
+        from ai_workflow_engine.byte_safety import _iter_strict_json_chunks
+
         digest = hashlib.sha256()
-        encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
-        for chunk in encoder.iterencode(self.model_dump(mode="json")):
+        for chunk in _iter_strict_json_chunks(self.model_dump(mode="json")):
             digest.update(chunk.encode("utf-8"))
         return digest.hexdigest()
 
