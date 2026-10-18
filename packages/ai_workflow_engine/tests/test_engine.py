@@ -1002,7 +1002,7 @@ async def main():
                         objective="preserve accepted data through the real checkpoint owners", metadata={"run_id": "composed-run"})
     initial = {"items": []}
     waiting = await engine.run(definition.workflow_id, initial, goal=goal)
-    assert waiting.status == "requires_user_input"
+    assert waiting.status == "requires_user_input", waiting.model_dump(mode="json")
     handle = waiting.wait_handle
     event = WaitEvent(kind="signal", event_id="continue", payload={"continue": True})
     claimed = await coordinator.claim_event(handle.wait_id, event, registration_id=handle.registration_id, lease_until=now()+timedelta(seconds=600))
