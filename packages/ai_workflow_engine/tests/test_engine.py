@@ -932,6 +932,180 @@ def _native_cpu_fixture(fact_count=256, node_count=6):
     return definition, snapshot
 
 
+_NATIVE_RECORD_COMPOSED_PROGRAM = r'''
+import asyncio, gc, hashlib, json, os, resource, sys, time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+root, count, flavor, proof = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+if flavor != "candidate":
+    sys.path.insert(0, flavor)
+from pydantic import BaseModel
+import ai_workflow_engine
+from ai_workflow_engine import DurableWaitPolicy, FileWaitCoordinator, JsonlCheckpointStore, WaitEvent, WorkflowBuilder, WorkflowEngineBuilder, WorkflowGoal
+from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD, run_session_scope
+from ai_workflow_engine.engine.capabilities import capability_context_for_goal
+from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+from ai_workflow_engine.executor import NodeResult
+from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
+from ai_workflow_engine.run_session import WorkflowRunSession
+
+def emit(**row):
+    with proof.open("a") as output:
+        output.write(json.dumps({"facts": count, "flavor": flavor, **row}, sort_keys=True) + "\n")
+        output.flush()
+        os.fsync(output.fileno())
+
+def measured(phase, function):
+    emit(phase=phase, edge="begin")
+    cpu, wall = time.process_time(), time.perf_counter()
+    result = function()
+    emit(phase=phase, edge="end", cpu_s=time.process_time()-cpu,
+         wall_s=time.perf_counter()-wall, maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return result
+
+class Answer(BaseModel):
+    status: str
+    data: object
+
+async def main():
+    if count > 32:
+        # The normal runner operator applies its exact owned container limits.
+        # Wait BEFORE fixture construction, then refuse an unbounded observer.
+        until = time.monotonic() + 30
+        memory = Path("/sys/fs/cgroup/memory.max")
+        cpu = Path("/sys/fs/cgroup/cpu.max")
+        while time.monotonic() < until and (not memory.exists() or memory.read_text().strip() == "max"):
+            await asyncio.sleep(.1)
+        assert memory.exists() and memory.read_text().strip() != "max", "apply owned 8GiB bound before construction"
+        assert int(memory.read_text()) <= 8 * 1024**3
+        quota, period = cpu.read_text().split()
+        assert quota != "max" and int(quota) / int(period) <= 2
+    now = lambda: datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
+    coordinator = FileWaitCoordinator(root, clock=now)
+    raw = JsonlCheckpointStore(root / "progress.jsonl")
+    store = coordinator.checkpoint_store(raw)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now).with_checkpoint_store(store)
+    builder.register_capability("entry", lambda c, p: Answer(status="pending", data=p), kind="human")
+    builder.register_capability("identity", lambda c, p: p)
+    builder.register_capability("accept", lambda c, p: "accept")
+    builder.register_capability("expired", lambda c, p: None)
+    graph = WorkflowBuilder("composed-record").wait("entry", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+    for index in range(34):
+        if index < 3:
+            graph.fanout(f"node-{index}", capability="identity", item_gate="accept", items_key="__input__.items", max_parallel=1)
+        else:
+            graph.step(f"node-{index}", capability="identity")
+    definition = graph.step("expired").build()
+    builder.register_workflow(definition)
+    engine = builder.build()
+    goal = WorkflowGoal(goal_id="composed-goal", workflow_type=definition.workflow_id,
+                        objective="preserve accepted data through the real checkpoint owners", metadata={"run_id": "composed-run"})
+    initial = {"items": []}
+    waiting = await engine.run(definition.workflow_id, initial, goal=goal)
+    assert waiting.status == "requires_user_input"
+    handle = waiting.wait_handle
+    event = WaitEvent(kind="signal", event_id="continue", payload={"continue": True})
+    claimed = await coordinator.claim_event(handle.wait_id, event, registration_id=handle.registration_id, lease_until=now()+timedelta(seconds=600))
+    assert claimed.kind == "claimed"
+    delivery = {"wait_id": handle.wait_id, "event_id": event.event_id, "wait_version": claimed.claim.wait_version}
+    small = CompiledProgressJournal(store).load_snapshot(handle.run_id)[1]
+    context = capability_context_for_goal(small.goal, workflow_id=handle.run_id)
+    context = context.model_copy(update={"metadata": {**context.metadata, "wait_delivery": delivery}})
+    summary = WorkflowUsageSummary(events=[WorkflowUsageEvent(event_id=f"event-{i}", provider="fixture", model="offline", operation="tool") for i in range(201)])
+    session = WorkflowRunSession(workflow_id=definition.workflow_id, context=context, usage_summary=summary, definition=definition)
+    session.start_execution_window(run_timeout_s=None)
+    emit(phase="setup", edge="end", module=ai_workflow_engine.__file__, run_id=handle.run_id,
+         claimed=True, maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+
+    def fixture():
+        facts = [{"index": i, "summary": f"fact-{i}:"+"x"*256,
+                  "evidence": {"ref_id": f"ref-{i}", "accepted": True}} for i in range(count)]
+        values = {f"node-{i}": {"node": i, "facts": facts} for i in range(34)}
+        progress = {}
+        for group, width in enumerate((124, 124, 123)):
+            items = [{"group": group, "item": i, "facts": facts[:min(count, 1024)]} for i in range(width)]
+            values[f"node-{group}"] = items
+            progress[f"node-{group}"] = {"input_digest": CompiledProgressJournal._digest(items), "phase": "completed",
+                "accepted": {str(i): {"status": "accepted", "output": item} for i, item in enumerate(items)}}
+        outputs = {"__input__": initial, "entry": Answer(status="answered", data=initial), **values}
+        return {CONTEXT: context, RUNNING_PAYLOAD: values["node-33"], "workflow_goal": small.goal,
+            "workflow_context": session.run_context, "usage_summary": summary, "node_outputs": outputs,
+            "node_inputs": {name: value for name, value in values.items()},
+            "node_results": [NodeResult(node_id=name, kind=definition.node(name).kind, status="accepted", output=value) for name, value in values.items()],
+            "node_status": {name: "accepted" for name in values}, "fanout_progress": progress,
+            "pending_invocations": {}, "artifacts": []}
+
+    state = measured("fixture", fixture)
+    gc.collect()
+    original_build = engine.executor._suspension.build_snapshot
+    engine.executor._suspension.build_snapshot = lambda *a, **kw: measured("build_snapshot", lambda: original_build(*a, **kw))
+    original_pack = CompiledProgressJournal._pack_snapshot
+    CompiledProgressJournal._pack_snapshot = lambda self, *a, **kw: measured("snapshot_pack", lambda: original_pack(self, *a, **kw))
+    original_record = CompiledProgressJournal.record
+    CompiledProgressJournal.record = lambda self, *a, **kw: measured("record", lambda: original_record(self, *a, **kw))
+    with run_session_scope(session):
+        for phase in ("cold", "warm-0", "warm-1", "warm-2"):
+            measured(phase, lambda: engine.executor._record_progress(definition, definition.node("node-33"), state))
+        prior = raw.latest(handle.run_id).data["machine"]["node_outputs"]["node-33"]
+        state["node_outputs"]["node-33"]["changed"] = {"nested": [42]}
+        state["fanout_progress"]["node-0"]["accepted"]["124"] = {"status": "accepted", "output": {"extra": "accepted"}}
+        measured("changed", lambda: engine.executor._record_progress(definition, definition.node("node-33"), state))
+    # All whole-projection/readback/oracle allocations happen AFTER the cost peak.
+    emit(phase="cost_complete", edge="end", maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    engine.executor._suspension.build_snapshot = original_build
+    expected = original_build(definition, "node-33", state, session)
+    expected_wire = json.loads(expected.model_dump_json())
+    saved, restored = measured("cold_recovery", lambda: CompiledProgressJournal(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl"))).load_snapshot(handle.run_id))
+    assert restored.model_dump(mode="json") == expected_wire
+    assert saved.data["fanout_progress"] == state["fanout_progress"]
+    current = saved.data["machine"]["node_outputs"]["node-33"]
+    assert prior != current and "changed" not in raw.load_value(handle.run_id, prior)
+    restored.node_outputs["node-33"]["facts"][0]["index"] = -1
+    assert restored.node_inputs["node-33"]["facts"][0]["index"] == 0
+    refs = []
+    machine = saved.data["machine"]
+    for key in ("payload_ref", "goal_ref", "run_context_ref", "plan_artifact_ref"):
+        refs.append(machine[key])
+    for key in ("node_inputs", "node_outputs"):
+        refs.extend(machine[key].values())
+    refs.extend(row["output_ref"] for row in machine["node_results"])
+    refs.extend(machine["artifacts"])
+    refs.extend(machine["usage"]["event_refs"])
+    refs.extend(row["output_ref"] for group in saved.data["fanout_progress"].values() for row in group["accepted"].values())
+    sizes = {ref: raw._values._path(handle.run_id, ref).stat().st_size for ref in set(refs)}
+    emit(phase="verified", edge="end", logical_bytes=sum(sizes[ref] for ref in refs), unique_bytes=sum(sizes.values()),
+         references=len(refs), unique_values=len(sizes), accepted=sum(len(g["accepted"]) for g in saved.data["fanout_progress"].values()),
+         disk_bytes=sum(p.stat().st_size for p in root.rglob("*") if p.is_file()), equality=True, independent_slots=True)
+
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize("flavor", ["candidate", "baseline"])
+@pytest.mark.parametrize("fact_count", [32, 4096, 16384, 32768])
+def test_native_record_composed_phase_cost(tmp_path, request, fact_count, flavor):
+    """Opt-in nested geometry through real session/snapshot/claimed file-store owners."""
+    import hashlib
+    selected = any("test_native_record_composed_phase_cost" in str(arg) for arg in request.config.invocation_params.args)
+    if not selected and (fact_count > 32 or flavor == "baseline"):
+        pytest.skip("select the composed cost node explicitly through ./test.sh")
+    source = "candidate"
+    if flavor == "baseline":
+        wheel = Path("infra/test-results/native-record-baseline.whl").resolve()
+        assert wheel.is_file(), "provide the existing verified0.12.9 wheel, never download a baseline"
+        assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "d8a44a9362769abc2863be5dea4ac7b9cec2fdd20af3111eb5c30a2259aad45e"
+        source = str(wheel)
+    proof = ((Path("infra/test-results") if selected else tmp_path)
+             / f"native-record-composed-{fact_count}-{flavor}.jsonl").resolve()
+    proof.parent.mkdir(parents=True, exist_ok=True)
+    proof.write_text("")
+    completed = subprocess.run([sys.executable, "-c", _NATIVE_RECORD_COMPOSED_PROGRAM,
+        str(tmp_path / "native"), str(fact_count), source, str(proof)], text=True,
+        capture_output=True, timeout=360)
+    assert completed.returncode == 0, completed.stdout + completed.stderr + "\n" + proof.read_text()
+    assert json.loads(proof.read_text().splitlines()[-1])["equality"]
+
+
 @pytest.mark.parametrize("fact_count", [32, 512, 4096])
 def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_property, fact_count, request):
     """Generic nested-state phases survive a failed bound; no application imports/data."""
