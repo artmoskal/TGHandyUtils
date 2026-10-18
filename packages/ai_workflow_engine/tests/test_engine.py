@@ -933,7 +933,7 @@ def _native_cpu_fixture(fact_count=256, node_count=6):
 
 
 @pytest.mark.parametrize("fact_count", [32, 512, 4096])
-def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_property, fact_count):
+def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_property, fact_count, request):
     """Generic nested-state phases survive a failed bound; no application imports/data."""
     import gc
     import hashlib
@@ -943,7 +943,11 @@ def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_p
     from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
-    proof = Path("infra/test-results") / f"native-load-phases-{fact_count}.jsonl"
+    selected = (any("test_native_load_and_first_record_phase_cost" in str(arg) for arg in request.config.args)
+                or "test_native_load_and_first_record_phase_cost" in request.config.getoption("keyword"))
+    if fact_count > 32 and not selected:
+        pytest.skip("select the phase-cost node explicitly through ./test.sh unit -- <node-id>")
+    proof = (Path("infra/test-results") if selected else tmp_path) / f"native-load-phases-{fact_count}.jsonl"
     proof.parent.mkdir(parents=True, exist_ok=True)
     metrics = {"value_reads": 0, "value_read_bytes": 0, "snapshot_json_encodes": 0,
                "value_read_cpu_s": 0.0, "value_read_wall_s": 0.0}
@@ -1035,12 +1039,12 @@ def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_p
 
     captured_bytes = measured("harness.hash_inventory", inventory)
     source = MeasuredStore(tmp_path / "captured" / "journal.jsonl")
-    loaded = measured("native.load", lambda: CompiledProgressJournal(source).load("cpu-run"))
-    snapshot = measured("caller.snapshot_model_decode", lambda: MachineSnapshot.model_validate_json(loaded.data["snapshot_json"]))
+    loaded = measured("native.load_snapshot", lambda: CompiledProgressJournal(source).load_snapshot("cpu-run"))
+    saved, snapshot = loaded
     measured("harness.definition_validation", lambda: type(definition).model_validate_json(definition.model_dump_json()))
     journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "destination" / "journal.jsonl"))
-    progress = loaded.data["fanout_progress"]
-    del loaded
+    progress = saved.data["fanout_progress"]
+    del loaded, saved
     gc.collect()
     measured("native.first_record", lambda: journal.record(definition, snapshot, fanout_progress=progress))
     measured("native.warm_record", lambda: journal.record(definition, snapshot, fanout_progress=progress))
@@ -1049,6 +1053,7 @@ def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_p
     assert len(latest.data["machine"]["node_outputs"]) == 35
     assert len(latest.data["machine"]["usage"]["event_refs"]) == 201
     assert len(latest.data["fanout_progress"]["fanout"]["accepted"]) == 124
+    assert latest.data == source.latest("cpu-run").data
     summary = {"captured_bytes": captured_bytes, "phases": phases, **metrics}
     record_property("native_load_phase_cost", json.dumps(summary, sort_keys=True))
     print("NATIVE_LOAD_PHASE_COST", json.dumps(summary, sort_keys=True), flush=True)
@@ -1057,6 +1062,7 @@ def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_p
 def test_native_recovery_does_not_materialize_the_same_revision_twice(tmp_path, monkeypatch):
     """Binding revalidation needs fresh authority, not a second full state body."""
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+    from ai_workflow_engine import MachineSnapshot
 
     definition, snapshot = _native_cpu_fixture(2)
     delivery = {"wait_id": "wait", "event_id": "event", "registration_id": "registration", "wait_version": 1}
@@ -1064,16 +1070,74 @@ def test_native_recovery_does_not_materialize_the_same_revision_twice(tmp_path, 
     journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "journal.jsonl"))
     journal.record(definition, snapshot, delivery=delivery)
     calls = []
-    original = journal.load
+    original = MachineSnapshot.model_validate
+    wire_encodes = []
+    original_wire = MachineSnapshot.to_json
 
-    def observed_load(run_id):
-        calls.append(run_id)
-        return original(run_id)
+    def observed_validate(cls, value, *args, **kwargs):
+        calls.append(True)
+        return original(value, *args, **kwargs)
 
-    monkeypatch.setattr(journal, "load", observed_load)
+    def observed_wire(self):
+        wire_encodes.append(True)
+        return original_wire(self)
+
+    monkeypatch.setattr(MachineSnapshot, "model_validate", classmethod(observed_validate))
+    monkeypatch.setattr(MachineSnapshot, "to_json", observed_wire)
     restored = journal.recovery_snapshot(definition, snapshot, delivery)
     assert restored.model_dump(mode="json") == snapshot.model_dump(mode="json")
     assert len(calls) == 1, f"same recovery materialized full state {len(calls)} times"
+    assert not wire_encodes, "native recovery must not serialize an internal wire snapshot"
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+def test_native_typed_load_has_wire_equivalence_and_no_shared_mutable_slots(tmp_path, adapter):
+    from ai_workflow_engine import MachineSnapshot
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    definition, snapshot = _native_cpu_fixture(2)
+    snapshot.node_results[0]["metadata"] = {"tags": ["original"]}
+    snapshot.node_outputs["tuple"] = {"sequence": (1, 2)}
+    store = InMemoryCheckpointStore() if adapter == "memory" else JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    writer = CompiledProgressJournal(store)
+    writer.record(definition, snapshot)
+    manifest_before = json.dumps(store.latest("cpu-run").model_dump(mode="json"), sort_keys=True)
+    saved, warm = writer.load_snapshot("cpu-run")
+    _, cold = CompiledProgressJournal(store).load_snapshot("cpu-run")
+    wire = MachineSnapshot.model_validate_json(CompiledProgressJournal(store).load("cpu-run").data["snapshot_json"])
+    expected = snapshot.model_dump(mode="json")
+    assert warm.model_dump(mode="json") == cold.model_dump(mode="json") == wire.model_dump(mode="json") == expected
+    warm.node_outputs["node-0"]["facts"][0]["index"] = 999
+    warm.node_results[0]["metadata"]["tags"].append("changed")
+    assert warm.node_outputs["node-1"]["facts"][0]["index"] == 0
+    assert warm.node_inputs["node-0"]["facts"][0]["index"] == 0
+    assert warm.node_results[0]["output"]["facts"][0]["index"] == 0
+    assert saved.data["machine"]["node_results"][0]["metadata"] == {"tags": ["original"]}
+    assert cold.model_dump(mode="json") == expected
+    assert writer.load_snapshot("cpu-run")[1].model_dump(mode="json") == expected
+    assert json.dumps(store.latest("cpu-run").model_dump(mode="json"), sort_keys=True) == manifest_before
+
+
+def test_native_materialization_refuses_a_newer_revision_before_binding(tmp_path, monkeypatch):
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
+
+    definition, snapshot = _native_cpu_fixture(2)
+    store = JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    writer = CompiledProgressJournal(store)
+    writer.record(definition, snapshot)
+    reader = CompiledProgressJournal(store)
+    original = reader.load_snapshot
+
+    def advance_after_read(run_id):
+        result = original(run_id)
+        snapshot.active_elapsed_s = 1.0
+        writer.record(definition, snapshot)
+        return result
+
+    monkeypatch.setattr(reader, "load_snapshot", advance_after_read)
+    with pytest.raises(NativeProgressError, match="revision changed"):
+        reader.validate_snapshot(definition, snapshot)
+    assert store.latest("cpu-run").step_index == 1
 
 
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
