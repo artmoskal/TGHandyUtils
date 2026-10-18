@@ -4,7 +4,7 @@ Status: **`engine-v0.12.9` is the release candidate; MageQA's pin file owns depl
 This candidate adds native accepted-work continuation, supported file persistence and claim-fenced progress.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
 Repin only `0.12.9 / 0.7.8 / 0.4.8` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
-Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.7`; never downgrade a newer verified pin.
+Tools/viewer changes are release identity only; keep the existing pin. Reference prior pin tag `engine-v0.12.8`; never downgrade a newer verified pin.
 
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
 This successor adds durable delivery-result readback after caller/SQL-save loss. Redeliver the exact saved full handle and event: a committed duplicate returns its original public result or next FULL handle, without model/effect replay. An in-flight duplicate has no result; inspect run_result.status, not the old wait's completed status.
