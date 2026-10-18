@@ -1457,7 +1457,7 @@ def test_native_slot_proof_failure_guards_each_later_model_alias(tmp_path, monke
     assert calls == [{"node_outputs": {"first": True}}, {"node_outputs": {"second": True}}]
 
 
-@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor", "metaclass", "instance_getter", "dump_descriptor"])
+@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor", "metaclass", "instance_getter", "dump_descriptor", "mapping_subclass"])
 def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypatch, opaque):
     from pydantic import BaseModel, create_model, field_serializer
     from ai_workflow_engine import MachineSnapshot
@@ -1489,6 +1489,12 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
         def __get__(self, instance, owner):
             reads.append("dump descriptor")
             return BaseModel.model_dump.__get__(instance, owner)
+
+    class MappingSubclass(dict):
+        def __getattr__(self, name):
+            if name == "__pydantic_decorators__":
+                reads.append("mapping getter")
+            raise AttributeError(name)
 
     class Serialized(BaseModel):
         data: object
@@ -1532,6 +1538,8 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
         value = DumpOutput(data={"actual": [1, 2]})
         DumpOutput.model_dump = DumpDescriptor()
         snapshot.node_outputs["opaque"] = value
+    elif opaque == "mapping_subclass":
+        snapshot.node_outputs["opaque"] = MappingSubclass(actual=[1, 2])
     else:
         snapshot.node_outputs["opaque"] = (Serialized if opaque == "serializer" else Overridden)(data={"actual": [1, 2]})
     expected = snapshot.model_dump(mode="json")
