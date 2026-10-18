@@ -1893,9 +1893,23 @@ async def test_stale_claim_cannot_publish_an_outcome_body_or_terminal_state(tmp_
     await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
 
 
+class _FalseComparisonsFloat(float):
+    def __eq__(self, other):
+        return False
+
+    def __ne__(self, other):
+        return False
+
+
+class _SelfUnequalFloat(float):
+    def __ne__(self, other):
+        return True
+
+
 @pytest.mark.parametrize("value", [
     None, True, -0.0, ("tuple", [1, 2]), "Ї→😀\n\"\\",
     {"z": [2, 1], "a": {1: "integer", None: "null", 2.5: "float"}},
+    _SelfUnequalFloat(1.25),
 ])
 def test_native_streaming_value_and_outcome_match_old_encoded_wire(tmp_path, value):
     from ai_workflow_engine import WaitDeliveryCommit
@@ -1924,7 +1938,9 @@ def test_native_streaming_value_and_outcome_match_old_encoded_wire(tmp_path, val
 
 
 @pytest.mark.parametrize("value", [b"raw", bytearray(b"raw"), float("nan"),
-                                  float("inf"), object()])
+                                  float("inf"), object(),
+                                  _FalseComparisonsFloat("nan"),
+                                  _FalseComparisonsFloat("inf")])
 def test_native_streaming_refusal_publishes_no_body(tmp_path, value):
     from ai_workflow_engine import WaitDeliveryCommit
     from ai_workflow_engine.engine.checkpoints import _ImmutableValues
