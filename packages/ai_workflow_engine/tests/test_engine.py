@@ -1178,6 +1178,7 @@ async def test_native_registration_recovery_materializes_once_without_wire_round
 @pytest.mark.parametrize("mixed", [False, True])
 def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_path, monkeypatch, mixed):
     """A standard typed wait answer must not force every plain slot through the guard."""
+    from copy import deepcopy
     from pydantic import BaseModel
     from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
@@ -1198,7 +1199,9 @@ def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_pa
 
     def measured(self, *args, **kwargs):
         result = dump(self, *args, **kwargs)
-        calls.append((kwargs.get("mode", "python"), kwargs.get("include"), result))
+        # The packer owns/mutates its returned control dictionary; retain the
+        # projection AT the boundary, not a later packed-ref view of that object.
+        calls.append((kwargs.get("mode", "python"), kwargs.get("include"), deepcopy(result)))
         return result
 
     monkeypatch.setattr(MachineSnapshot, "model_dump", measured)

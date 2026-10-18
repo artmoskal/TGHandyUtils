@@ -487,6 +487,7 @@ class CompiledProgressJournal:
             elif field in {"node_inputs", "node_outputs"}:
                 name, value = next(iter(projected.items()))
                 data[field][name] = self._put(run_id, value)
+                del value
             elif field == "node_results":
                 data[field].append(self._pack_result(run_id, projected[0]))
             elif field == "artifacts":
