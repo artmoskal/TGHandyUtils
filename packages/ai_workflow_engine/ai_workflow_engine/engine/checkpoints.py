@@ -709,6 +709,7 @@ class CompiledProgressJournal:
 
     def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None) -> None:
         from ai_workflow_engine.byte_safety import assert_byte_safe
+        from ai_workflow_engine.snapshot import MachineSnapshot
         from pydantic import TypeAdapter
 
         if position not in {"before", "after"}:
@@ -716,7 +717,7 @@ class CompiledProgressJournal:
         # Check the typed values BEFORE encoding: a JSON string must not launder bytes.
         # Exact plain JSON needs no projection to establish byte-freedom. User
         # models retain the old Python projection, including excludes/serializers.
-        isolated = _isolated_native_projection(snapshot)
+        isolated = type(snapshot) is MachineSnapshot and _isolated_native_projection(snapshot)
         if isolated:
             for _field, include, value in _native_snapshot_slots(snapshot):
                 # A failed proof's seen set must never authorize a later alias.
