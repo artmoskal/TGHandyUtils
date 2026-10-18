@@ -1457,11 +1457,22 @@ def test_native_slot_proof_failure_guards_each_later_model_alias(tmp_path, monke
     assert calls == [{"node_outputs": {"first": True}}, {"node_outputs": {"second": True}}]
 
 
-@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor"])
+@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor", "metaclass"])
 def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypatch, opaque):
     from pydantic import BaseModel, create_model, field_serializer
     from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    reads = []
+
+    class InstrumentedMeta(type(BaseModel)):
+        def __getattribute__(cls, name):
+            if name == "__bases__":
+                reads.append("metaclass getter")
+            return super().__getattribute__(name)
+
+    class MetaOutput(BaseModel, metaclass=InstrumentedMeta):
+        data: object
 
     class Serialized(BaseModel):
         data: object
@@ -1484,7 +1495,6 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
         pass
 
     definition, snapshot = _native_cpu_fixture(2)
-    reads = []
     if opaque == "snapshot_subclass":
         snapshot = SnapshotSubclass.model_validate(snapshot.model_dump())
     elif opaque == "snapshot_lookalike":
@@ -1498,9 +1508,12 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
         value = Described(data={"actual": [1, 2]})
         Described.data = property(lambda self: reads.append("getter") or self.__dict__["data"])
         snapshot.node_outputs["opaque"] = value
+    elif opaque == "metaclass":
+        snapshot.node_outputs["opaque"] = MetaOutput(data={"actual": [1, 2]})
     else:
         snapshot.node_outputs["opaque"] = (Serialized if opaque == "serializer" else Overridden)(data={"actual": [1, 2]})
     expected = snapshot.model_dump(mode="json")
+    reads.clear()  # Exclude class construction, not calls made by eligibility.
     calls = []
     dump = BaseModel.model_dump
 
