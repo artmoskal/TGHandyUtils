@@ -1369,6 +1369,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     )
     from ai_workflow_engine.usage_events import record_usage_event
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+    from ai_workflow_engine.executor import WorkflowExecutor
 
     stats = {
         "latest_reads": 0, "progress_writes": 0, "read_bytes": 0,
@@ -1390,7 +1391,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
 
     def measured_snapshot_check(self, *args, **kwargs):
         result = original_snapshot_check(self, *args, **kwargs)
-        if sys._getframe(1).f_code.co_name == "_resume_from_snapshot":
+        if sys._getframe(1).f_code is WorkflowExecutor.resume.__code__:
             discarded_validation_snapshots.append(weakref.ref(result[1]))
         return result
 
