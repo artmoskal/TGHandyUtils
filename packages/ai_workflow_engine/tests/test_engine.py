@@ -1057,10 +1057,15 @@ async def main():
     emit(phase="cost_complete", edge="end", maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     engine.executor._suspension.build_snapshot = original_build
     expected = original_build(definition, "node-33", state, session)
-    expected_wire = json.loads(expected.model_dump_json())
+    # Compare the COMPLETE ordered wire bytes, but release the original state
+    # before cold restoration. Holding two full oracles is not a product cost.
+    expected_wire = hashlib.sha256(expected.model_dump_json().encode()).hexdigest()
+    expected_progress = CompiledProgressJournal._digest(state["fanout_progress"])
+    del expected, state, session, small
+    gc.collect()
     saved, restored = measured("cold_recovery", lambda: CompiledProgressJournal(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl"))).load_snapshot(handle.run_id))
-    assert restored.model_dump(mode="json") == expected_wire
-    assert saved.data["fanout_progress"] == state["fanout_progress"]
+    assert hashlib.sha256(restored.model_dump_json().encode()).hexdigest() == expected_wire
+    assert CompiledProgressJournal._digest(saved.data["fanout_progress"]) == expected_progress
     current = saved.data["machine"]["node_outputs"]["node-33"]
     assert prior != current and "changed" not in raw.load_value(handle.run_id, prior)
     restored.node_outputs["node-33"]["facts"][0]["index"] = -1
