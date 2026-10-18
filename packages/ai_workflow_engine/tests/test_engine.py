@@ -1421,6 +1421,33 @@ def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_pa
     assert list(recovered.node_outputs["ordered"]) == ["second", "first"]
 
 
+@pytest.mark.parametrize("field", ["node_inputs", "node_outputs"])
+def test_native_record_preserves_literal_all_key_in_ordered_cold_wire(tmp_path, field):
+    """Pydantic's include wildcard is a legal literal native slot name."""
+    from ai_workflow_engine import WorkflowBuilder
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    definition, snapshot = _native_cpu_fixture(2)
+    definition = WorkflowBuilder(definition.workflow_id).step("__all__", output_key="__all__").build()
+    snapshot.suspended_node = "__all__"
+    snapshot.node_status["__all__"] = snapshot.node_status.pop("accepted")
+    values = getattr(snapshot, field)
+    values["__all__"] = {"second": (1, 2), "first": [3, 4]}
+    expected = snapshot.model_dump(mode="json")
+    # Existing native unpacking appends these ENGINE envelope fields. Do not
+    # reorder any user dictionary, including the literal wildcard-named slot.
+    for result in expected["node_results"]:
+        result["output"] = result.pop("output")
+    expected["usage"]["events"] = expected["usage"].pop("events")
+    expected_wire = json.dumps(expected, separators=(",", ":"))
+    path = tmp_path / "progress.jsonl"
+    CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
+    restored = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
+    assert "__all__" in getattr(restored, field)
+    assert list(getattr(restored, field)) == list(values)
+    assert json.dumps(restored.model_dump(mode="json"), separators=(",", ":")) == expected_wire
+
+
 def test_native_slot_proof_failure_cannot_make_a_later_alias_byte_safe(tmp_path):
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
