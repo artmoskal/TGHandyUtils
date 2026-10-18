@@ -943,8 +943,8 @@ def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_p
     from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
-    selected = (any("test_native_load_and_first_record_phase_cost" in str(arg) for arg in request.config.args)
-                or "test_native_load_and_first_record_phase_cost" in request.config.getoption("keyword"))
+    selected = any("test_native_load_and_first_record_phase_cost" in str(arg)
+                   for arg in request.config.invocation_params.args)
     if fact_count > 32 and not selected:
         pytest.skip("select the phase-cost node explicitly through ./test.sh unit -- <node-id>")
     proof = (Path("infra/test-results") if selected else tmp_path) / f"native-load-phases-{fact_count}.jsonl"
