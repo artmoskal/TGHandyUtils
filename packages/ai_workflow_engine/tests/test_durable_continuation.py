@@ -1975,8 +1975,80 @@ def test_native_streaming_partial_write_never_publishes(tmp_path, monkeypatch, f
     assert not [p for p in tmp_path.rglob("*") if p.is_file()]
 
 
-@pytest.mark.parametrize("size_mib", [4, 32, 128])
-async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, size_mib):
+@pytest.mark.parametrize("fault", ["corrupt", "symlink", "fsync"])
+async def test_streamed_outcome_publication_refusal_keeps_claim_and_control(tmp_path, monkeypatch, fault):
+    coordinator = FileWaitCoordinator(tmp_path / "waits", clock=lambda: _NOW)
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    namespace = json.dumps([record.wait_id, receipt.registration_id, "outcomes"])
+    body = coordinator._values._path(namespace, committed.content_digest(), create=True)
+    protected = tmp_path / "protected"
+    protected.write_bytes(b"must not be changed")
+    if fault == "corrupt":
+        body.write_bytes(b"corrupt body must not be repaired")
+    elif fault == "symlink":
+        body.symlink_to(protected)
+    else:
+        def interrupted_fsync(fd):
+            raise OSError("fixture fsync failure")
+        monkeypatch.setattr(os, "fsync", interrupted_fsync)
+    control = tmp_path / "waits" / "coordinator.json"
+    before = control.read_bytes()
+    with pytest.raises((OSError, ValueError)):
+        await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    assert control.read_bytes() == before
+    assert (await coordinator.get(record.wait_id)).status == "claimed"
+    assert protected.read_bytes() == b"must not be changed"
+    assert not list((tmp_path / "waits").rglob("value-*"))
+    if fault == "corrupt":
+        assert body.read_bytes() == b"corrupt body must not be repaired"
+    elif fault == "symlink":
+        assert body.is_symlink()
+    else:
+        assert not body.exists()
+
+
+@pytest.mark.parametrize("fault", ["bytes", "nan", "cycle", "hidden-extra"])
+async def test_streamed_outcome_forgery_refuses_before_terminal_acceptance(tmp_path, fault):
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    if fault == "hidden-extra":
+        committed = committed.model_copy(update={"hidden": "not a declared field"})
+    else:
+        value = b"raw" if fault == "bytes" else float("nan")
+        if fault == "cycle":
+            value = []
+            value.append(value)
+        committed = committed.model_copy(update={"result": {
+            "workflow_id": record.workflow_id, "nested": {"unsafe": value}}})
+    control = tmp_path / "coordinator.json"
+    before = control.read_bytes()
+    with pytest.raises((ValueError, RecursionError)):
+        await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    assert control.read_bytes() == before
+    assert (await coordinator.get(record.wait_id)).status == "claimed"
+
+
+async def test_streamed_outcome_owns_mutable_input_aliases_and_duplicate_results(tmp_path):
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    shared = {"items": [1, {"ordered": {"z": 2, "a": 1}}]}
+    committed.result["output"] = {"left": shared, "right": shared}
+    expected = json.dumps(committed.result, separators=(",", ":"))
+    await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    shared["items"].append("caller mutation after complete")
+    committed.result["output"]["left"]["items"][1]["ordered"]["z"] = "changed"
+    for _ in range(2):
+        duplicate = await FileWaitCoordinator(tmp_path, clock=lambda: _NOW).claim_event(
+            record.wait_id, event, registration_id=receipt.registration_id, lease_until=_NOW)
+        assert json.dumps(duplicate.committed_outcome.result, separators=(",", ":")) == expected
+        duplicate.committed_outcome.result["output"]["left"]["items"].clear()
+
+
+@pytest.mark.parametrize("size_mib,shape", [
+    (4, "bulk"), (32, "bulk"), (128, "bulk"),
+    (32, "scalar"), (128, "scalar"), (32, "aliases"), (128, "aliases"),
+], ids=["4", "32", "128", "scalar32", "scalar128", "aliases32", "aliases128"])
+async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, size_mib, shape):
     """Real terminal commit, with the loaded public result outside the cost window."""
     import gc
     import time
@@ -1993,8 +2065,16 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
         pytest.skip("select the return-cost node explicitly through ./test.sh")
     # Output plus the node slices carry each fact twice on the public wire.
     # The live aliases are deliberate; cold reconstruction must not depend on them.
-    facts = [{"index": i, "text": f"{i:08d}" + "x" * 4088}
-             for i in range(size_mib * 1024 * 1024 // (2 * 4096))]
+    leaf_bytes = 512 if shape == "aliases" else 4096
+    if shape == "scalar":
+        facts = [{"index": 0, "text": "x" * (size_mib * 1024 * 1024 // 2)}]
+    else:
+        facts = [{"index": i, "text": f"{i:08d}" + "x" * (leaf_bytes - 8)}
+                 for i in range(size_mib * 1024 * 1024 // (2 * leaf_bytes))]
+        if shape == "aliases":
+            # Two mutable paths to each fact, in addition to its node slice.
+            # Keep their complete public content; no identity-based shortcut.
+            facts = [[fact, fact] for fact in facts[::2]]
     result = WorkflowRunResult(
         workflow_id="generic-return-cost", status="completed",
         output={"facts": facts, "ordered": {"z": [1, 2], "a": "Ї→"}},
@@ -2035,7 +2115,7 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
     tracemalloc.stop()
     assert delivered.kind == "executed" and delivered.run_result is result and resumed == 1
     assert hashlib.sha256(result.model_dump_json().encode()).hexdigest() == expected_digest
-    proof = {"size_mib": size_mib, "public_bytes": public_bytes,
+    proof = {"size_mib": size_mib, "shape": shape, "public_bytes": public_bytes,
              "return_wall_s": wall, "return_cpu_s": cpu,
              "return_traced_retained_bytes": retained, "return_traced_peak_bytes": peak,
              "node_results": len(result.node_results), "resume_calls": resumed}
@@ -2075,14 +2155,65 @@ asyncio.run(main())
 ''', str(tmp_path), expected_digest], capture_output=True, text=True, timeout=300)
     assert cold.returncode == 0, cold.stdout + cold.stderr
     proof.update(json.loads(cold.stdout.splitlines()[-1]))
+    # Separate pass evidence from actual deliver/cold peaks. Each pass starts
+    # with the same already-loaded objects; allocations are incremental, NOT
+    # additive or an attributed share of the consumer's measured 273 seconds.
+    from copy import deepcopy
+    from ai_workflow_engine import WaitDeliveryCommit
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+
+    passes = {}
+
+    def measured(name, operation):
+        gc.collect()
+        tracemalloc.start()
+        started_wall, started_cpu = time.monotonic(), time.process_time()
+        try:
+            value = operation()
+            current, maximum = tracemalloc.get_traced_memory()
+            passes[name] = {"wall_s": time.monotonic() - started_wall,
+                            "cpu_s": time.process_time() - started_cpu,
+                            "traced_retained_bytes": current,
+                            "traced_peak_bytes": maximum}
+            return value
+        finally:
+            tracemalloc.stop()
+
+    payload = measured("result_json_projection", lambda: result.model_dump(mode="json"))
+    commit = WaitDeliveryCommit(
+        wait_id="pass-wait", registration_id="pass-registration", run_id="pass-run",
+        workflow_id=result.workflow_id, definition_digest="pass-definition",
+        event_id="pass-event", event_kind="signal", event_digest="pass-event-digest",
+        result=payload,
+    )
+    # These call the actual validator/digest/store, not a replacement serializer.
+    measured("old_C_json_validation", lambda: json.dumps(payload,
+             separators=(",", ":"), allow_nan=False))
+    measured("stream_json_validation", lambda: WaitDeliveryCommit._public_json_only(payload))
+    old_digest = measured("old_C_project_encode_hash", lambda: hashlib.sha256(
+        json.dumps(commit.model_dump(mode="json"), separators=(",", ":"),
+                   allow_nan=False).encode()).hexdigest())
+    assert measured("stream_project_encode_hash", commit.content_digest) == old_digest
+    projected = measured("commit_json_projection", lambda: commit.model_dump(mode="json"))
+    measured("defensive_container_copy", lambda: deepcopy(projected))
+    store = _ImmutableValues(tmp_path / "pass-values")
+    assert measured("stream_hash_write_fsync_publish", lambda: store.put("passes", projected)) == old_digest
+    assert measured("stream_existing_value_hash_write", lambda: store.put("passes", projected)) == old_digest
+    assert hashlib.sha256(store._path("passes", old_digest).read_bytes()).hexdigest() == old_digest
+    proof["passes"] = passes
+    proof["pass_timing_includes_tracemalloc"] = True
+    proof["immutable_disk_bytes"] = sum(p.stat().st_size for p in
+        (tmp_path / "waits" / "wait-values").rglob("*") if p.is_file())
+    proof["encoder_may_buffer_body_sized_scalar"] = shape == "scalar"
     proof_path = ((Path("infra/test-results") if selected else tmp_path)
-                  / f"native-return-buffer-{size_mib}.json")
+                  / f"native-return-buffer-{size_mib}{'' if shape == 'bulk' else '-' + shape}.json")
     proof_path.parent.mkdir(parents=True, exist_ok=True)
     proof_path.write_text(json.dumps(proof, indent=2))
     request.node.user_properties.append(("return_buffer_proof", json.dumps(proof)))
     # A whole encoded-result buffer is not required to commit an already loaded
     # small-leaf result. This is a fixture regression bound, NOT a product cap.
-    assert peak < public_bytes, proof
+    if shape == "bulk":
+        assert peak < public_bytes, proof
 
 
 if __name__ == "__main__":
