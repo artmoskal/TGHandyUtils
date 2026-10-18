@@ -304,12 +304,18 @@ class WaitDeliveryCommit(BaseModel):
 
         assert_byte_safe(value, mode="persist", path="wait_outcome.result")
         # No fallback serializer, stringification, NaN conversion or dropped fields.
-        json.dumps(value, separators=(",", ":"), allow_nan=False)
+        # Validate the same JSON contract without concatenating a result-sized
+        # string. The caller's full typed result remains live during this check.
+        for _ in json.JSONEncoder(separators=(",", ":"), allow_nan=False).iterencode(value):
+            pass
         return value
 
     def content_digest(self) -> str:
-        return hashlib.sha256(json.dumps(self.model_dump(mode="json"),
-            separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+        digest = hashlib.sha256()
+        encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
+        for chunk in encoder.iterencode(self.model_dump(mode="json")):
+            digest.update(chunk.encode("utf-8"))
+        return digest.hexdigest()
 
 
 class WaitClaimOutcome(BaseModel):

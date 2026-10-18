@@ -1893,6 +1893,88 @@ async def test_stale_claim_cannot_publish_an_outcome_body_or_terminal_state(tmp_
     await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
 
 
+@pytest.mark.parametrize("value", [
+    None, True, -0.0, ("tuple", [1, 2]), "Ї→😀\n\"\\",
+    {"z": [2, 1], "a": {1: "integer", None: "null", 2.5: "float"}},
+])
+def test_native_streaming_value_and_outcome_match_old_encoded_wire(tmp_path, value):
+    from ai_workflow_engine import WaitDeliveryCommit
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+
+    store = _ImmutableValues(tmp_path / "values")
+    expected = json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+    digest = store.put("registration-scoped", value)
+    assert digest == hashlib.sha256(expected).hexdigest()
+    path = store._path("registration-scoped", digest)
+    assert path.read_bytes() == expected
+    before = path.stat().st_mtime_ns
+    assert store.put("registration-scoped", value) == digest
+    assert path.stat().st_mtime_ns == before
+    assert [p for p in store.root.rglob("*") if p.is_file()] == [path]
+    assert store.get("registration-scoped", digest) == json.loads(expected)
+    commit = WaitDeliveryCommit(
+        wait_id="wait", registration_id="registration", run_id="run", workflow_id="workflow",
+        definition_digest="definition", event_id="event", event_kind="signal",
+        event_digest="event-digest", result={"workflow_id": "workflow", "output": value},
+    )
+    old_wire = json.dumps(commit.model_dump(mode="json"),
+                          separators=(",", ":"), allow_nan=False).encode()
+    assert commit.content_digest() == hashlib.sha256(old_wire).hexdigest()
+    assert store.put("outcome", commit.model_dump(mode="json")) == commit.content_digest()
+
+
+@pytest.mark.parametrize("value", [b"raw", bytearray(b"raw"), float("nan"),
+                                  float("inf"), object()])
+def test_native_streaming_refusal_publishes_no_body(tmp_path, value):
+    from ai_workflow_engine import WaitDeliveryCommit
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+
+    store = _ImmutableValues(tmp_path / "values")
+    with pytest.raises((ValueError, TypeError)):
+        store.put("registration", {"late": [value]})
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+    with pytest.raises((ValueError, TypeError)):
+        WaitDeliveryCommit(
+            wait_id="wait", registration_id="registration", run_id="run", workflow_id="workflow",
+            definition_digest="definition", event_id="event", event_kind="signal",
+            event_digest="event-digest", result={"workflow_id": "workflow", "late": [value]},
+        )
+
+
+@pytest.mark.parametrize("failure", ["encode", "short-write"])
+def test_native_streaming_partial_write_never_publishes(tmp_path, monkeypatch, failure):
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+
+    store = _ImmutableValues(tmp_path / "values")
+    if failure == "encode":
+        def interrupted(self, value, _one_shot=False):
+            yield '{"prefix":'
+            raise ValueError("fixture interrupted encoding")
+        monkeypatch.setattr(json.JSONEncoder, "iterencode", interrupted)
+        expected_error = ValueError
+    else:
+        original = os.fdopen
+
+        class ShortWriter:
+            def __init__(self, output):
+                self.output = output
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.output.close()
+
+            def write(self, chunk):
+                return self.output.write(chunk[:-1])
+
+        monkeypatch.setattr(os, "fdopen", lambda fd, mode: ShortWriter(original(fd, mode)))
+        expected_error = OSError
+    with pytest.raises(expected_error):
+        store.put("registration", {"prefix": ["kept", "whole"]})
+    assert not [p for p in tmp_path.rglob("*") if p.is_file()]
+
+
 @pytest.mark.parametrize("size_mib", [4, 32, 128])
 async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, size_mib):
     """Real terminal commit, with the loaded public result outside the cost window."""

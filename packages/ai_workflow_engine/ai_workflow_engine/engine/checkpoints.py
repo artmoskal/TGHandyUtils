@@ -70,37 +70,46 @@ class _ImmutableValues:
         self.root = root
         self._written: set[tuple[str, str]] = set()
 
-    def _path(self, namespace: str, digest: str, *, create: bool = False) -> Path:
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise ValueError("invalid immutable native value digest")
+    def _directory(self, namespace: str, *, create: bool = False) -> Path:
         directory = self.root / hashlib.sha256(namespace.encode()).hexdigest()
         for component in (directory.absolute(), *directory.absolute().parents):
             if component.is_symlink():
                 raise ValueError("private native persistence refuses symlink paths")
         if create:
             _private_directory(directory)
-        return directory / digest
+        return directory
+
+    def _path(self, namespace: str, digest: str, *, create: bool = False) -> Path:
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("invalid immutable native value digest")
+        return self._directory(namespace, create=create) / digest
 
     def put(self, namespace: str, value: Any) -> str:
         assert_checkpoint_payload_safe(value)
-        encoded = _value_json(value)
-        digest = hashlib.sha256(encoded).hexdigest()
-        if (namespace, digest) in self._written:
-            # This process already durably published it. A cursor is still
-            # fenced independently; every actual read re-verifies the bytes.
-            return digest
-        path = self._path(namespace, digest, create=True)
-        if path.exists() or path.is_symlink():
-            self.get(namespace, digest)  # Existing/corrupt is never silently repaired.
-            self._written.add((namespace, digest))
-            return digest
-        fd, temporary = tempfile.mkstemp(prefix="value-", dir=path.parent)
+        directory = self._directory(namespace, create=True)
+        fd, temporary = tempfile.mkstemp(prefix="value-", dir=directory)
         try:
+            hasher = hashlib.sha256()
+            encoder = json.JSONEncoder(separators=(",", ":"), allow_nan=False)
             with os.fdopen(fd, "wb") as output:
-                if output.write(encoded) != len(encoded):
-                    raise OSError("short immutable value write; no manifest accepted")
-                output.flush()
-                os.fsync(output.fileno())
+                # Written chunks ARE the hashed chunks: no aggregate text/bytes
+                # buffer and no second encoding pass. Keep the existing wire.
+                for text in encoder.iterencode(value):
+                    encoded = text.encode("utf-8")
+                    if output.write(encoded) != len(encoded):
+                        raise OSError("short immutable value write; no manifest accepted")
+                    hasher.update(encoded)
+                digest = hasher.hexdigest()
+                path = self._path(namespace, digest)
+                if (namespace, digest) not in self._written and not path.exists() and not path.is_symlink():
+                    output.flush()
+                    os.fsync(output.fileno())
+            if (namespace, digest) in self._written:
+                return digest  # Actual reads still verify every published byte.
+            if path.exists() or path.is_symlink():
+                self.get(namespace, digest)  # Never silently repair an existing/corrupt value.
+                self._written.add((namespace, digest))
+                return digest
             try:
                 os.link(temporary, path)  # Publish once, never replace another writer.
             except FileExistsError:
