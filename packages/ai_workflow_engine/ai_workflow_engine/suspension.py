@@ -50,11 +50,10 @@ class SuspensionCoordinator:
         saved, snapshot = loaded
         # Validate both the stored snapshot and THIS public run request. Reusing a
         # run id alone cannot expose another input/goal/definition's registration.
-        journal.validate_loaded_snapshot(definition, snapshot, saved)
-        journal.validate_loaded_snapshot(definition, snapshot.model_copy(update={
+        journal.validate_loaded_snapshot(definition, snapshot, saved, additional_snapshots=(snapshot.model_copy(update={
             "goal": context.goal, "run_context": context.run_context,
             "node_outputs": {"__input__": payload},
-        }), saved)
+        }),))
         if (saved.status != "waiting" or not snapshot.durable_wait_id
                 or saved.data["cursor"] != {"node_id": snapshot.suspended_node, "position": "after"}
                 or snapshot.node_status.get(snapshot.suspended_node) != "requires_user_input"):

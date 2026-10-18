@@ -457,23 +457,33 @@ class CompiledProgressJournal:
         self.validate_loaded_snapshot(definition, snapshot, saved)
         return saved, committed
 
-    def validate_loaded_snapshot(self, definition: Any, snapshot: Any, saved: WorkflowCheckpoint) -> None:
+    def validate_loaded_snapshot(self, definition: Any, snapshot: Any, saved: WorkflowCheckpoint,
+                                 *, additional_snapshots: tuple[Any, ...] = ()) -> None:
         """Recheck fresh compact authority, never rematerialize the same bodies."""
         from pydantic import TypeAdapter
 
-        initial = snapshot.node_outputs.get("__input__", snapshot.payload)
-        expected = {
-            "definition_digest": definition.definition_digest(),
-            "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
-            "goal_id": snapshot.goal.goal_id,
-            "goal_digest": self._digest(snapshot.goal.model_dump(mode="json")),
-        }
+        expected_bindings = []
+        definition_digest = definition.definition_digest()
+        for candidate in (snapshot, *additional_snapshots):
+            initial = candidate.node_outputs.get("__input__", candidate.payload)
+            expected_bindings.append({
+                "definition_digest": definition_digest,
+                "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
+                "goal_id": candidate.goal.goal_id,
+                "goal_digest": self._digest(candidate.goal.model_dump(mode="json")),
+            })
+            if candidate.run_context.workflow_id != saved.workflow_id:
+                raise ValueError("native progress run/input/definition/goal binding changed")
+        # Re-read AFTER all candidate bindings have been computed. Both the
+        # supplied request and restored state must match this ONE fresh revision.
         current = self._manifest(snapshot.run_context.workflow_id)
         if (current is None or current.workflow_id != saved.workflow_id
                 or current.workflow_type != saved.workflow_type or current.step_index != saved.step_index
                 or current.metadata["content_sha256"] != saved.metadata["content_sha256"]):
             raise NativeProgressError("native progress revision changed during materialization; retry current progress")
-        if current.workflow_type != definition.workflow_id or any(current.data.get(k) != v for k, v in expected.items()):
+        if (current.workflow_type != definition.workflow_id
+                or any(current.data.get(key) != value
+                       for expected in expected_bindings for key, value in expected.items())):
             raise ValueError("native progress run/input/definition/goal binding changed")
 
     def remaining_limits(self, run_id: str, current: Any) -> Any:
@@ -515,7 +525,11 @@ class CompiledProgressJournal:
         a consumer-supplied cursor or an older prefix.
         """
         try:
-            saved, recovered = self.validate_snapshot(definition, snapshot)
+            loaded = self.load_snapshot(snapshot.run_context.workflow_id)
+            if loaded is None:
+                raise ValueError("native progress record missing; refusing continuation")
+            saved, recovered = loaded
+            self.validate_loaded_snapshot(definition, snapshot, saved, additional_snapshots=(recovered,))
             owner = saved.data.get("delivery") or {}
             if not owner or owner.get("wait_id") != delivery["wait_id"]:
                 return self._validate_accounting(snapshot, limits, saved, delivery, acknowledgement)
@@ -528,7 +542,6 @@ class CompiledProgressJournal:
                     f"unknown in-flight effects at {unsafe!r}; explicit capability safe_retry/"
                     "idempotent disposition is required before recovery", reason="unsafe_recovery",
                 )
-            self.validate_loaded_snapshot(definition, recovered, saved)
             if unknown:
                 from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
 
