@@ -1175,6 +1175,72 @@ async def test_native_registration_recovery_materializes_once_without_wire_round
     coordinator.get.assert_awaited_once_with("pending-wait")
 
 
+@pytest.mark.parametrize("mixed", [False, True])
+def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_path, monkeypatch, mixed):
+    """A standard typed wait answer must not force every plain slot through the guard."""
+    from pydantic import BaseModel
+    from ai_workflow_engine import MachineSnapshot
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    class Answer(BaseModel):
+        status: str = "answered"
+        data: object
+
+    definition, snapshot = _native_cpu_fixture(3)
+    snapshot.node_outputs["ordered"] = {"second": (1, 2), "first": float("nan")}
+    if mixed:
+        snapshot.node_outputs["wait"] = Answer(data={"items": [{"value": 4}]})
+    expected = snapshot.model_dump(mode="json")
+    expected_python = snapshot.model_dump(mode="python")
+    calls = []
+    dump = MachineSnapshot.model_dump
+
+    def measured(self, *args, **kwargs):
+        result = dump(self, *args, **kwargs)
+        calls.append((kwargs.get("mode", "python"), kwargs.get("include"), result))
+        return result
+
+    monkeypatch.setattr(MachineSnapshot, "model_dump", measured)
+    path = tmp_path / "progress.jsonl"
+    CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
+    assert calls and all(include is not None for _mode, include, _value in calls), [
+        (mode, include) for mode, include, _value in calls
+    ]
+    python_projections = [value for mode, _include, value in calls if mode == "python"]
+    if mixed:
+        assert python_projections == [{"node_outputs": {"wait": expected_python["node_outputs"]["wait"]}}]
+    else:
+        assert python_projections == []
+    # Every include projector must preserve the selected subtree, including order.
+    for mode, include, value in calls:
+        source = expected if mode == "json" else expected_python
+        for field, selected in value.items():
+            if isinstance(include, dict) and isinstance(include.get(field), dict):
+                selection = include[field]
+                if isinstance(selected, dict):
+                    assert list(selected) == [key for key in source[field] if key in selection]
+                    assert selected == {key: source[field][key] for key in selected}
+                else:
+                    assert selected == [source[field][index] for index in sorted(selection)]
+            else:
+                assert selected == source[field]
+    recovered = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
+    assert recovered.model_dump(mode="json") == expected
+    assert list(recovered.node_outputs["ordered"]) == ["second", "first"]
+
+
+def test_native_slot_proof_failure_cannot_make_a_later_alias_byte_safe(tmp_path):
+    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+    definition, snapshot = _native_cpu_fixture(2)
+    unsafe = {"nested": [b"must-not-be-laundered"]}
+    snapshot.node_outputs.update(first=unsafe, second=unsafe)
+    path = tmp_path / "progress.jsonl"
+    with pytest.raises(ValueError, match="raw bytes"):
+        CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
+    assert not path.exists()
+
+
 @pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
 def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, record_property, cost):
     """Content-free native-owner cost witness; cold readback must remain exact."""
