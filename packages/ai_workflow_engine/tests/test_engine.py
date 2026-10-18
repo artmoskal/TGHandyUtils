@@ -998,6 +998,8 @@ async def main():
     definition = graph.step("expired").build()
     builder.register_workflow(definition)
     engine = builder.build()
+    # Registration binds capability contracts into the actual definition.
+    definition = engine.workflows[definition.workflow_id]
     goal = WorkflowGoal(goal_id="composed-goal", workflow_type=definition.workflow_id,
                         objective="preserve accepted data through the real checkpoint owners", metadata={"run_id": "composed-run"})
     initial = {"items": []}
@@ -1008,7 +1010,8 @@ async def main():
     claimed = await coordinator.claim_event(handle.wait_id, event, registration_id=handle.registration_id, lease_until=now()+timedelta(seconds=600))
     assert claimed.kind == "claimed"
     delivery = {"wait_id": handle.wait_id, "event_id": event.event_id, "wait_version": claimed.claim.wait_version}
-    small = CompiledProgressJournal(store).load_snapshot(handle.run_id)[1]
+    registered, small = CompiledProgressJournal(store).load_snapshot(handle.run_id)
+    assert registered.data["definition_digest"] == definition.definition_digest()
     context = capability_context_for_goal(small.goal, workflow_id=handle.run_id)
     context = context.model_copy(update={"metadata": {**context.metadata, "wait_delivery": delivery}})
     summary = WorkflowUsageSummary(events=[WorkflowUsageEvent(event_id=f"event-{i}", node="node-33", provider="fixture", model="offline", operation="tool") for i in range(201)])
