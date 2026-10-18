@@ -1057,6 +1057,11 @@ async def main():
     emit(phase="cost_complete", edge="end", maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     engine.executor._suspension.build_snapshot = original_build
     expected = original_build(definition, "node-33", state, session)
+    # Existing native unpacking appends these ENGINE envelope fields. Preserve
+    # that baseline order, without sorting or normalizing any user-value keys.
+    for result in expected.node_results:
+        result["output"] = result.pop("output")
+    expected.usage["events"] = expected.usage.pop("events")
     # Compare the COMPLETE ordered wire bytes, but release the original state
     # before cold restoration. Holding two full oracles is not a product cost.
     expected_wire = hashlib.sha256(expected.model_dump_json().encode()).hexdigest()
