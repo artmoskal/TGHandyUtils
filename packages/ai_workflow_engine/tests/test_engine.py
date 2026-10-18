@@ -1457,7 +1457,7 @@ def test_native_slot_proof_failure_guards_each_later_model_alias(tmp_path, monke
     assert calls == [{"node_outputs": {"first": True}}, {"node_outputs": {"second": True}}]
 
 
-@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor", "metaclass"])
+@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor", "metaclass", "instance_getter", "dump_descriptor"])
 def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypatch, opaque):
     from pydantic import BaseModel, create_model, field_serializer
     from ai_workflow_engine import MachineSnapshot
@@ -1473,6 +1473,22 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
 
     class MetaOutput(BaseModel, metaclass=InstrumentedMeta):
         data: object
+
+    class AccessOutput(BaseModel):
+        data: object
+
+        def __getattribute__(self, name):
+            if name == "__pydantic_decorators__":
+                reads.append("instance getter")
+            return super().__getattribute__(name)
+
+    class DumpOutput(BaseModel):
+        data: object
+
+    class DumpDescriptor:
+        def __get__(self, instance, owner):
+            reads.append("dump descriptor")
+            return BaseModel.model_dump.__get__(instance, owner)
 
     class Serialized(BaseModel):
         data: object
@@ -1510,6 +1526,12 @@ def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypat
         snapshot.node_outputs["opaque"] = value
     elif opaque == "metaclass":
         snapshot.node_outputs["opaque"] = MetaOutput(data={"actual": [1, 2]})
+    elif opaque == "instance_getter":
+        snapshot.node_outputs["opaque"] = AccessOutput(data={"actual": [1, 2]})
+    elif opaque == "dump_descriptor":
+        value = DumpOutput(data={"actual": [1, 2]})
+        DumpOutput.model_dump = DumpDescriptor()
+        snapshot.node_outputs["opaque"] = value
     else:
         snapshot.node_outputs["opaque"] = (Serialized if opaque == "serializer" else Overridden)(data={"actual": [1, 2]})
     expected = snapshot.model_dump(mode="json")
