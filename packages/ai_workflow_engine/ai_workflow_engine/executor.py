@@ -586,7 +586,9 @@ class WorkflowExecutor:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
             journal = CompiledProgressJournal(self.checkpoint_store)
-            saved, _ = journal.validate_snapshot(definition, snapshot)
+            # This path needs restored progress, not a second live full machine.
+            # Drop the validated body's reference before dispatching any work.
+            saved = journal.validate_snapshot(definition, snapshot)[0]
             state["fanout_progress"] = saved.data.get("fanout_progress", {})
             state["pending_invocations"] = saved.data.get("pending_invocations", {})
             delivery = context.metadata.get("wait_delivery")

@@ -4805,7 +4805,7 @@ async def test_child_window_reaps_process_backed_descendant(tmp_path):
     )
     parent_script = (
         "import os,subprocess,sys,time; from pathlib import Path; "
-        "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2], sys.argv[3]]); "
+        "subprocess.Popen([sys.executable, '-S', '-c', sys.argv[1], sys.argv[2], sys.argv[3]]); "
         "Path(sys.argv[4]).write_text(str(os.getpid())); "
         "print('spawned', flush=True); time.sleep(30)"
     )
@@ -4834,6 +4834,9 @@ async def test_child_window_reaps_process_backed_descendant(tmp_path):
         ExternalProcessRequest(
             command=[
                 sys.executable,
+                # These two synthetic programs use ONLY stdlib. Do not spend
+                # their unchanged 0.5s containment window on site/.pth hooks.
+                "-S",
                 "-c",
                 parent_script,
                 child_script,
