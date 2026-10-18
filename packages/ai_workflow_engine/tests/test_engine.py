@@ -1615,12 +1615,13 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         "latest_reads": stats["progress_writes"] + 24,
         "coordinator_usage_read_bytes": event_count * 16384,
     }[cost]
-    # Two waits each cross capture, claimed preflight and executor restoration.
-    # Keep all raw reads/bytes above, bound the six required fresh-revision reads
+    # Two waits each cross capture, pre-claim preflight, post-claim recovery and
+    # executor restoration. Keep all raw reads/bytes above, bound those eight
+    # required fresh-revision reads
     # separately, and retain the old construction/write budget unchanged. This
     # cannot hide a repeated read inside validation: either extra or missing
     # checks fail the exact freshness count.
-    assert stats["fresh_binding_reads"] == 2 * 3, stats
+    assert stats["fresh_binding_reads"] == 2 * 4, stats
     checked_cost = stats[cost] - stats["fresh_binding_reads"] if cost == "latest_reads" else stats[cost]
     measured = {"cost": cost, "budget": budget, "checked_cost": checked_cost, **stats}
     print("native_cost_stats", json.dumps(measured, sort_keys=True))
