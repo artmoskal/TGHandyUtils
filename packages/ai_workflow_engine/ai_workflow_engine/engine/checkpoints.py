@@ -306,7 +306,8 @@ def _isolated_native_projection(value: Any, seen: set[int] | None = None) -> boo
     if kind in (type(None), bool, int, float, str):
         return True
     if kind not in (dict, list, tuple) and not _plain_native_model(kind):
-        if (not isinstance(value, BaseModel) or kind.__bases__ != (BaseModel,)
+        if (not isinstance(value, BaseModel) or type(kind) is not type(BaseModel)
+                or kind.__bases__ != (BaseModel,)
                 or kind.model_dump is not BaseModel.model_dump
                 or kind.__getattribute__ is not BaseModel.__getattribute__
                 or kind.__getattr__ is not BaseModel.__getattr__
