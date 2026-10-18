@@ -1906,6 +1906,17 @@ class _SelfUnequalFloat(float):
         return True
 
 
+class _PretendBuiltinFloatMeta(type):
+    def __eq__(cls, other):
+        return True
+
+    __hash__ = type.__hash__
+
+
+class _PretendBuiltinFloat(_FalseComparisonsFloat, metaclass=_PretendBuiltinFloatMeta):
+    pass
+
+
 @pytest.mark.parametrize("value", [
     None, True, -0.0, ("tuple", [1, 2]), "Ї→😀\n\"\\",
     {"z": [2, 1], "a": {1: "integer", None: "null", 2.5: "float"}},
@@ -1940,7 +1951,8 @@ def test_native_streaming_value_and_outcome_match_old_encoded_wire(tmp_path, val
 @pytest.mark.parametrize("value", [b"raw", bytearray(b"raw"), float("nan"),
                                   float("inf"), object(),
                                   _FalseComparisonsFloat("nan"),
-                                  _FalseComparisonsFloat("inf")])
+                                  _FalseComparisonsFloat("inf"),
+                                  _PretendBuiltinFloat("nan")])
 def test_native_streaming_refusal_publishes_no_body(tmp_path, value):
     from ai_workflow_engine import WaitDeliveryCommit
     from ai_workflow_engine.engine.checkpoints import _ImmutableValues
