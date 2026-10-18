@@ -308,9 +308,11 @@ def _isolated_native_projection(value: Any, seen: set[int] | None = None) -> boo
     if kind not in (dict, list, tuple) and not _plain_native_model(kind):
         if (not isinstance(value, BaseModel) or type(kind) is not type(BaseModel)
                 or kind.__bases__ != (BaseModel,)
-                or kind.model_dump is not BaseModel.model_dump
-                or kind.__getattribute__ is not BaseModel.__getattribute__
-                or kind.__getattr__ is not BaseModel.__getattr__
+                # Inspect namespace keys first: even a CLASS lookup can invoke
+                # a user descriptor. Direct models otherwise inherit BaseModel.
+                or any(name in kind.__dict__ for name in (
+                    "model_dump", "model_fields", "model_computed_fields",
+                    "__getattribute__", "__getattr__"))
                 or any(name in kind.__dict__ for name in kind.model_fields)
                 or kind.__private_attributes__ or kind.model_computed_fields
                 or _has_native_projection(kind.__pydantic_core_schema__)):
