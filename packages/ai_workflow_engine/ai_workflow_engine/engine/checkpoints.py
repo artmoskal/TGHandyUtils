@@ -720,7 +720,11 @@ class CompiledProgressJournal:
         # Check the typed values BEFORE encoding: a JSON string must not launder bytes.
         # Exact plain JSON needs no projection to establish byte-freedom. User
         # models retain the old Python projection, including excludes/serializers.
-        isolated = type(snapshot) is MachineSnapshot and _isolated_native_projection(snapshot)
+        isolated = (type(snapshot) is MachineSnapshot and _isolated_native_projection(snapshot)
+                    # Pydantic treats this literal legal slot name as an include
+                    # wildcard. Preserve it through the existing whole projection.
+                    and "__all__" not in snapshot.node_inputs
+                    and "__all__" not in snapshot.node_outputs)
         if isolated:
             for _field, include, value in _native_snapshot_slots(snapshot):
                 # A failed proof's seen set must never authorize a later alias.
