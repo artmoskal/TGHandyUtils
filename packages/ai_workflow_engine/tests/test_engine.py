@@ -987,7 +987,7 @@ async def main():
     builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now).with_checkpoint_store(store)
     builder.register_capability("entry", lambda c, p: Answer(status="pending", data=p), kind="human")
     builder.register_capability("identity", lambda c, p: p)
-    builder.register_capability("accept", lambda c, p: "accept")
+    builder.register_capability("accept", lambda c, p: "accept", kind="deterministic")
     builder.register_capability("expired", lambda c, p: None)
     graph = WorkflowBuilder("composed-record").wait("entry", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
     for index in range(34):
