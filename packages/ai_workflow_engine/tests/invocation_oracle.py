@@ -1209,6 +1209,7 @@ def public_surface_snapshot() -> dict[str, Any]:
             # B0 (v0.11.3): the human-node builder contract is sealed so future signature
             # drift (decorations added/removed/renamed) is a visible public delta.
             "WorkflowBuilder.human": _sig(pkg.WorkflowBuilder.human),
+            "WorkflowBuilder.plan": _sig(pkg.WorkflowBuilder.plan),
         },
         "schemas": schemas,
     }

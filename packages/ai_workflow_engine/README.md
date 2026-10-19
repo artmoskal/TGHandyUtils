@@ -5,14 +5,23 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.12` is the release candidate.**
-> `engine-v0.12.11` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.13` is the release candidate.**
+> `engine-v0.12.12` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.12.13 native mixed collection rounds.** `.plan(..., item_gate="accept_task")`
+> freezes an ordered `PlanArtifact` once, then runs its selected registered capabilities under
+> one shared concurrency bound. Explicit Continue restores that round and reuses only native
+> accepted task results; it does not recompile, trust forged terminal statuses, or turn technical
+> failures into successful work. Gap rounds retain original task/output/evidence associations.
+> Flat tasks use existing native progress, claims, per-task execution requests and accounting;
+> no new dispatcher, queue or store. Ordinary ungated `.plan` is unchanged. See the
+> [collection and recovery contract](docs/operations.md#declare-acceptance-and-recovery-not-a-consumer-scheduler).
 >
 > **v0.12.12 owned native result publication.** File-backed terminalization retains the
 > normalized defensive result directly until immutable publication, without an ephemeral deep
@@ -50,7 +59,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.12`, tools `0.7.11`, viewer `0.4.11`; tools/viewer changes are release
+> Candidate matrix: engine `0.12.13`, tools `0.7.12`, viewer `0.4.12`; tools/viewer changes are release
 > identity only so rebuilding under the new source epoch never changes bytes under an old version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
@@ -283,17 +292,17 @@ the packages their product needs. Building from source is a producer operation, 
 verification. The exact producer and consumer commands are in
 [`docs/operations.md`](docs/operations.md#release-artifacts-and-verification-v01211).
 The required pre-install door, once the candidate is published, is
-`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.12`.
+`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.13`.
 
 Candidate matrix:
 
 | Package | Install when |
 |---|---|
-| `ai-workflow-engine==0.12.12` | Always. Core builder, executor, memory, waits, observation writer. |
-| `ai-workflow-tools==0.7.11` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
-| `ai-workflow-viewer==0.4.11` | A developer or product service renders observation bundles. |
+| `ai-workflow-engine==0.12.13` | Always. Core builder, executor, memory, waits, observation writer. |
+| `ai-workflow-tools==0.7.12` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
+| `ai-workflow-viewer==0.4.12` | A developer or product service renders observation bundles. |
 
-Do not install this matrix until `engine-v0.12.12` is cut. Until then, consumers remain on their
+Do not install this matrix until `engine-v0.12.13` is cut. Until then, consumers remain on their
 verified prior release.
 
 Record the engine tag, source commit, and wheel SHA-256 in the consumer repository. A tag already

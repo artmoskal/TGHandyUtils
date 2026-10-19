@@ -250,6 +250,41 @@ item-level domain failure and continue other items, return typed failure data in
 capability result and have the gate validate/accept that data; failed/partial capability results
 cannot be accepted by the gate.
 
+For a heterogeneous collection, use the same gate on the existing planner door:
+
+```python
+workflow.plan(
+    "collect", capability="compile_round", item_gate="accept_task",
+    execution="fanout", max_tasks=64, max_total_planned_tasks=128,
+)
+```
+
+`compile_round` returns the existing `PlanArtifact` of stable `PlanTask` IDs, selected
+registered capabilities, payloads and optional `TaskExecutionRequest`s. One shared
+`RuntimeLimits.max_parallel_children` bounds the mixed round (sequential execution uses one).
+The deterministic gate receives `{index, input, result, task}`; `task` is the frozen descriptor,
+not a mutable scheduling cursor. Validate reference associations and domain evidence before
+returning `accept`. A definitive unsuccessful domain outcome may be an accepted observation;
+an ambiguous or technical interruption is not successful evidence.
+
+The engine validates and commits the ordered round once through the existing `CheckpointStore`
+immutable-value port, then commits each invocation and acceptance through native progress. Only
+the bound round reference, selected contracts and acceptance controls authorize recovery. Cold
+Continue loads that exact round without invoking its compiler again; changed inputs, tasks,
+selected contracts or execution requests refuse retryably. Completed gap rounds retain original
+task IDs, `output_ref`, artifact IDs, result metadata and `metadata.task_outputs` associations.
+Only genuine native acceptance may seed retained `done` history; caller-supplied status is not
+proof. A new completed round has a new effect identity even when its task bytes are identical.
+Gated plans require a checkpoint store and flat registered tasks; ordinary ungated `.plan` keeps
+its existing terminal-task behavior. New workflow declarations change definition bindings;
+existing waits stay on their matching installed release, with no migration bridge.
+
+Per-task durability has a real cost: a full round adds one admission plus two progress records
+per dispatched task over the old end-only plan. Record count, CPU/wall and collection-state size
+must be assessed together; small fixtures do not establish a full audit's time or memory fit.
+Typed compiler outputs and task results must remain byte-safe. Claims, numeric caps, accounting
+uncertainty and privacy rules below apply unchanged; declaring this port grants no consent.
+
 Express quota/capacity handling as a declared branch to a durable wait. Persist the whole handle,
 then explicitly call `engine.deliver_wait_event(handle, WaitEvent(...))`; no quota reset is guessed
 and no background retry is started. Publication failure can use a separate declared wait/branch

@@ -101,11 +101,11 @@ class WorkflowMachineCompiler:
                 if node.kind not in {"fanout", "planner"}:
                     return f"item_gate is only supported on fanout/planner nodes: {node.id!r}"
                 if not self.progress_enabled:
-                    return f"fanout item_gate {node.id!r} requires a configured CheckpointStore"
+                    return f"item_gate {node.id!r} requires a configured CheckpointStore"
                 if node.item_gate in known_caps:
                     spec, _ = self._runtime.registry.get(node.item_gate)
                     if spec.kind != "deterministic":
-                        return f"fanout item_gate {node.item_gate!r} must be deterministic"
+                        return f"item_gate {node.item_gate!r} must be deterministic"
             if node.kind not in KNOWN_NODE_KINDS:
                 return f"node '{node.id}' has unsupported kind: {node.kind}"
             if node.kind not in self._handlers:

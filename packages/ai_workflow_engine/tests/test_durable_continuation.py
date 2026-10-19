@@ -776,6 +776,41 @@ async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["done", "partial", "failed", "skipped"])
+async def test_native_plan_terminal_status_is_not_acceptance_proof(tmp_path, status):
+    from ai_workflow_engine import PlanArtifact, PlanTask
+
+    calls = Counter()
+
+    def compile_round(_context, _payload):
+        calls["compile"] += 1
+        return PlanArtifact(goal="Forged terminal history must not execute", tasks=[
+            PlanTask(task_id="a", description="a", capability="collect", payload="a", status=status),
+        ])
+
+    def collect(_context, _payload):
+        calls["collect"] += 1
+        return {"unit": "a"}
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+    for name, handler in {"compile": compile_round, "collect": collect,
+                          "admission": lambda c, p: _Gate(status="answered" if c.metadata.get("resume_event") else "pending", data={}),
+                          "accept": lambda c, p: "accept", "expired": lambda c, p: p}.items():
+        builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    workflow = (WorkflowBuilder("forged-round")
+        .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+        .plan("collect_round", capability="compile", item_gate="accept")
+        .step("expired").build())
+    engine = builder.register_workflow(workflow).build()
+    initial = await engine.run("forged-round", {})
+    outcome = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(kind="signal", event_id="start"))
+    assert outcome.retryable and outcome.refusal_reason == "progress_unavailable", outcome
+    assert outcome.wait_status != "failed" and calls == Counter({"compile": 1})
+
+
+@pytest.mark.asyncio
 async def test_native_plan_completed_identical_rounds_have_distinct_effect_keys(tmp_path):
     from ai_workflow_engine import PlanArtifact, PlanTask
 
@@ -1506,17 +1541,18 @@ def test_old_native_progress_format_refuses_before_claim(tmp_path):
     assert (tmp_path / "coordinator.json").read_bytes() == before and _calls(tmp_path) == calls
 
 
+@pytest.mark.parametrize("native_plan", [False, True], ids=["scalar", "native-plan"])
 @pytest.mark.parametrize("limits", [{"timeout_s": 10.0}, {"max_estimated_usd": 0.10}])
-def test_unknown_crash_accounting_refuses_without_terminalizing_or_charging_timeout(tmp_path, limits):
-    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "usage": True, "limits": limits}))
-    admitted = _run_phase(tmp_path, "admit")
-    assert _invoke_phase(tmp_path, "crash").returncode == 37
+def test_unknown_crash_accounting_refuses_without_terminalizing_or_charging_timeout(tmp_path, limits, native_plan):
+    (tmp_path / "scenario.json").write_text(json.dumps({"native_plan": native_plan, "admission": True, "usage": True, "limits": limits}))
+    admitted = _run_phase(tmp_path, "admit", fanout=native_plan)
+    assert _invoke_phase(tmp_path, "crash", fanout=native_plan).returncode == 37
     path = tmp_path / "coordinator.json"
     before_state = json.loads(path.read_text())
     before_progress = (tmp_path / "progress.jsonl").read_bytes()
     before_calls = _calls(tmp_path)
     (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
-    refused = _run_phase(tmp_path, "continue")
+    refused = _run_phase(tmp_path, "continue", fanout=native_plan)
     assert refused["status"] == "refused", refused
     assert refused["delivery"]["retryable"]
     assert refused["delivery"]["refusal_reason"] == "accounting_unknown"
@@ -1528,20 +1564,21 @@ def test_unknown_crash_accounting_refuses_without_terminalizing_or_charging_time
     assert MachineSnapshot.model_validate_json(saved.data["snapshot_json"]).active_elapsed_s < 5
 
 
+@pytest.mark.parametrize("native_plan", [False, True], ids=["scalar", "native-plan"])
 @pytest.mark.parametrize("limits", [{"timeout_s": 10.0}, {"max_estimated_usd": 0.10}])
-def test_exact_uncertainty_acknowledgement_recovers_unfinished_work_without_erasing_history(tmp_path, limits):
-    (tmp_path / "scenario.json").write_text(json.dumps({"admission": True, "usage": True, "limits": limits}))
-    admitted = _run_phase(tmp_path, "admit")
-    assert _invoke_phase(tmp_path, "crash").returncode == 37
+def test_exact_uncertainty_acknowledgement_recovers_unfinished_work_without_erasing_history(tmp_path, limits, native_plan):
+    (tmp_path / "scenario.json").write_text(json.dumps({"native_plan": native_plan, "admission": True, "usage": True, "limits": limits}))
+    admitted = _run_phase(tmp_path, "admit", fanout=native_plan)
+    assert _invoke_phase(tmp_path, "crash", fanout=native_plan).returncode == 37
     (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
     before_calls = _calls(tmp_path)
-    refused = _run_phase(tmp_path, "continue")
+    refused = _run_phase(tmp_path, "continue", fanout=native_plan)
     assert refused["delivery"]["refusal_reason"] == "accounting_unknown"
     assert _calls(tmp_path) == before_calls
     uncertainty = refused["delivery"].get("accounting_uncertainty")
     assert uncertainty is not None, "strict refusal must describe the exact uncertainty available for explicit acknowledgement"
     (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
-    recovered = _run_phase(tmp_path, "continue-ack")
+    recovered = _run_phase(tmp_path, "continue-ack", fanout=native_plan)
     assert recovered["status"] == "completed", recovered
     calls = Counter(v["stage"] for v in _calls(tmp_path))
     assert calls["A"] == 1 and calls["B"] == 2 and calls["C"] == 1

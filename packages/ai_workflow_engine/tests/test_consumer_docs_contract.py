@@ -22,6 +22,19 @@ MAGEQA_DOC = (PACKAGE_ROOT / "docs" / "mageqa-handoff.md").read_text(encoding="u
 README = (PACKAGE_ROOT / "README.md").read_text(encoding="utf-8")
 
 
+def test_documented_native_plan_gate_uses_the_real_existing_plan_door():
+    from ai_workflow_engine import WorkflowBuilder
+
+    signature = inspect.signature(WorkflowBuilder.plan)
+    assert signature.parameters["item_gate"].default is None
+    assert signature.parameters["item_gate"].kind is inspect.Parameter.KEYWORD_ONLY
+    operations = (PACKAGE_ROOT / "docs/operations.md").read_text(encoding="utf-8")
+    for contract in ("PlanArtifact", "PlanTask", "TaskExecutionRequest", "{index, input, result, task}",
+                     "max_parallel_children", "without invoking its compiler again", "reference associations"):
+        assert contract in operations
+    assert '.plan(..., item_gate="accept_task")' in README
+
+
 def test_documented_conformance_kit_import_is_real():
     """The handoff's exact import path must work — a Redis adapter author copies it."""
 

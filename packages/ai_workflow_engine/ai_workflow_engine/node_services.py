@@ -123,7 +123,7 @@ class NodeExecutionServices(Protocol):
         *,
         max_parallel: int,
         definition: Optional[WorkflowDefinition] = None,
-    ) -> list[CapabilityResult]: ...
+    ) -> list[CapabilityResult] | list[tuple[int, CapabilityResult]]: ...
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
@@ -355,6 +355,10 @@ class ExecutorNodeServices:
         progress[node.id] = entry
         state.setdefault("node_inputs", {})[node.id] = payload
         state["plan_artifact"] = plan
+        # The same fenced commit publishes the completed compiler's exact output
+        # and settles its invocation. A later task crash must not classify that
+        # already committed compiler as an unknown effect or replay it.
+        state.setdefault("pending_invocations", {}).pop(f"{node.id}:None", None)
         # Value publication precedes the fenced manifest. An orphan ref is not a round.
         self.record_progress(definition, node, state, position="before")
         return plan
@@ -564,7 +568,7 @@ class ExecutorNodeServices:
         *,
         max_parallel: int,
         definition: Optional[WorkflowDefinition] = None,
-    ) -> list[CapabilityResult]:
+    ) -> list[CapabilityResult] | list[tuple[int, CapabilityResult]]:
         """Run fanout items concurrently while every item crosses the bound node door."""
 
         async def invoke_call(unit: Any, index: int) -> CapabilityResult:
