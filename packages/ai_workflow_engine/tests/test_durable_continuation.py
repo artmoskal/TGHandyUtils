@@ -135,22 +135,22 @@ async def test_native_plan_gate_continues_only_unaccepted_mixed_tasks(tmp_path, 
     engine = build()
     initial = await engine.run("native-mixed-plan", {"immutable": "input"})
     assert initial.status == "requires_user_input" and calls == Counter()
-    first = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(event_id="start", payload={"start": True}))
+    first = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(kind="signal", event_id="start", payload={"start": True}))
     assert calls == Counter({"compile": 1, "a": 1, "b": 1})
     assert peak == 2
     if definitive:
-        assert first.status == "executed", first
-        plan = PlanArtifact.model_validate(first.result["output"])
+        assert first.kind == "executed" and first.run_result.status == "completed", first
+        plan = PlanArtifact.model_validate(first.run_result.output)
         assert plan.metadata["task_outputs"]["collect.b"]["domain_status"] == "unreachable"
         assert plan.metadata["task_outputs"]["collect.b"]["failure"] == "definitive"
     else:
-        assert first.status == "executed" and first.result["status"] == "requires_user_input", first
-        handle = WaitHandle.model_validate(first.result["wait_handle"])
+        assert first.kind == "executed" and first.run_result.status == "requires_user_input", first
+        handle = first.run_result.wait_handle
         available = True
-        resumed = await build().deliver_wait_event(handle, WaitEvent(event_id="continue", payload={"continue": True}))
-        assert resumed.status == "executed" and resumed.result["status"] == "completed", resumed
+        resumed = await build().deliver_wait_event(handle, WaitEvent(kind="signal", event_id="continue", payload={"continue": True}))
+        assert resumed.kind == "executed" and resumed.run_result.status == "completed", resumed
         assert calls == Counter({"compile": 1, "a": 1, "b": 2})
-        plan = PlanArtifact.model_validate(resumed.result["output"])
+        plan = PlanArtifact.model_validate(resumed.run_result.output)
     assert plan.metadata["round"] == "round-0" and plan.metadata["selection"] == "exact"
     assert [(task.task_id, task.capability, task.status) for task in plan.tasks] == [
         ("a", "cap_a", "done"), ("b", "cap_b", "done"),

@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, Tuple, runtime_checkable
 
 from pydantic import TypeAdapter
@@ -31,12 +31,21 @@ from ai_workflow_engine.engine.capabilities import CapabilityCall, gather_capabi
 from ai_workflow_engine.model_binding import model_profile_scope
 from ai_workflow_engine.usage_events import capture_usage_events
 from ai_workflow_engine.models import CapabilityContext, CapabilityResult, WorkflowTraceEvent
-from ai_workflow_engine.planning import PlanArtifact, render_plan
+from ai_workflow_engine.planning import PlanArtifact, PlanTask, render_plan
 from ai_workflow_engine.workflow import (
     WorkflowDefinition,
     WorkflowNode,
     render_machine_card,
 )
+
+
+@dataclass(frozen=True)
+class _BoundPlanCall:
+    """Private native attribution; the handler still receives its original payload."""
+
+    call: CapabilityCall
+    task: PlanTask
+    round_digest: str
 
 
 @runtime_checkable
@@ -102,18 +111,23 @@ class NodeExecutionServices(Protocol):
         attempt: int = 1,
         definition: Optional[WorkflowDefinition] = None,
         fanout_item_index: Optional[int] = None,
+        work_binding: Optional[str] = None,
     ) -> CapabilityResult: ...
 
     async def gather_bound(
         self,
         node: WorkflowNode,
-        calls: list[CapabilityCall],
+        calls: list[Any],
         context: CapabilityContext,
         state: Dict[str, Any],
         *,
         max_parallel: int,
         definition: Optional[WorkflowDefinition] = None,
     ) -> list[CapabilityResult]: ...
+
+    def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
+                    context: CapabilityContext, state: Dict[str, Any], payload: Any,
+                    *, plan: Any = None) -> Any: ...
 
     def context_for_node(
         self,
@@ -239,6 +253,108 @@ class ExecutorNodeServices:
         self.scheduling: NodeSchedulingServices = scheduling or NodeSchedulingRuntime()
         self._progress_recorder = progress_recorder
         self.progress_enabled = False
+        self._progress_store = None
+
+    def set_checkpoint_store(self, store: Any) -> None:
+        self._progress_store = store
+        self.progress_enabled = store is not None
+
+    @staticmethod
+    def _native_digest(value: Any) -> str:
+        from ai_workflow_engine.byte_safety import assert_byte_safe
+
+        assert_byte_safe(value, mode="persist", path="native_plan.binding")
+        return hashlib.sha256(TypeAdapter(Any).dump_json(value)).hexdigest()
+
+    def _plan_contracts(self, plan: Any, node: WorkflowNode) -> dict[str, str]:
+        from ai_workflow_engine.model_binding import capability_contract_fingerprint
+
+        names = {task.capability for task in plan.tasks} | {node.item_gate}
+        return {name: capability_contract_fingerprint(self._runtime.registry, name)
+                for name in sorted(names)}
+
+    def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
+                    context: CapabilityContext, state: Dict[str, Any], payload: Any,
+                    *, plan: Any = None) -> Any:
+        """Admit or restore one immutable round through the existing native value port."""
+        from ai_workflow_engine.byte_safety import assert_byte_safe
+        from ai_workflow_engine.engine.checkpoints import NativeProgressError
+        from ai_workflow_engine.planning import PlanArtifact
+
+        if self._progress_store is None:
+            raise NativeProgressError("gated plan requires a configured CheckpointStore")
+        progress = state.setdefault("fanout_progress", {})
+        previous = progress.get(node.id)
+        run_id = context.run_context.workflow_id
+        if plan is None:
+            if previous is None or previous.get("phase") == "completed":
+                return None
+            try:
+                frozen = self._progress_store.load_value(run_id, previous["plan_ref"])
+                restored = PlanArtifact.model_validate(frozen["plan"])
+                if (previous.get("kind") != "plan"
+                        or previous["input_digest"] != self._native_digest(frozen)
+                        or frozen["contracts"] != self._plan_contracts(restored, node)
+                        or frozen["execution_bindings"] != definition.execution_bindings):
+                    raise ValueError("native plan round/selected capability binding changed")
+                # A declared input slot must still hold the exact input. A wait response
+                # is control, not a replacement for an implicit running-payload input.
+                source = payload if node.input_key else state.get("node_inputs", {}).get(node.id)
+                if frozen["source_digest"] != self._native_digest(source):
+                    raise ValueError("native plan round input changed")
+                if isinstance(payload, (PlanArtifact, dict)):
+                    raw = payload.model_dump(mode="json") if isinstance(payload, PlanArtifact) else payload
+                    if "plan_version" in raw and "tasks" in raw and self._native_digest(raw) != self._native_digest(frozen["plan"]):
+                        raise ValueError("native plan replacement is not Continue")
+                return restored
+            except (KeyError, ValueError, TypeError, OSError) as error:
+                raise NativeProgressError(f"native plan unavailable/binding mismatch: {error}") from error
+
+        assert_byte_safe(plan.model_dump(mode="python"), mode="persist", path="native_plan.plan")
+        normalized = json.loads(plan.model_dump_json())
+        plan = PlanArtifact.model_validate(normalized)
+        frozen = {"plan": normalized, "source_digest": self._native_digest(payload),
+                  "contracts": self._plan_contracts(plan, node),
+                  "execution_bindings": definition.execution_bindings}
+        accepted: dict[str, Any] = {}
+        # Only genuine native acceptance may seed retained history in a NEW round.
+        # A caller/compiler writing status=done is not evidence that work ran.
+        proofs: dict[str, tuple[PlanTask, Any, str, str]] = {}
+        for origin, entry in progress.items():
+            if entry.get("kind") != "plan" or entry.get("phase") != "completed":
+                continue
+            body = self._progress_store.load_value(run_id, entry["plan_ref"])
+            prior = PlanArtifact.model_validate(body["plan"])
+            for key, result in entry["accepted"].items():
+                task = prior.tasks[int(key)]
+                proofs[task.task_id] = (task, result, origin, body["contracts"][task.capability])
+        for index, task in enumerate(plan.tasks):
+            if task.status == "pending":
+                continue
+            proof = proofs.get(task.task_id)
+            selected = task.model_dump(mode="json", include={"task_id", "description", "capability", "payload", "execution"})
+            if (task.status != "done" or proof is None
+                    or selected != proof[0].model_dump(mode="json", include=set(selected))):
+                raise NativeProgressError("gated plan cannot import unaccepted terminal tasks")
+            prior, result, origin, contract = proof
+            expected_ref = (prior.output_ref if prior.status == "done" else
+                            f"{origin}.{task.task_id}" if result.get("output") is not None else None)
+            if (task.output_ref != expected_ref or task.error is not None
+                    or task.artifact_refs != [artifact["artifact_id"] for artifact in result.get("artifacts", [])]
+                    or task.result_metadata != result.get("metadata", {})
+                    or contract != frozen["contracts"][task.capability]
+                    or (expected_ref is not None and plan.metadata.get("task_outputs", {}).get(expected_ref) != result.get("output"))):
+                raise NativeProgressError("gated plan accepted history/evidence binding changed")
+            accepted[str(index)] = proof[1]
+        entry = {"kind": "plan", "input_digest": self._native_digest(frozen),
+                 "plan_ref": self._progress_store.put_value(run_id, frozen),
+                 "accepted": accepted, "phase": "running"}
+        progress[node.id] = entry
+        state.setdefault("node_inputs", {})[node.id] = payload
+        state["plan_artifact"] = plan
+        # Value publication precedes the fenced manifest. An orphan ref is not a round.
+        self.record_progress(definition, node, state, position="before")
+        return plan
 
     def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str, usage_only: bool = False) -> None:
         if self._progress_recorder is not None:
@@ -340,6 +456,7 @@ class ExecutorNodeServices:
         attempt: int = 1,
         definition: Optional[WorkflowDefinition] = None,
         fanout_item_index: Optional[int] = None,
+        work_binding: Optional[str] = None,
     ) -> CapabilityResult:
         context = self.context_for_node(node, context, state, definition=definition)
         pending_key = None
@@ -347,7 +464,7 @@ class ExecutorNodeServices:
             from ai_workflow_engine.byte_safety import assert_byte_safe
 
             assert_byte_safe(payload, mode="persist", path="native_progress.invocation")
-            input_digest = hashlib.sha256(TypeAdapter(Any).dump_json(payload)).hexdigest()
+            input_digest = work_binding or hashlib.sha256(TypeAdapter(Any).dump_json(payload)).hexdigest()
             # Stable logical work identity, NOT an attempt counter. A repeated
             # action with the same input must retain its idempotency key; a new
             # action must declare a different input/work identity.
@@ -438,7 +555,7 @@ class ExecutorNodeServices:
     async def gather_bound(
         self,
         node: WorkflowNode,
-        calls: list[CapabilityCall],
+        calls: list[Any],
         context: CapabilityContext,
         state: Dict[str, Any],
         *,
@@ -447,16 +564,25 @@ class ExecutorNodeServices:
     ) -> list[CapabilityResult]:
         """Run fanout items concurrently while every item crosses the bound node door."""
 
-        async def invoke_call(call: CapabilityCall, index: int) -> CapabilityResult:
+        async def invoke_call(unit: Any, index: int) -> CapabilityResult:
+            call = unit.call if isinstance(unit, _BoundPlanCall) else unit
+            unit_context = context
+            binding = None
+            if isinstance(unit, _BoundPlanCall):
+                unit_context = self.context_for_node(node, context, state, plan=state.get("plan_artifact"))
+                if unit.task.execution is not None:
+                    unit_context = unit_context.model_copy(update={"execution_request": unit.task.execution})
+                binding = self._native_digest({"round": unit.round_digest, "task": unit.task.model_dump(mode="json")})
             return await self.invoke_bound(
                 node,
                 call.name,
                 call.payload,
-                context,
+                unit_context,
                 state,
                 attempt=call.attempt,
                 definition=definition,
                 fanout_item_index=index,
+                work_binding=binding,
             )
 
         if not node.item_gate:
@@ -465,12 +591,17 @@ class ExecutorNodeServices:
             )
         if definition is None:
             raise ValueError("durable fanout requires its native workflow definition")
-        encoded = TypeAdapter(Any).dump_json([call.payload for call in calls])
-        input_digest = hashlib.sha256(json.dumps(
-            json.loads(encoded), sort_keys=True, separators=(",", ":"), allow_nan=False,
-        ).encode()).hexdigest()
         progress = state.setdefault("fanout_progress", {})
         previous = progress.get(node.id)
+        if node.kind == "planner":
+            if previous is None or previous.get("kind") != "plan":
+                raise ValueError("gated plan must admit its frozen round before dispatch")
+            input_digest = previous["input_digest"]
+        else:
+            encoded = TypeAdapter(Any).dump_json([call.payload for call in calls])
+            input_digest = hashlib.sha256(json.dumps(
+                json.loads(encoded), sort_keys=True, separators=(",", ":"), allow_nan=False,
+            ).encode()).hexdigest()
         if previous is not None and previous.get("phase") != "completed":
             if previous.get("input_digest") != input_digest:
                 raise ValueError("durable fanout input changed during continuation")
@@ -485,9 +616,14 @@ class ExecutorNodeServices:
         dispositions: dict[int, str] = {}
 
         async def accept_result(index: int, result: CapabilityResult) -> bool:
+            unit = calls[index]
+            call = unit.call if isinstance(unit, _BoundPlanCall) else unit
+            gate_input = {"index": index, "input": call.payload, "result": result.model_dump()}
+            if isinstance(unit, _BoundPlanCall):
+                gate_input["task"] = unit.task.model_dump(mode="json")
             gate = await self._runtime.invoke(
                 node.item_gate,
-                {"index": index, "input": calls[index].payload, "result": result.model_dump()},
+                gate_input,
                 context,
             )
             if gate.status != "accepted" or not isinstance(gate.output, str) or gate.output not in {"accept", "interrupt", "reject"}:
@@ -500,6 +636,9 @@ class ExecutorNodeServices:
                 result.error = "fanout item_gate cannot accept failed or partial work"
             dispositions[index] = disposition
             if disposition == "accept":
+                from ai_workflow_engine.byte_safety import assert_byte_safe
+
+                assert_byte_safe(result, mode="persist", path="native_progress.accepted")
                 accepted[str(index)] = result.model_dump(mode="json")
             else:
                 entry["phase"] = "interrupted" if disposition == "interrupt" else "rejected"
@@ -521,11 +660,13 @@ class ExecutorNodeServices:
         # Preserve input-order association even when a sibling finishes after an
         # interrupt. The output remains typed work data; only accepted results cache.
         indexes = sorted(set(cached) | set(dispositions))
-        return [
+        associated = [
+            (index,
             result.model_copy(update={"status": "partial" if dispositions[index] == "interrupt" else "failed"})
-            if dispositions.get(index) in {"interrupt", "reject"} else result
+            if dispositions.get(index) in {"interrupt", "reject"} else result)
             for index, result in zip(indexes, results)
         ]
+        return associated if node.kind == "planner" else [result for _, result in associated]
 
     def context_for_node(
         self,

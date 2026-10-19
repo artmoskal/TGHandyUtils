@@ -294,7 +294,7 @@ class WorkflowExecutor:
     def checkpoint_store(self, store: Any) -> None:
         self._checkpoint_store = store
         self._compiler.progress_enabled = store is not None
-        self._node_services.progress_enabled = store is not None
+        self._node_services.set_checkpoint_store(store)
         self._suspension.checkpoint_store = store
 
     @property

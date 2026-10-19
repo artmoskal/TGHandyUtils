@@ -98,8 +98,8 @@ class WorkflowMachineCompiler:
         known_caps = set(self._runtime.registry.names())
         for node in definition.nodes:
             if node.item_gate:
-                if node.kind != "fanout":
-                    return f"item_gate is only supported on fanout nodes: {node.id!r}"
+                if node.kind not in {"fanout", "planner"}:
+                    return f"item_gate is only supported on fanout/planner nodes: {node.id!r}"
                 if not self.progress_enabled:
                     return f"fanout item_gate {node.id!r} requires a configured CheckpointStore"
                 if node.item_gate in known_caps:
@@ -178,6 +178,8 @@ class WorkflowMachineCompiler:
         capabilities: List[str] = []
         if node.kind in ("step", "human", "planner"):
             capabilities.append(node.capability or node.id)
+            if node.kind == "planner" and node.item_gate:
+                capabilities.append(node.item_gate)
         elif node.kind == "branch":
             capabilities.append(node.decider or node.capability or node.id)
         elif node.kind == "fanout":

@@ -24,7 +24,8 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
         payload = services.node_input(state, node)
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
 
-        resume_plan = _coerce_plan_artifact(payload)
+        frozen_plan = services.native_plan(definition, node, context, state, payload) if node.item_gate else None
+        resume_plan = frozen_plan or _coerce_plan_artifact(payload)
         if resume_plan is None:
             planner_result = await services.invoke_bound(
                 node, planner_capability, payload, context, state, attempt=attempt
@@ -79,12 +80,17 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             update["plan_artifact"] = plan
             return update
 
-        executed_plan, task_outputs, task_artifacts, task_failures = await _execute_plan(services, 
-            node=node,
-            plan=plan,
-            context=context,
-            state=state,
-        )
+        if node.item_gate:
+            if frozen_plan is None:
+                plan = services.native_plan(definition, node, context, state, payload, plan=plan)
+            state["plan_artifact"] = plan
+            executed_plan, task_outputs, task_artifacts, task_failures = await _execute_gated_plan(
+                services, definition=definition, node=node, plan=plan, context=context, state=state,
+            )
+        else:
+            executed_plan, task_outputs, task_artifacts, task_failures = await _execute_plan(services,
+                node=node, plan=plan, context=context, state=state,
+            )
         if task_outputs:
             retained_outputs = _merge_task_outputs(
                 executed_plan.metadata.get("task_outputs"), task_outputs
@@ -125,6 +131,8 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
         node_outputs.update(task_outputs)
         update["node_outputs"] = node_outputs
         update["plan_artifact"] = executed_plan
+        if node.item_gate:
+            update["fanout_progress"] = state["fanout_progress"]
         update[RUNNING_PAYLOAD] = executed_plan
         return update
 
@@ -222,6 +230,8 @@ def _validate_plan(
     errors: list[str] = []
     if len(plan.tasks) > node.max_tasks:
         errors.append(f"plan has {len(plan.tasks)} tasks, exceeds max_tasks={node.max_tasks}")
+    if node.item_gate and sum(task.status == "pending" for task in plan.tasks) > node.max_total_planned_tasks:
+        errors.append(f"gated plan exceeds max_total_planned_tasks={node.max_total_planned_tasks}")
     seen: set[str] = set()
     allowed = set(context.plan.safety.allowed_side_effects) if context.plan is not None else set()
     for index, task in enumerate(plan.tasks):
@@ -239,6 +249,8 @@ def _validate_plan(
         if task.capability == (node.capability or node.id):
             errors.append(f"task '{label}' cannot call its planner capability '{task.capability}'")
         elif spec.is_planner:
+            if node.item_gate:
+                errors.append(f"gated plan task '{label}' must be a flat registered capability")
             # Typed marker only (R3 clean v0.9 — metadata/handler reads removed).
             # Bounded recursion: planner-bound tasks are legal ONLY while depth budget remains
             # (pre-set max_plan_depth=1 keeps plans flat unless a node opts in explicitly).
@@ -254,6 +266,40 @@ def _validate_plan(
                 f"{', '.join(denied)}"
             )
     return errors
+
+
+async def _execute_gated_plan(services, *, definition, node, plan, context, state):
+    """PlanTask is a public result; native acceptance, not task status, owns reuse."""
+    import json
+    from pydantic import TypeAdapter
+    from ai_workflow_engine.engine.capabilities import CapabilityCall
+    from ai_workflow_engine.node_services import _BoundPlanCall
+
+    binding = state["fanout_progress"][node.id]["input_digest"]
+    calls = [_BoundPlanCall(
+        CapabilityCall(task.capability, json.loads(TypeAdapter(Any).dump_json(task.payload))),
+        task, binding,
+    ) for task in plan.tasks]
+    limit = (node.max_parallel if node.max_parallel is not None else
+             context.limits.max_parallel_children if context.limits is not None else
+             _DEFAULT_LIMITS.max_parallel_children) if node.execution == "fanout" else 1
+    results = await services.gather_bound(
+        node, calls, context, state, max_parallel=limit, definition=definition,
+    )
+    tasks = list(plan.tasks)
+    task_outputs, artifacts, failures = {}, [], []
+    for index, result in results:
+        # Prior-round accepted history retains its original output_ref and evidence.
+        if tasks[index].status == "done":
+            continue
+        finished, output_key = _finish_plan_task(node, tasks[index], result)
+        tasks[index] = finished
+        if output_key and result.output is not None:
+            task_outputs[output_key] = result.output
+        artifacts.extend(result.artifacts)
+        _record_finished_task(services, node, finished, failures)
+    return plan.model_copy(update={"tasks": tasks}), task_outputs, artifacts, failures
+
 
 async def _execute_plan(
     services,

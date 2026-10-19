@@ -37,6 +37,20 @@ def current_model_profile() -> Optional[ModelProfile]:
     return _ACTIVE_MODEL_PROFILE.get()
 
 
+def capability_contract_fingerprint(registry: Any, name: str) -> str:
+    """The same declared worker contract for static nodes and frozen plan units."""
+    import hashlib
+    import json
+
+    spec, _ = registry.get(name)
+    contract = spec.model_dump(mode="json")
+    contract["input_schema"] = spec.input_model.model_json_schema() if spec.input_model else None
+    contract["output_schema"] = spec.output_model.model_json_schema() if spec.output_model else None
+    return hashlib.sha256(json.dumps(
+        contract, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode("utf-8")).hexdigest()
+
+
 def execution_binding_fingerprints(
     definition: Any,
     profiles: Mapping[str, ModelProfile],
@@ -75,11 +89,7 @@ def execution_binding_fingerprints(
                 for name in WorkflowMachineCompiler._required_capabilities(node):
                     if name not in registry.names():
                         continue  # normal preflight owns the missing-capability error
-                    spec, _ = registry.get(name)
-                    contract = spec.model_dump(mode="json")
-                    contract["input_schema"] = spec.input_model.model_json_schema() if spec.input_model else None
-                    contract["output_schema"] = spec.output_model.model_json_schema() if spec.output_model else None
-                    bindings[f"capability:{machine.workflow_id}:{name}"] = fingerprint(contract)
+                    bindings[f"capability:{machine.workflow_id}:{name}"] = capability_contract_fingerprint(registry, name)
             if node.model_profile:
                 selected = profiles.get(node.model_profile)
                 if selected is None:
