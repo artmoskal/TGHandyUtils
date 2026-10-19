@@ -437,7 +437,9 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
             name=name, kind="deterministic" if name == "accept_item" else (
                 "external" if options.get("worker_kind") and name in {"A", "B", "C", "item"} else "tool"
             ),
-            recovery="never" if options.get("unsafe") == name else "idempotent" if options.get("idempotent") == name else "safe_retry",
+            recovery=(options.get("compiler_recovery", "safe_retry") if name == "compile" else
+                      "never" if options.get("unsafe") == name else
+                      "idempotent" if options.get("idempotent") == name else "safe_retry"),
             metered=options.get("usage", False) and name in {"A", "B", "C", "item"},
             metadata={"revision": options.get("unit_revision", {}).get(name, options.get("contract_revision", "v1"))},
         ), asynchronous)
@@ -662,6 +664,19 @@ def test_native_plan_idempotent_effect_key_survives_real_cold_recovery(tmp_path)
     assert json.loads((tmp_path / "idempotent-effect.json").read_text()) == {
         "work_id": effects[0]["work_id"], "mutations": 1,
     }
+
+
+def test_native_plan_committed_round_settles_completed_compiler_before_task_loss(tmp_path):
+    _native_plan_options(tmp_path, admission=True, compiler_recovery="never")
+    _run_phase(tmp_path, "admit", fanout=True)
+    crashed = _invoke_phase(tmp_path, "crash-after-A", fanout=True)
+    assert crashed.returncode == 38, crashed.stdout + crashed.stderr
+    saved = _progress(tmp_path, tmp_path.name)
+    assert "units:None" not in saved.data["pending_invocations"], "committed round proves compiler completed"
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "completed", result
+    assert Counter(c["stage"] for c in _calls(tmp_path))["compile"] == 1
 
 
 @pytest.mark.parametrize("change", ["task_id", "capability", "payload", "execution", "order", "round", "selected_spec"])
