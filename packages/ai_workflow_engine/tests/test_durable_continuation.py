@@ -624,7 +624,7 @@ def test_native_plan_real_process_loss_recovers_from_committed_acceptance(tmp_pa
     assert _run_phase(tmp_path, "admit", fanout=True)["status"] == "requires_user_input"
     crashed = _invoke_phase(tmp_path, phase, fanout=True)
     assert crashed.returncode == exit_code, crashed.stdout + crashed.stderr
-    (tmp_path / "now.txt").write_text((_NOW + timedelta(minutes=4)).isoformat())
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
     result = _run_phase(tmp_path, "continue", fanout=True)
     assert result["status"] == "completed", result
     counts = Counter(c["stage"] for c in _calls(tmp_path))
@@ -638,7 +638,7 @@ def test_native_plan_unknown_never_effect_refuses_without_losing_accepted_a(tmp_
     crashed = _invoke_phase(tmp_path, "crash", fanout=True)
     assert crashed.returncode == 37, crashed.stdout + crashed.stderr
     before = _calls(tmp_path)
-    (tmp_path / "now.txt").write_text((_NOW + timedelta(minutes=4)).isoformat())
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
     result = _run_phase(tmp_path, "continue", fanout=True)
     assert result["status"] == "refused" and result["delivery"]["retryable"], result
     assert result["delivery"]["refusal_reason"] == "unsafe_recovery"
@@ -654,7 +654,7 @@ def test_native_plan_idempotent_effect_key_survives_real_cold_recovery(tmp_path)
     _run_phase(tmp_path, "admit", fanout=True)
     crashed = _invoke_phase(tmp_path, "crash", fanout=True)
     assert crashed.returncode == 37, crashed.stdout + crashed.stderr
-    (tmp_path / "now.txt").write_text((_NOW + timedelta(minutes=4)).isoformat())
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
     result = _run_phase(tmp_path, "continue", fanout=True)
     assert result["status"] == "completed", result
     effects = [c for c in _calls(tmp_path) if c["stage"] == "B"]
@@ -688,6 +688,82 @@ def test_native_plan_all_interrupted_still_exposes_the_declared_wait(tmp_path):
     result = _run_phase(tmp_path, "continue", fanout=True)
     assert result["status"] == "completed", result
     assert Counter(c["stage"] for c in _calls(tmp_path))["B"] == 2
+
+
+@pytest.mark.asyncio
+async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path):
+    from ai_workflow_engine import PlanArtifact, PlanTask
+    from ai_workflow_engine.models import WorkflowArtifact
+
+    calls = Counter()
+
+    def compile_round(_context, payload):
+        calls["compile"] += 1
+        identity = payload["unit"]
+        return PlanArtifact(goal="Complete the collection and its gap", tasks=[
+            PlanTask(task_id=identity, description=identity, capability="collect", payload=identity),
+        ], metadata={"selection": "original", "round": identity})
+
+    def collect(_context, identity):
+        calls[identity] += 1
+        return CapabilityResult(output={"unit": identity, "reference_id": f"ref-{identity}"},
+            metadata={"evidence": identity}, artifacts=[WorkflowArtifact(
+                path=f"evidence/{identity}.json", kind="reference", artifact_id=f"artifact-{identity}")])
+
+    builder = WorkflowEngineBuilder().with_checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+    for name, handler in {"seed": lambda c, p: {"unit": "a"}, "compile": compile_round,
+                          "collect": collect, "accept": lambda c, p: "accept",
+                          "gap_input": lambda c, p: {"unit": "b"}, "done": lambda c, p: p}.items():
+        builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    workflow = (WorkflowBuilder("gap-round")
+        .step("seed").plan("first", capability="compile", item_gate="accept")
+        .step("gap_input").plan("gap", capability="compile", item_gate="accept")
+        .step("done").build())
+    result = await builder.register_workflow(workflow).build().run("gap-round", {})
+    assert result.status == "completed", result
+    plan = PlanArtifact.model_validate(result.output)
+    assert calls == Counter({"compile": 2, "a": 1, "b": 1})
+    assert [(t.task_id, t.output_ref, t.artifact_refs, t.result_metadata) for t in plan.tasks] == [
+        ("a", "first.a", ["artifact-a"], {"evidence": "a"}),
+        ("b", "gap.b", ["artifact-b"], {"evidence": "b"}),
+    ]
+    assert plan.metadata == {"selection": "original", "round": "b", "task_outputs": {
+        "first.a": {"unit": "a", "reference_id": "ref-a"},
+        "gap.b": {"unit": "b", "reference_id": "ref-b"},
+    }}
+
+
+@pytest.mark.asyncio
+async def test_native_plan_completed_identical_rounds_have_distinct_effect_keys(tmp_path):
+    from ai_workflow_engine import PlanArtifact, PlanTask
+
+    keys = []
+
+    def seed(_context, _payload):
+        # Deliberately identical public round bytes: completion, not object identity,
+        # separates a new round from recovery of an interrupted one.
+        return PlanArtifact(goal="Collect again", tasks=[
+            PlanTask(task_id="same", description="same", capability="collect", payload="same"),
+        ])
+
+    def collect(context, payload):
+        key = context.metadata["work_idempotency"]
+        assert key not in keys, "a completed round must not reuse the previous effect key"
+        keys.append(key)
+        return {"unit": payload}
+
+    builder = WorkflowEngineBuilder().with_checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+    for name, handler in {"seed": seed, "collect": collect, "accept": lambda c, p: "accept",
+                          "route": lambda c, p: "again" if len(keys) < 2 else "done",
+                          "done": lambda c, p: p}.items():
+        builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="idempotent"), handler)
+    workflow = (WorkflowBuilder("repeat-round").step("seed")
+        .plan("collect_round", capability="seed", input_key="seed", item_gate="accept")
+        .branch("route", {"again": "seed", "done": "done"}, bounds={"again": 2})
+        .step("done").build())
+    result = await builder.register_workflow(workflow).build().run("repeat-round", {})
+    assert result.status == "completed", result
+    assert len(keys) == 2 and len(set(keys)) == 2
 
 
 @pytest.mark.parametrize("state_mib,units", [(1, 2), (40, 128)])
