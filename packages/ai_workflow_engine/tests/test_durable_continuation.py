@@ -189,6 +189,7 @@ def _data(payload):
 def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture"):
     options_path = root / "scenario.json"
     options = json.loads(options_path.read_text()) if options_path.exists() else {}
+    native_plan = options.get("native_plan", False)
     class CrashAfterRegistration(FileWaitCoordinator):
         async def register(self, record, snapshot_json, definition_json):
             receipt = await super().register(record, snapshot_json, definition_json)
@@ -206,13 +207,33 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
     class CrashAfterCommit(JsonlCheckpointStore):
         def save(self, checkpoint):
             super().save(checkpoint)
-            if phase == "crash-after-A" and checkpoint.data["cursor"] == {"node_id": "A", "position": "after"}:
+            if phase == "crash-after-A" and (
+                checkpoint.data["cursor"] == {"node_id": "A", "position": "after"}
+                or (native_plan and "0" in checkpoint.data.get("fanout_progress", {}).get("units", {}).get("accepted", {}))
+            ):
                 os._exit(38)
+
+        def load_value(self, run_id, digest):
+            value = super().load_value(run_id, digest)
+            change = options.get("mutate_round")
+            if change and isinstance(value, dict) and "plan" in value and "contracts" in value:
+                task = value["plan"]["tasks"][0]
+                if change == "order":
+                    value["plan"]["tasks"].reverse()
+                elif change == "round":
+                    value["plan"]["metadata"]["round"] = "changed"
+                elif change == "execution":
+                    task["execution"] = {"timeout_s": 0.1, "source": "changed"}
+                else:
+                    task[change] = "changed"
+            return value
 
     raw_store = CrashAfterCommit(root / "progress.jsonl")
     builder.with_checkpoint_store(raw_store if options.get("unfenced_test_store") else coordinator.checkpoint_store(raw_store))
     limits = dict(options.get("limits", {}))
     limits.update(options.get("phase_limits", {}).get(phase, {}))
+    if native_plan:
+        limits.setdefault("max_parallel_children", options.get("max_parallel", 1))
     if limits:
         builder.with_profile(WorkflowProfile(
             workflow_type="generic-continuation", limits=RuntimeLimits(**limits),
@@ -242,7 +263,25 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
 
     def prepare(context, payload):
         _log(root, "prepare")
-        return {"values": [], "items": options.get("items", ["A", "B", "C"])}
+        value = {"values": [], "items": options.get("items", ["A", "B", "C"])}
+        if options.get("state_bytes"):
+            value["representative_shared_state"] = "x" * options["state_bytes"]
+        return value
+
+    def compile_units(context, payload):
+        from ai_workflow_engine import PlanArtifact, PlanTask
+
+        _log(root, "compile")
+        return PlanArtifact(goal="Complete the exact mixed native units", tasks=[
+            PlanTask(task_id=name, description=name, capability=name, payload=name)
+            for name in payload["items"]
+        ], metadata={"round": "round-0", "reference_association": "preserved"})
+
+    def plan_values(payload):
+        from ai_workflow_engine import PlanArtifact
+
+        plan = PlanArtifact.model_validate(payload)
+        return [plan.metadata["task_outputs"][task.output_ref] for task in plan.tasks if task.output_ref]
 
     async def item(context, payload):
         data = _data(payload)
@@ -250,9 +289,20 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
         if not fanout:
             identity = context.metadata.get("unit_id", identity)
         account(context, identity)
+        selected = context.model_profile
+        assert selected is not None or options.get("ungated_plan")
         _log(root, identity, run_id=context.run_context.workflow_id,
-             model=context.model_profile.model, effort=context.model_profile.metadata["effort"],
-             work_id=context.metadata["work_idempotency"], timeout_s=context.limits.timeout_s)
+             model=selected.model if selected else None, effort=selected.metadata["effort"] if selected else None,
+             work_id=None if options.get("ungated_plan") else context.metadata["work_idempotency"], timeout_s=context.limits.timeout_s)
+        if native_plan and identity == options.get("idempotent"):
+            effect = root / "idempotent-effect.json"
+            value = {"work_id": context.metadata["work_idempotency"], "mutations": 1}
+            if effect.exists():
+                assert json.loads(effect.read_text()) == value
+            else:
+                effect.write_text(json.dumps(value))
+        if native_plan and identity == "B" and phase == "crash":
+            os._exit(37)
         await asyncio.sleep(options.get("delays", {}).get(identity, 0))
         if identity == "B" and phase == "cancel":
             (root / "cancel-ready").touch()
@@ -299,12 +349,20 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
         return execute
 
     def route(context, payload):
+        if native_plan:
+            from ai_workflow_engine import PlanArtifact
+
+            return "ready" if all(t.status == "done" for t in PlanArtifact.model_validate(payload).tasks) else "quota"
         if fanout:
             return "quota" if any(v["status"] == "interrupted" for v in payload) else "ready"
         return "quota" if _data(payload).get("reason") else "ready"
 
     def gate(context, payload):
         data = _data(payload)
+        if native_plan and not isinstance(data, dict):
+            data = {"previous": plan_values(data)}
+        if native_plan and isinstance(data, dict) and "plan_version" in data:
+            data = {"previous": plan_values(data)}
         if fanout and isinstance(data, list):
             data = {"items": [v["id"] for v in data], "previous": data}
         return _Gate(
@@ -323,7 +381,7 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
 
     def aggregate(context, payload):
         _log(root, "aggregate")
-        values = payload if fanout else _data(payload)["values"]
+        values = plan_values(payload) if native_plan else payload if fanout else _data(payload)["values"]
         identities = options.get("items", ["A", "B", "C"])
         assert [v["id"] for v in values] == identities
         assert [v["value"] for v in values] == [identity.lower() for identity in identities]
@@ -353,7 +411,7 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
         (root / "publication.json").write_text(json.dumps(result, sort_keys=True))
         return result
 
-    for name, handler in {
+    handlers = {
         "prepare": prepare, "A": scalar("A"), "B": scalar("B"), "C": scalar("C"),
         "item": item, "accept_item": accept_item, "route": route, "availability": gate,
         "admission": gate,
@@ -363,7 +421,12 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
         "retry": lambda ctx, p: "retry", "aggregate": aggregate,
         "validate": validate, "final": final, "publish": publish,
         "expired": lambda ctx, p: {"expired": True},
-    }.items():
+    }
+    if native_plan:
+        handlers["compile"] = compile_units
+        for name in {*options.get("items", ["A", "B", "C"]), *options.get("extra_units", [])}:
+            handlers[name] = item
+    for name, handler in handlers.items():
         async def asynchronous(context, payload, handler=handler, name=name):
             if phase != "crash":
                 await asyncio.sleep(options.get("scalar_delays", {}).get(name, 0))
@@ -376,13 +439,17 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
             ),
             recovery="never" if options.get("unsafe") == name else "idempotent" if options.get("idempotent") == name else "safe_retry",
             metered=options.get("usage", False) and name in {"A", "B", "C", "item"},
-            metadata={"revision": options.get("contract_revision", "v1")},
+            metadata={"revision": options.get("unit_revision", {}).get(name, options.get("contract_revision", "v1"))},
         ), asynchronous)
     workflow = WorkflowBuilder("generic-continuation")
     if options.get("admission"):
         workflow.wait("admission", wait_policy=DurableWaitPolicy(timeout_s=86400), timeout_to="expired")
     workflow.step("prepare")
-    if fanout:
+    if native_plan:
+        workflow.plan("units", capability="compile", input_key="prepare", execution="fanout",
+            item_gate=None if options.get("ungated_plan") else "accept_item",
+            max_tasks=128, max_total_planned_tasks=128, model_profile="selected-review")
+    elif fanout:
         workflow.fanout("units", capability="item", item_gate="accept_item", items_key="prepare.items", max_parallel=options.get("max_parallel", 1), model_profile="selected-review")
     else:
         workflow.step("A", model_profile="selected-review")
@@ -412,6 +479,26 @@ def _engine(root, phase, *, fanout=False, model="fixture-v1", effort="max", prov
 
 
 async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider="deterministic-fixture"):
+    options = json.loads((root / "scenario.json").read_text()) if (root / "scenario.json").exists() else {}
+    if options.get("record_cost"):
+        import time
+        from ai_workflow_engine.executor import WorkflowExecutor
+
+        original_record = WorkflowExecutor._record_progress
+
+        def measured_record(self, definition, node, state, **kwargs):
+            started, cpu = time.perf_counter(), time.process_time()
+            try:
+                return original_record(self, definition, node, state, **kwargs)
+            finally:
+                # This covers snapshot construction AND the journal/immutable values.
+                row = {"node": node.id, "position": kwargs.get("position", "after"),
+                       "usage_only": kwargs.get("usage_only", False),
+                       "wall_s": time.perf_counter() - started, "cpu_s": time.process_time() - cpu}
+                with (root / "record-cost.jsonl").open("a") as output:
+                    output.write(json.dumps(row) + "\n")
+
+        WorkflowExecutor._record_progress = measured_record
     if phase in {"value-before-fsync-crash", "value-committed-crash", "registration-committed-crash", "completion-committed-crash"}:
         from ai_workflow_engine.testing.wait_contract import _record, _snapshot_json, _definition_json
 
@@ -443,6 +530,8 @@ async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider
         await coordinator.complete("w-1", claimed.claim, resolution_kind="signal")
         os._exit(41)
     engine = _engine(root, phase, fanout=fanout, model=model, effort=effort, provider=provider)
+    if options.get("record_cost"):
+        total_started, total_cpu = time.perf_counter(), time.process_time()
     if (root / "handle.json").exists() and phase not in {"ordinary", "admit"}:
         handle = WaitHandle.model_validate_json((root / "handle.json").read_text())
         acknowledgement = root / "acknowledgement.json"
@@ -477,15 +566,21 @@ async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider
                 metadata={"run_id": root.name},
             ),
         )
+    if options.get("record_cost"):
+        (root / (phase + "-total-cost.json")).write_text(json.dumps({
+            "wall_s": time.perf_counter() - total_started, "cpu_s": time.process_time() - total_cpu,
+            "journal_bytes": (root / "progress.jsonl").stat().st_size,
+            "coordinator_bytes": (root / "coordinator.json").stat().st_size,
+        }))
     (root / (phase + ".json")).write_text(result.model_dump_json())
     if result.wait_handle is not None:
         (root / "handle.json").write_text(result.wait_handle.model_dump_json())
 
 
-def _invoke_phase(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture"):
+def _invoke_phase(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture", timeout=30):
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), str(root), phase, str(int(fanout)), model, effort, provider],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=timeout,
     )
 
 
@@ -497,6 +592,137 @@ def _run_phase(root, phase, **options):
 
 def _calls(root):
     return [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+
+
+def _native_plan_options(root, **options):
+    value = {"native_plan": True, **options}
+    (root / "scenario.json").write_text(json.dumps(value))
+    return value
+
+
+def test_native_plan_cold_continue_preserves_registered_extension_and_references(tmp_path):
+    options = _native_plan_options(tmp_path, items=["A", "B", "LOCAL"],
+        references={"A": "ref-a", "B": "ref-b", "LOCAL": "ref-local"})
+    assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
+    assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(["prepare", "compile", "A", "B"])
+    options["extra_units"] = ["UNUSED"]  # extending the catalogue cannot invalidate selected work
+    (tmp_path / "scenario.json").write_text(json.dumps(options))
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "completed", result
+    calls = Counter(c["stage"] for c in _calls(tmp_path))
+    assert {key: calls[key] for key in ("prepare", "compile", "A", "B", "LOCAL", "UNUSED")} == {
+        "prepare": 1, "compile": 1, "A": 1, "B": 2, "LOCAL": 1, "UNUSED": 0,
+    }
+    assert {u["id"]: u["reference_id"] for u in result["output"]["content"]["units"]} == options["references"]
+    entry = _progress(tmp_path, tmp_path.name).data["fanout_progress"]["units"]
+    assert entry["phase"] == "completed" and len(entry["plan_ref"]) == 64 and "plan" not in entry
+
+
+@pytest.mark.parametrize("phase,exit_code,b_calls", [("crash-after-A", 38, 1), ("crash", 37, 2)])
+def test_native_plan_real_process_loss_recovers_from_committed_acceptance(tmp_path, phase, exit_code, b_calls):
+    _native_plan_options(tmp_path, admission=True)
+    assert _run_phase(tmp_path, "admit", fanout=True)["status"] == "requires_user_input"
+    crashed = _invoke_phase(tmp_path, phase, fanout=True)
+    assert crashed.returncode == exit_code, crashed.stdout + crashed.stderr
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(minutes=4)).isoformat())
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "completed", result
+    counts = Counter(c["stage"] for c in _calls(tmp_path))
+    assert counts["compile"] == counts["A"] == counts["C"] == 1 and counts["B"] == b_calls
+    assert result["output"]["content"]["summary"] == "abc"
+
+
+def test_native_plan_unknown_never_effect_refuses_without_losing_accepted_a(tmp_path):
+    _native_plan_options(tmp_path, admission=True, unsafe="B")
+    _run_phase(tmp_path, "admit", fanout=True)
+    crashed = _invoke_phase(tmp_path, "crash", fanout=True)
+    assert crashed.returncode == 37, crashed.stdout + crashed.stderr
+    before = _calls(tmp_path)
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(minutes=4)).isoformat())
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "refused" and result["delivery"]["retryable"], result
+    assert result["delivery"]["refusal_reason"] == "unsafe_recovery"
+    assert _calls(tmp_path) == before
+    saved = _progress(tmp_path, tmp_path.name)
+    assert "0" in saved.data["fanout_progress"]["units"]["accepted"]
+    assert saved.data["pending_invocations"]["units:1"]["recovery"] == "never"
+    assert not (tmp_path / "publication.json").exists()
+
+
+def test_native_plan_idempotent_effect_key_survives_real_cold_recovery(tmp_path):
+    _native_plan_options(tmp_path, admission=True, idempotent="B")
+    _run_phase(tmp_path, "admit", fanout=True)
+    crashed = _invoke_phase(tmp_path, "crash", fanout=True)
+    assert crashed.returncode == 37, crashed.stdout + crashed.stderr
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(minutes=4)).isoformat())
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "completed", result
+    effects = [c for c in _calls(tmp_path) if c["stage"] == "B"]
+    assert len(effects) == 2 and effects[0]["work_id"] == effects[1]["work_id"]
+    assert json.loads((tmp_path / "idempotent-effect.json").read_text()) == {
+        "work_id": effects[0]["work_id"], "mutations": 1,
+    }
+
+
+@pytest.mark.parametrize("change", ["task_id", "capability", "payload", "execution", "order", "round", "selected_spec"])
+def test_native_plan_changed_round_refuses_retryably_without_dispatch_or_terminalization(tmp_path, change):
+    options = _native_plan_options(tmp_path)
+    _run_phase(tmp_path, "start", fanout=True)
+    before = _calls(tmp_path)
+    if change == "selected_spec":
+        options["unit_revision"] = {"B": "changed"}  # B is NOT a statically declared node binding
+    else:
+        options["mutate_round"] = change  # faulty adapter returns changed frozen bytes
+    (tmp_path / "scenario.json").write_text(json.dumps(options))
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "refused" and result["delivery"]["retryable"], result
+    assert result["delivery"]["refusal_reason"] == "progress_unavailable"
+    assert result["delivery"]["wait_status"] != "failed"
+    assert _calls(tmp_path) == before and not (tmp_path / "publication.json").exists()
+
+
+def test_native_plan_all_interrupted_still_exposes_the_declared_wait(tmp_path):
+    _native_plan_options(tmp_path, items=["B"])
+    initial = _run_phase(tmp_path, "start", fanout=True)
+    assert initial["status"] == "requires_user_input" and initial["wait_handle"]["suspended_node"] == "availability", initial
+    result = _run_phase(tmp_path, "continue", fanout=True)
+    assert result["status"] == "completed", result
+    assert Counter(c["stage"] for c in _calls(tmp_path))["B"] == 2
+
+
+@pytest.mark.parametrize("state_mib,units", [(1, 2), (40, 128)])
+def test_native_plan_collection_record_cost(tmp_path, request, state_mib, units):
+    """Collection-sized synthetic state; no full audit/body or timing-as-correctness bar."""
+    selected = any("test_native_plan_collection_record_cost" in str(arg) for arg in request.config.args)
+    if state_mib > 1 and not selected:
+        pytest.skip("select the bounded collection cost node explicitly through ./test.sh")
+    report = {"state_mib": state_mib, "units": units,
+              "shape": "synthetic shared collection input + small independent task results",
+              "actual_normal_collection_state_bytes": None, "modes": {}}
+    for mode in ("ungated", "gated"):
+        root = tmp_path / mode
+        root.mkdir()
+        _native_plan_options(root, admission=True, record_cost=True,
+            ungated_plan=mode == "ungated", state_bytes=state_mib * 1024 * 1024,
+            items=[f"unit-{i:03}" for i in range(units)])
+        assert _run_phase(root, "admit", fanout=True)["status"] == "requires_user_input"
+        result = _run_phase(root, "continue", fanout=True, timeout=360)
+        assert result["status"] == "completed", result
+        assert len(result["output"]["content"]["units"]) == units
+        rows = [json.loads(line) for line in (root / "record-cost.jsonl").read_text().splitlines()]
+        rows = [row for row in rows if row["node"] == "units" and not row["usage_only"]]
+        total = json.loads((root / "continue-total-cost.json").read_text())
+        report["modes"][mode] = {"records": len(rows), "record_cpu_s": sum(v["cpu_s"] for v in rows),
+            "record_wall_s": sum(v["wall_s"] for v in rows), "max_record_cpu_s": max(v["cpu_s"] for v in rows),
+            "max_record_wall_s": max(v["wall_s"] for v in rows), "round": total}
+    old, new = report["modes"]["ungated"], report["modes"]["gated"]
+    report["added_records"] = new["records"] - old["records"]
+    assert report["added_records"] == 2 * units + 1
+    assert new["round"]["coordinator_bytes"] < 65536, "large state belongs in immutable values, not coordinator control"
+    (tmp_path / "collection-record-cost.json").write_text(json.dumps(report, indent=2))
+    if selected:
+        destination = Path(__file__).resolve().parents[3] / "infra/test-results/durable-continuation-20261016"
+        (destination / f"M2-collection-record-cost-{state_mib}-{units}.json").write_text(json.dumps(report, indent=2))
 
 
 @pytest.mark.parametrize("fanout", [False, True], ids=["sequential", "fanout"])

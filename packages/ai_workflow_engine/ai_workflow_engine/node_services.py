@@ -294,6 +294,7 @@ class ExecutorNodeServices:
                 restored = PlanArtifact.model_validate(frozen["plan"])
                 if (previous.get("kind") != "plan"
                         or previous["input_digest"] != self._native_digest(frozen)
+                        or previous["generation"] != frozen["generation"]
                         or frozen["contracts"] != self._plan_contracts(restored, node)
                         or frozen["execution_bindings"] != definition.execution_bindings):
                     raise ValueError("native plan round/selected capability binding changed")
@@ -315,6 +316,7 @@ class ExecutorNodeServices:
         plan = PlanArtifact.model_validate(normalized)
         frozen = {"plan": normalized, "source_digest": self._native_digest(payload),
                   "contracts": self._plan_contracts(plan, node),
+                  "generation": previous["generation"] + 1 if previous else 1,
                   "execution_bindings": definition.execution_bindings}
         accepted: dict[str, Any] = {}
         # Only genuine native acceptance may seed retained history in a NEW round.
@@ -347,6 +349,7 @@ class ExecutorNodeServices:
                 raise NativeProgressError("gated plan accepted history/evidence binding changed")
             accepted[str(index)] = proof[1]
         entry = {"kind": "plan", "input_digest": self._native_digest(frozen),
+                 "generation": frozen["generation"],
                  "plan_ref": self._progress_store.put_value(run_id, frozen),
                  "accepted": accepted, "phase": "running"}
         progress[node.id] = entry
