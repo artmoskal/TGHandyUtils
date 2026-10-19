@@ -690,6 +690,33 @@ def test_native_plan_all_interrupted_still_exposes_the_declared_wait(tmp_path):
     assert Counter(c["stage"] for c in _calls(tmp_path))["B"] == 2
 
 
+@pytest.mark.parametrize("phase", ["partial", "failed", "stop-again"])
+def test_native_plan_unaccepted_observation_never_becomes_done(tmp_path, phase):
+    _native_plan_options(tmp_path)
+    first = _run_phase(tmp_path, phase, fanout=True)
+    assert first["status"] == "requires_user_input", first
+    saved = _progress(tmp_path, tmp_path.name).data["fanout_progress"]["units"]
+    assert set(saved["accepted"]) == {"0"} and saved["phase"] == "interrupted"
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    counts = Counter(c["stage"] for c in _calls(tmp_path))
+    assert counts["compile"] == counts["A"] == counts["C"] == 1 and counts["B"] == 2
+
+
+def test_native_plan_interrupt_settles_active_sibling_and_preserves_its_index(tmp_path):
+    _native_plan_options(tmp_path, items=["B", "A", "C"], max_parallel=2, delays={"A": 0.05})
+    first = _run_phase(tmp_path, "start", fanout=True)
+    assert first["status"] == "requires_user_input", first
+    saved = _progress(tmp_path, tmp_path.name).data["fanout_progress"]["units"]
+    assert set(saved["accepted"]) == {"1"}  # A, not interrupted B at index0
+    assert Counter(c["stage"] for c in _calls(tmp_path))["C"] == 0
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    assert [v["id"] for v in resumed["output"]["content"]["units"]] == ["B", "A", "C"]
+    counts = Counter(c["stage"] for c in _calls(tmp_path))
+    assert counts["A"] == counts["C"] == 1 and counts["B"] == 2
+
+
 @pytest.mark.asyncio
 async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path):
     from ai_workflow_engine import PlanArtifact, PlanTask
@@ -954,19 +981,20 @@ def test_unknown_idempotent_mutation_retries_same_work_key_and_finishes_publicat
     assert recovered["output"] == json.loads((tmp_path / "publication.json").read_text())
 
 
+@pytest.mark.parametrize("native_plan", [False, True], ids=["scalar", "native-plan"])
 @pytest.mark.parametrize("worker_cap", [3, 4])
-def test_reclaimed_worker_calls_remain_cumulative_and_do_not_receive_fresh_cap(tmp_path, worker_cap):
-    (tmp_path / "scenario.json").write_text(json.dumps({
+def test_reclaimed_worker_calls_remain_cumulative_and_do_not_receive_fresh_cap(tmp_path, worker_cap, native_plan):
+    (tmp_path / "scenario.json").write_text(json.dumps({"native_plan": native_plan,
         "admission": True, "idempotent": "B", "worker_kind": True,
         "limits": {"max_worker_calls": worker_cap},
         "phase_limits": {"continue": {"max_worker_calls": 100}},
     }))
-    assert _run_phase(tmp_path, "admit")["status"] == "requires_user_input"
-    crashed = _invoke_phase(tmp_path, "crash")
+    assert _run_phase(tmp_path, "admit", fanout=native_plan)["status"] == "requires_user_input"
+    crashed = _invoke_phase(tmp_path, "crash", fanout=native_plan)
     assert crashed.returncode == 37, crashed.stdout + crashed.stderr
     effect = (tmp_path / "idempotent-effect.json").read_bytes()
     (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
-    result = _run_phase(tmp_path, "continue")
+    result = _run_phase(tmp_path, "continue", fanout=native_plan)
     assert (tmp_path / "idempotent-effect.json").read_bytes() == effect
     assert result["usage"]["worker_call_count"] == worker_cap
     calls = Counter(call["stage"] for call in _calls(tmp_path))
@@ -1110,9 +1138,10 @@ def test_retryable_publication_failure_does_not_repeat_any_accepted_review(tmp_p
     assert resumed["output"] == json.loads((tmp_path / "publication.json").read_text())
 
 
-def test_hours_suspended_keep_cumulative_cost_tokens_missing_usage_and_active_time(tmp_path):
+@pytest.mark.parametrize("native_plan", [False, True], ids=["fanout", "native-plan"])
+def test_hours_suspended_keep_cumulative_cost_tokens_missing_usage_and_active_time(tmp_path, native_plan):
     (tmp_path / "scenario.json").write_text(json.dumps({
-        "usage": True, "missing_usage": "B", "limits": {"timeout_s": 10.0},
+        "native_plan": native_plan, "usage": True, "missing_usage": "B", "limits": {"timeout_s": 10.0},
     }))
     stopped = _run_phase(tmp_path, "start", fanout=True)
     assert stopped["status"] == "requires_user_input", stopped
@@ -1153,9 +1182,10 @@ def test_uncapped_native_progress_measures_active_duration_without_adding_a_time
     assert before.active_elapsed_s + 0.01 <= after.active_elapsed_s < 5.0
 
 
+@pytest.mark.parametrize("native_plan", [False, True], ids=["fanout", "native-plan"])
 @pytest.mark.parametrize("limits", [{"max_text_calls": 3}, {"max_estimated_usd": 0.025}])
-def test_continuation_near_native_budget_does_not_receive_fresh_allowance(tmp_path, limits):
-    (tmp_path / "scenario.json").write_text(json.dumps({"usage": True, "limits": limits}))
+def test_continuation_near_native_budget_does_not_receive_fresh_allowance(tmp_path, limits, native_plan):
+    (tmp_path / "scenario.json").write_text(json.dumps({"native_plan": native_plan, "usage": True, "limits": limits}))
     assert _run_phase(tmp_path, "start", fanout=True)["status"] == "requires_user_input"
     resumed = _run_phase(tmp_path, "continue", fanout=True)
     assert resumed["status"] != "completed", resumed
