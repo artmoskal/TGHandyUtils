@@ -127,7 +127,7 @@ class NodeExecutionServices(Protocol):
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
-                    *, plan: Any = None) -> Any: ...
+                    *, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]: ...
 
     def context_for_node(
         self,
@@ -275,7 +275,7 @@ class ExecutorNodeServices:
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
-                    *, plan: Any = None) -> Any:
+                    *, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]:
         """Admit or restore one immutable round through the existing native value port."""
         from ai_workflow_engine.byte_safety import assert_byte_safe
         from ai_workflow_engine.engine.checkpoints import NativeProgressError
