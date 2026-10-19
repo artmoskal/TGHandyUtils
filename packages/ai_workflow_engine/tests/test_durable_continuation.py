@@ -2076,7 +2076,7 @@ async def test_streamed_outcome_owns_mutable_input_aliases_and_duplicate_results
     (4, "bulk"), (32, "bulk"), (128, "bulk"),
     (32, "scalar"), (128, "scalar"), (32, "aliases"), (128, "aliases"),
 ], ids=["4", "32", "128", "scalar32", "scalar128", "aliases32", "aliases128"])
-async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, size_mib, shape):
+async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, monkeypatch, size_mib, shape):
     """Real terminal commit, with the loaded public result outside the cost window."""
     import gc
     import time
@@ -2086,6 +2086,7 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
     from ai_workflow_engine.executor import NodeResult
     from ai_workflow_engine.models import WorkflowTraceEvent
     from ai_workflow_engine.wait_runtime import DurableWaitRuntime, WaitRegistrationRequest
+    from ai_workflow_engine import WaitDeliveryCommit
 
     selected = any("test_native_delivery_return_buffer_cost_and_cold_wire" in str(arg)
                    for arg in request.config.invocation_params.args)
@@ -2133,11 +2134,36 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
         snapshot_json='{"fixture":"return-only"}', definition_json=definition.model_dump_json(),
     ))
     event = WaitEvent(kind="signal", event_id="generic-return", payload={"signal": True})
+    # Count the redundant full-body operations inside REAL deliver, not a
+    # replacement complete() microbenchmark. Cold recovery remains independent.
+    operations = {"full_projections": 0, "deep_copies": 0, "digest_passes": 0}
+    original_dump = WaitDeliveryCommit.model_dump
+    original_copy = WaitDeliveryCommit.model_copy
+    original_digest = WaitDeliveryCommit.content_digest
+
+    def counted_dump(self, **kwargs):
+        if "result" not in (kwargs.get("exclude") or ()):
+            operations["full_projections"] += 1
+        return original_dump(self, **kwargs)
+
+    def counted_copy(self, **kwargs):
+        if kwargs.get("deep"):
+            operations["deep_copies"] += 1
+        return original_copy(self, **kwargs)
+
+    def counted_digest(self):
+        operations["digest_passes"] += 1
+        return original_digest(self)
+
     gc.collect()
     tracemalloc.start()
     wall, cpu = time.monotonic(), time.process_time()
-    delivered = await runtime.deliver(registered.handle, event,
-                                      current_digest=definition.definition_digest())
+    with monkeypatch.context() as terminal_spy:
+        terminal_spy.setattr(WaitDeliveryCommit, "model_dump", counted_dump)
+        terminal_spy.setattr(WaitDeliveryCommit, "model_copy", counted_copy)
+        terminal_spy.setattr(WaitDeliveryCommit, "content_digest", counted_digest)
+        delivered = await runtime.deliver(registered.handle, event,
+                                          current_digest=definition.definition_digest())
     cpu, wall = time.process_time() - cpu, time.monotonic() - wall
     retained, peak = tracemalloc.get_traced_memory()
     tracemalloc.stop()
@@ -2146,7 +2172,8 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
     proof = {"size_mib": size_mib, "shape": shape, "public_bytes": public_bytes,
              "return_wall_s": wall, "return_cpu_s": cpu,
              "return_traced_retained_bytes": retained, "return_traced_peak_bytes": peak,
-             "node_results": len(result.node_results), "resume_calls": resumed}
+             "node_results": len(result.node_results), "resume_calls": resumed,
+             "file_terminal_operations": operations}
     # The child loads only the saved capability/control values, never a serialized
     # result supplied by the parent. Its public duplicate must not execute again.
     (tmp_path / "handle.json").write_text(registered.handle.model_dump_json())
@@ -2258,6 +2285,7 @@ asyncio.run(main())
     # small-leaf result. This is a fixture regression bound, NOT a product cap.
     if shape == "bulk":
         assert peak < public_bytes, proof
+    assert operations == {"full_projections": 0, "deep_copies": 0, "digest_passes": 0}, proof
 
 
 if __name__ == "__main__":
