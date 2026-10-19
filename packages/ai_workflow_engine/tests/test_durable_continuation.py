@@ -805,7 +805,7 @@ async def test_native_plan_terminal_status_is_not_acceptance_proof(tmp_path, sta
         .step("expired").build())
     engine = builder.register_workflow(workflow).build()
     initial = await engine.run("forged-round", {})
-    outcome = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(kind="signal", event_id="start"))
+    outcome = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(kind="signal", event_id="start", payload={"start": True}))
     assert outcome.retryable and outcome.refusal_reason == "progress_unavailable", outcome
     assert outcome.wait_status != "failed" and calls == Counter({"compile": 1})
 
