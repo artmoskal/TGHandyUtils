@@ -5,8 +5,8 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.11` is the release candidate.**
-> `engine-v0.12.10` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.12` is the release candidate.**
+> `engine-v0.12.11` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
@@ -14,7 +14,15 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
 >
-> **v0.12.11 native completed-result return.** Strict JSON validation, outcome hashing and
+> **v0.12.12 owned native result publication.** File-backed terminalization retains the
+> normalized defensive result directly until immutable publication, without an ephemeral deep
+> copy or repeated full-result projection/hash. Only exact finite builtin JSON values reuse
+> their owned projection; other values keep Pydantic's complete JSON conversion. Full-result
+> recovery and forgery/claim/refusal checks are unchanged. The runtime JSON tree and defensive
+> normalization still coexist with the typed result; cold decoding remains unchanged. Real
+> whole-audit fit with additional co-resident state remains unproven.
+>
+> Strict JSON validation, outcome hashing and
 > immutable publication stream ordinary builtin JSON trees without whole-result text/byte
 > concatenation. Publication hashes the exact chunks written in one pass. Custom Python value
 > types retain the former stdlib C encoder and its buffering cost so their JSON acceptance and
@@ -32,7 +40,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > Adoption is fresh: new consumers start on the current contract; existing consumers re-adopt the
 > current surface rather than migrate state.
 >
-> **v0.12.11 native continuation source candidate.** Optional gated fanout commits validated items before
+> **v0.12.12 native continuation source candidate.** Optional gated fanout commits validated items before
 > the batch finishes; native private progress resumes only unfinished work through the existing
 > durable claim owner. Supported `FileWaitCoordinator` composes a claim-fenced checkpoint store.
 > Original numeric caps/known accounting persist; unknown capped history refuses retryably by
@@ -42,7 +50,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.11`, tools `0.7.10`, viewer `0.4.10`; tools/viewer changes are release
+> Candidate matrix: engine `0.12.12`, tools `0.7.11`, viewer `0.4.11`; tools/viewer changes are release
 > identity only so rebuilding under the new source epoch never changes bytes under an old version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
@@ -275,17 +283,17 @@ the packages their product needs. Building from source is a producer operation, 
 verification. The exact producer and consumer commands are in
 [`docs/operations.md`](docs/operations.md#release-artifacts-and-verification-v01211).
 The required pre-install door, once the candidate is published, is
-`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.11`.
+`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.12`.
 
 Candidate matrix:
 
 | Package | Install when |
 |---|---|
-| `ai-workflow-engine==0.12.11` | Always. Core builder, executor, memory, waits, observation writer. |
-| `ai-workflow-tools==0.7.10` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
-| `ai-workflow-viewer==0.4.10` | A developer or product service renders observation bundles. |
+| `ai-workflow-engine==0.12.12` | Always. Core builder, executor, memory, waits, observation writer. |
+| `ai-workflow-tools==0.7.11` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
+| `ai-workflow-viewer==0.4.11` | A developer or product service renders observation bundles. |
 
-Do not install this matrix until `engine-v0.12.11` is cut. Until then, consumers remain on their
+Do not install this matrix until `engine-v0.12.12` is cut. Until then, consumers remain on their
 verified prior release.
 
 Record the engine tag, source commit, and wheel SHA-256 in the consumer repository. A tag already

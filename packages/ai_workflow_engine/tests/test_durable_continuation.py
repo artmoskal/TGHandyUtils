@@ -2395,6 +2395,11 @@ asyncio.run(main())
         event_id="pass-event", event_kind="signal", event_digest="pass-event-digest",
         result=payload,
     )
+    from ai_workflow_engine.file_waits import _json_mode_inert
+    from ai_workflow_engine.waits import _stored_model_data
+
+    assert measured("exact_inertness_proof", lambda: _json_mode_inert(commit.result))
+    measured("defensive_normalization_B", lambda: _stored_model_data(commit))
     # These call the actual validator/digest/store, not a replacement serializer.
     def old_validate():
         assert_byte_safe(payload, mode="persist", path="wait_outcome.result")
