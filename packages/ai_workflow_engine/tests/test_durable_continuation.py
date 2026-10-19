@@ -48,6 +48,115 @@ pytestmark = pytest.mark.unit
 _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("definitive", [False, True])
+async def test_native_plan_gate_continues_only_unaccepted_mixed_tasks(tmp_path, definitive):
+    """One native mixed width, real file claims, exact tasks and no hidden retry."""
+    from ai_workflow_engine import PlanArtifact, PlanTask
+    from ai_workflow_engine.execution_window import TaskExecutionRequest
+
+    calls = Counter()
+    entered = asyncio.Event()
+    available = False
+    active = 0
+    peak = 0
+
+    def compile_round(_context, payload):
+        calls["compile"] += 1
+        return PlanArtifact(
+            goal="Complete the exact heterogeneous collection",
+            tasks=[PlanTask(
+                task_id=name, description=f"Collect {name}", capability=f"cap_{name}",
+                payload={"id": name, "source": payload},
+                execution=TaskExecutionRequest(timeout_s=5, source="native-plan-fixture"),
+            ) for name in ("a", "b")],
+            metadata={"round": "round-0", "selection": "exact"},
+        )
+
+    async def collect(context, payload):
+        nonlocal active, peak
+        identity = payload["id"]
+        calls[identity] += 1
+        assert context.execution_request.source == "native-plan-fixture"
+        active += 1
+        peak = max(peak, active)
+        if active == 2:
+            entered.set()
+        try:
+            if not available:
+                await asyncio.wait_for(entered.wait(), 1)
+            if identity == "b" and not available:
+                if definitive:
+                    return {"id": identity, "domain_status": "unreachable", "failure": "definitive"}
+                return CapabilityResult(status="failed", error="temporary technical refusal")
+            return {"id": identity, "domain_status": "observed"}
+        finally:
+            active -= 1
+
+    def accept_task(_context, payload):
+        assert payload["task"]["task_id"] == payload["input"]["id"]
+        result = payload["result"]
+        if result["status"] != "accepted":
+            return "interrupt"
+        assert result["output"]["id"] == payload["task"]["task_id"]
+        return "accept"
+
+    def pause(context, payload):
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={})
+
+    def route(_context, payload):
+        plan = PlanArtifact.model_validate(payload)
+        return "ready" if all(task.status == "done" for task in plan.tasks) else "pending"
+
+    def build():
+        coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+        builder.with_profile(WorkflowProfile(
+            workflow_type="native-mixed-plan", limits=RuntimeLimits(max_parallel_children=2),
+        ))
+        for name, handler in {"compile": compile_round, "cap_a": collect, "cap_b": collect,
+                              "accept_task": accept_task, "pause": pause, "route": route,
+                              "continue": lambda _c, _p: "continue", "done": lambda _c, p: p,
+                              "expired": lambda _c, p: p}.items():
+            builder.register_capability_spec(CapabilitySpec(
+                name=name, kind="deterministic", recovery="safe_retry",
+            ), handler)
+        workflow = (WorkflowBuilder("native-mixed-plan")
+            .wait("admission", capability="pause", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+            .plan("collect", capability="compile", input_key="__input__", execution="fanout",
+                  item_gate="accept_task", max_tasks=2, max_total_planned_tasks=2)
+            .branch("route", {"ready": "done", "pending": "pending"}, decider="route")
+            .wait("pending", capability="pause", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+            .branch("again", {"continue": "collect"}, decider="continue", bounds={"continue": 3})
+            .step("done").step("expired").build())
+        return builder.register_workflow(workflow).build()
+
+    engine = build()
+    initial = await engine.run("native-mixed-plan", {"immutable": "input"})
+    assert initial.status == "requires_user_input" and calls == Counter()
+    first = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(event_id="start", payload={"start": True}))
+    assert calls == Counter({"compile": 1, "a": 1, "b": 1})
+    assert peak == 2
+    if definitive:
+        assert first.status == "executed", first
+        plan = PlanArtifact.model_validate(first.result["output"])
+        assert plan.metadata["task_outputs"]["collect.b"]["domain_status"] == "unreachable"
+        assert plan.metadata["task_outputs"]["collect.b"]["failure"] == "definitive"
+    else:
+        assert first.status == "executed" and first.result["status"] == "requires_user_input", first
+        handle = WaitHandle.model_validate(first.result["wait_handle"])
+        available = True
+        resumed = await build().deliver_wait_event(handle, WaitEvent(event_id="continue", payload={"continue": True}))
+        assert resumed.status == "executed" and resumed.result["status"] == "completed", resumed
+        assert calls == Counter({"compile": 1, "a": 1, "b": 2})
+        plan = PlanArtifact.model_validate(resumed.result["output"])
+    assert plan.metadata["round"] == "round-0" and plan.metadata["selection"] == "exact"
+    assert [(task.task_id, task.capability, task.status) for task in plan.tasks] == [
+        ("a", "cap_a", "done"), ("b", "cap_b", "done"),
+    ]
+
+
 def _clock(root):
     path = root / "now.txt"
     return datetime.fromisoformat(path.read_text()) if path.exists() else _NOW
