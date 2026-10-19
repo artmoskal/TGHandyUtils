@@ -1917,6 +1917,14 @@ class _PretendBuiltinFloat(_FalseComparisonsFloat, metaclass=_PretendBuiltinFloa
     pass
 
 
+class _OutcomeString(str):
+    pass
+
+
+class _OutcomeInteger(int):
+    pass
+
+
 @pytest.mark.parametrize("value", [
     None, True, -0.0, ("tuple", [1, 2]), "Ї→😀\n\"\\",
     {"z": [2, 1], "a": {1: "integer", None: "null", 2.5: "float"}},
@@ -2072,6 +2080,102 @@ async def test_streamed_outcome_owns_mutable_input_aliases_and_duplicate_results
         duplicate.committed_outcome.result["output"]["left"]["items"].clear()
 
 
+@pytest.mark.parametrize("value,inert", [
+    (None, True), (False, True), (12, True), (-0.0, True), (1.25, True),
+    ({"ordered": ["Ї→😀", {"z": 2, "a": 1}]}, True),
+    ((1, 2), False), ({1: "key"}, False), ({None: "key"}, False),
+    (float("nan"), False), (float("inf"), False),
+    (_SelfUnequalFloat(1.25), False), (_PretendBuiltinFloat(1.25), False),
+    (_OutcomeString("text"), False), (_OutcomeInteger(2), False),
+    (_Gate(status="accepted", data={}), False),
+])
+def test_outcome_projection_proof_is_exact_finite_and_uncached(value, inert):
+    from ai_workflow_engine.file_waits import _json_mode_inert
+
+    assert _json_mode_inert(value) is inert
+    changing = {"items": [1, 2]}
+    assert _json_mode_inert(changing)
+    changing["items"].append((3, 4))
+    assert not _json_mode_inert(changing), "inertness cannot survive caller mutation"
+
+
+@pytest.mark.parametrize("shape", ["plain", "aliases", "tuple", "keys", "subclass", "str-subclass", "int-subclass"])
+async def test_file_owned_outcome_matches_old_digests_and_fresh_process(tmp_path, shape):
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+
+    coordinator = FileWaitCoordinator(tmp_path / "waits", clock=lambda: _NOW)
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    shared = {"ordered": {"z": [2, 1], "a": "Ї→😀"}, "finite": -0.0}
+    committed.result["output"] = {
+        "plain": shared, "aliases": [shared, shared], "tuple": (shared, [2, 1]),
+        "keys": {1: "integer", None: "null", 2.5: "float"},
+        "subclass": _SelfUnequalFloat(1.25),
+        "str-subclass": _OutcomeString("Ї→"), "int-subclass": _OutcomeInteger(7),
+    }[shape]
+    old_wire = json.dumps(committed.model_dump(mode="json"),
+                          separators=(",", ":"), allow_nan=False).encode()
+    expected = committed.content_digest()
+    oracle_store = _ImmutableValues(tmp_path / "oracle")
+    assert oracle_store.put("oracle", committed.model_dump(mode="json")) == expected
+    assert hashlib.sha256(old_wire).hexdigest() == expected
+    await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    control = json.loads((tmp_path / "waits" / "coordinator.json").read_text())
+    reference = control["outcomes"][record.wait_id]
+    assert reference["digest"] == control["event_bindings"][record.wait_id]["outcome_digest"] == expected
+    namespace = json.dumps([record.wait_id, receipt.registration_id, "outcomes"])
+    assert coordinator._values._path(namespace, expected).read_bytes() == old_wire
+    cold = subprocess.run([sys.executable, "-c", r'''
+import asyncio, json, sys
+from datetime import datetime
+from ai_workflow_engine import FileWaitCoordinator, WaitEvent
+async def main():
+    root, timestamp, wait_id, registration_id, event_json, expected = sys.argv[1:]
+    now = datetime.fromisoformat(timestamp)
+    result = await FileWaitCoordinator(root, clock=lambda: now).claim_event(
+        wait_id, WaitEvent.model_validate_json(event_json), registration_id=registration_id,
+        lease_until=now)
+    assert result.kind == "duplicate"
+    assert result.committed_outcome.content_digest() == expected
+    print("cold written-byte digest exact")
+asyncio.run(main())
+''', str(tmp_path / "waits"), _NOW.isoformat(), record.wait_id, receipt.registration_id,
+        event.model_dump_json(), expected], capture_output=True, text=True, timeout=30)
+    assert cold.returncode == 0, cold.stdout + cold.stderr
+    assert cold.stdout.strip() == "cold written-byte digest exact"
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_outcome_storage_owns_input_before_publication(tmp_path, monkeypatch, adapter):
+    from ai_workflow_engine import InMemoryWaitCoordinator
+
+    fresh = _outcome_fixture(tmp_path, adapter)
+    coordinator = fresh()
+    record, receipt, event, claim, committed = await _claimed_outcome(coordinator)
+    shared = {"items": [1, {"ordered": {"z": 2, "a": 1}}]}
+    committed.result["output"] = [shared, shared]
+    expected = json.dumps(committed.result, separators=(",", ":"))
+    if adapter == "file":
+        original = coordinator._values.put
+
+        def intercept(namespace, value):
+            shared["items"].clear()
+            return original(namespace, value)
+
+        monkeypatch.setattr(coordinator._values, "put", intercept)
+    else:
+        original = InMemoryWaitCoordinator._store_outcome
+
+        def intercept(self, value):
+            shared["items"].clear()
+            return original(self, value)
+
+        monkeypatch.setattr(InMemoryWaitCoordinator, "_store_outcome", intercept)
+    await coordinator.complete(record.wait_id, claim, resolution_kind="signal", outcome=committed)
+    duplicate = await fresh().claim_event(record.wait_id, event,
+        registration_id=receipt.registration_id, lease_until=_NOW)
+    assert json.dumps(duplicate.committed_outcome.result, separators=(",", ":")) == expected
+
+
 @pytest.mark.parametrize("size_mib,shape", [
     (4, "bulk"), (32, "bulk"), (128, "bulk"),
     (32, "scalar"), (128, "scalar"), (32, "aliases"), (128, "aliases"),
@@ -2087,6 +2191,7 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
     from ai_workflow_engine.models import WorkflowTraceEvent
     from ai_workflow_engine.wait_runtime import DurableWaitRuntime, WaitRegistrationRequest
     from ai_workflow_engine import WaitDeliveryCommit
+    import ai_workflow_engine.waits as waits_module
 
     selected = any("test_native_delivery_return_buffer_cost_and_cold_wire" in str(arg)
                    for arg in request.config.invocation_params.args)
@@ -2155,6 +2260,40 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
         operations["digest_passes"] += 1
         return original_digest(self)
 
+    stages = {}
+
+    def memory_sample():
+        root = Path("/sys/fs/cgroup")
+        if not (root / "memory.stat").exists():
+            return {"cgroup": "unavailable"}
+        fields = dict(line.split() for line in (root / "memory.stat").read_text().splitlines())
+        return {"anon": int(fields["anon"]), "file": int(fields["file"]),
+                "current": int((root / "memory.current").read_text()),
+                "peak": int((root / "memory.peak").read_text())}
+
+    def stage(name, operation):
+        before = memory_sample()
+        allocated_before = tracemalloc.get_traced_memory()[0]
+        started, started_cpu = time.monotonic(), time.process_time()
+        value = operation()
+        allocated_after = tracemalloc.get_traced_memory()[0]
+        stages[name] = {"wall_s_traced": time.monotonic() - started,
+                        "cpu_s_traced": time.process_time() - started_cpu,
+                        "incremental_retained_allocated_bytes": allocated_after - allocated_before,
+                        "before": before, "after": memory_sample()}
+        return value
+
+    original_result_dump = WorkflowRunResult.model_dump
+    original_normalize = waits_module._stored_model_data
+
+    def runtime_projection(self, **kwargs):
+        return stage("A_runtime_json", lambda: original_result_dump(self, **kwargs))
+
+    def normalization(value):
+        if type(value) is WaitDeliveryCommit:
+            return stage("B_defensive_normalization", lambda: original_normalize(value))
+        return original_normalize(value)
+
     gc.collect()
     tracemalloc.start()
     wall, cpu = time.monotonic(), time.process_time()
@@ -2162,6 +2301,8 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
         terminal_spy.setattr(WaitDeliveryCommit, "model_dump", counted_dump)
         terminal_spy.setattr(WaitDeliveryCommit, "model_copy", counted_copy)
         terminal_spy.setattr(WaitDeliveryCommit, "content_digest", counted_digest)
+        terminal_spy.setattr(WorkflowRunResult, "model_dump", runtime_projection)
+        terminal_spy.setattr(waits_module, "_stored_model_data", normalization)
         delivered = await runtime.deliver(registered.handle, event,
                                           current_digest=definition.definition_digest())
     cpu, wall = time.process_time() - cpu, time.monotonic() - wall
@@ -2173,7 +2314,11 @@ async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, reques
              "return_wall_s": wall, "return_cpu_s": cpu,
              "return_traced_retained_bytes": retained, "return_traced_peak_bytes": peak,
              "node_results": len(result.node_results), "resume_calls": resumed,
-             "file_terminal_operations": operations}
+             "file_terminal_operations": operations, "remaining_live_trees": stages,
+             "remaining_tree_measurement": "per-stage incremental traced allocations; simultaneous cgroup samples, not attributed RSS",
+             "extra_original_co_resident_heap_H": "UNKNOWN"}
+    assert set(stages) == {"A_runtime_json", "B_defensive_normalization"}
+    assert all(part["incremental_retained_allocated_bytes"] > 0 for part in stages.values())
     # The child loads only the saved capability/control values, never a serialized
     # result supplied by the parent. Its public duplicate must not execute again.
     (tmp_path / "handle.json").write_text(registered.handle.model_dump_json())

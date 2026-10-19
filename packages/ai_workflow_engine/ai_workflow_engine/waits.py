@@ -795,6 +795,15 @@ class InMemoryWaitCoordinator:
                 outcome.result.get("workflow_id") != record.workflow_id)):
             raise ValueError("committed delivery outcome identity mismatch")
 
+    def _store_outcome(self, outcome: WaitDeliveryCommit) -> tuple[Any, str]:
+        """Own a fully normalized/validated body before any terminal mutation.
+
+        File storage specializes only this publication step under its existing
+        transaction lock. The standalone reference retains defensive isolation.
+        """
+        digest = outcome.content_digest()
+        return outcome.model_copy(deep=True), digest
+
     async def _terminalize(
         self,
         wait_id: str,
@@ -834,7 +843,7 @@ class InMemoryWaitCoordinator:
                 committed = WaitDeliveryCommit.model_validate(_stored_model_data(outcome))
                 self._validate_outcome(record, self._receipts[wait_id],
                                        self._event_bindings[wait_id], committed)
-                outcome_digest = committed.content_digest()
+                stored_outcome, outcome_digest = self._store_outcome(committed)
             terminal = record.model_copy(
                 update={
                     "status": status,
@@ -845,7 +854,7 @@ class InMemoryWaitCoordinator:
                 }
             )
             if committed is not None:
-                self._outcomes[wait_id] = committed.model_copy(deep=True)
+                self._outcomes[wait_id] = stored_outcome
                 self._event_bindings[wait_id] = {
                     **self._event_bindings[wait_id], "outcome_digest": outcome_digest}
             self._records[wait_id] = terminal

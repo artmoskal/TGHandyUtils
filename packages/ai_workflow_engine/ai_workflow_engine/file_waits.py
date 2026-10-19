@@ -11,6 +11,7 @@ from contextlib import contextmanager
 from datetime import datetime
 import fcntl
 import json
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -24,6 +25,46 @@ from ai_workflow_engine.waits import (
     InMemoryWaitCoordinator, WaitClaim, WaitClaimOutcome, WaitEvent, WaitHealth,
     WaitReceipt, WaitRecord, WaitRegistrationAbortOutcome, WaitDeliveryCommit,
 )
+
+
+def _json_mode_inert(value: Any) -> bool:
+    """Prove owned containers need no Pydantic JSON transformation, per call.
+
+    Normalization/validation has already rejected cycles and unsafe values.
+    Never reuse this proof across calls or trust subclass/metaclass equality.
+    """
+    kind = type(value)
+    if kind is str or kind is int or kind is bool or kind is type(None):
+        return True
+    if kind is float:
+        return math.isfinite(value)
+    if kind is dict:
+        return all(type(key) is str and _json_mode_inert(item) for key, item in value.items())
+    if kind is list:
+        return all(_json_mode_inert(item) for item in value)
+    return False
+
+
+class _FileWaitTransitions(InMemoryWaitCoordinator):
+    """Same transitions, but immutable storage owns the validated outcome body."""
+
+    def __init__(self, values: _ImmutableValues, **kwargs):
+        super().__init__(**kwargs)
+        self._values = values
+
+    def _store_outcome(self, outcome: WaitDeliveryCommit) -> tuple[dict, str]:
+        if _json_mode_inert(outcome.result):
+            header = outcome.model_dump(mode="json", exclude={"result"})
+            wire = {key: outcome.result if key == "result" else header[key]
+                    for key in WaitDeliveryCommit.model_fields}
+        else:
+            # Tuples, coerced keys and custom scalars retain the full old
+            # projection; this optimization cannot narrow working outputs.
+            wire = outcome.model_dump(mode="json")
+        namespace = json.dumps([outcome.wait_id, outcome.registration_id, "outcomes"])
+        digest = self._values.put(namespace, wire)
+        return {"wait_id": outcome.wait_id, "registration_id": outcome.registration_id,
+                "digest": digest}, digest
 
 
 class FileWaitCoordinator:
@@ -108,13 +149,12 @@ class FileWaitCoordinator:
         for table in ("snapshots", "definitions", "outcomes"):
             values = dict(state.get(table, {}))
             for wait_id, value in values.items():
-                if isinstance(value, (str, WaitDeliveryCommit)):
+                if isinstance(value, str):
                     registration_id = state["receipts"][wait_id].registration_id
                     namespace = json.dumps([wait_id, registration_id, table])
                     values[wait_id] = {
                         "wait_id": wait_id, "registration_id": registration_id,
-                        "digest": self._values.put(namespace, value.model_dump(mode="json")
-                                                   if isinstance(value, WaitDeliveryCommit) else value),
+                        "digest": self._values.put(namespace, value),
                     }
             state[table] = values
         encoded = TypeAdapter(dict).dump_json(state)
@@ -153,7 +193,7 @@ class FileWaitCoordinator:
                         and state.get("accepted_events", {}).get(wait_id) == event.event_id
                         and binding.get("outcome_digest") is not None):
                     state["outcomes"][wait_id] = self._body(state, "outcomes", wait_id)
-            reference = InMemoryWaitCoordinator(clock=self._clock, shared_state=state)
+            reference = _FileWaitTransitions(self._values, clock=self._clock, shared_state=state)
             reference.adapter_id = self.adapter_id
             result = await getattr(reference, operation)(*args, **kwargs)
             if (operation in {"register", "abort_registration", "complete", "fail", "cancel"}
