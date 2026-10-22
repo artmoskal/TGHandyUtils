@@ -98,8 +98,8 @@ def amended_limits(link, current):
     return current.model_copy(update={"timeout_s": link.amendment.new_total_timeout_s})
 
 
-def recovery_snapshot(journal, saved, recovered, registered, delivery, link):
-    """Authorize exactly one parent->successor edge, or its normal crash retry."""
+def validate_recovery_source(saved, delivery, link):
+    """Authenticate the same compact parent/child edge before any body loads."""
     owner = saved.data.get("delivery") or {}
     fresh_edge = owner.get("wait_id") == link.amendment.source_wait_id
     if fresh_edge:
@@ -107,6 +107,15 @@ def recovery_snapshot(journal, saved, recovered, registered, delivery, link):
                 or saved.step_index != link.progress_revision
                 or saved.metadata["content_sha256"] != link.progress_digest):
             raise NativeProgressError("terminal recovery progress/source changed", reason="stale_claim")
+    elif (owner.get("wait_id") != delivery["wait_id"] or owner.get("event_id") != delivery["event_id"]
+          or saved.data.get("time_recovery") != link.model_dump(mode="json")):
+        raise NativeProgressError("native progress belongs to another recovery delivery", reason="stale_claim")
+    return fresh_edge
+
+
+def recovery_snapshot(journal, saved, recovered, delivery, link):
+    """Authorize exactly one parent->successor edge, or its normal crash retry."""
+    if validate_recovery_source(saved, delivery, link):
         phase = saved.data.get("fanout_progress", {}).get(recovered.suspended_node, {}).get("phase")
         unfinished = (saved.data["cursor"]["position"] == "before"
                       or recovered.node_status.get(recovered.suspended_node) not in {"accepted", "completed"}
@@ -120,9 +129,6 @@ def recovery_snapshot(journal, saved, recovered, registered, delivery, link):
                 "payload": recovered.node_inputs.get(recovered.suspended_node, recovered.payload),
                 "reason": "time_exhaustion_reentry",
             })
-    elif (owner.get("wait_id") != delivery["wait_id"] or owner.get("event_id") != delivery["event_id"]
-          or saved.data.get("time_recovery") != link.model_dump(mode="json")):
-        raise NativeProgressError("native progress belongs to another recovery delivery", reason="stale_claim")
     return recovered.model_copy(update={
         "durable_wait_id": delivery["wait_id"],
         "run_timeout_s": link.amendment.new_total_timeout_s,

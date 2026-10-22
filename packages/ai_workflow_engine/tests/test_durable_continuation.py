@@ -49,7 +49,7 @@ _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
 
 
 async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
-                               crash=None, observation=False):
+                               crash=None, observation=False, state_bytes=0):
     """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
 
     The injected session clock consumes the total after the second acceptance.
@@ -175,6 +175,8 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     goal = WorkflowGoal(workflow_type="time-exhausted", objective="Finish the same exact three units",
                         goal_id="time-exhausted-goal", metadata={"run_id": "same-time-exhausted-run"})
     payload = {"units": ["a", "b", "c"]}
+    if state_bytes:
+        payload["synthetic_state"] = "x" * state_bytes
     engine = build()
     if not prepared:
         persisted = json.loads((tmp_path / "time-case.json").read_text())
@@ -325,6 +327,480 @@ async def test_time_exhausted_unknown_accounting_keeps_real_pending_receipt_and_
     assert fact.worker_call_count == 3 and fact.recorded_event_count == 2
     assert len(accepted.run_result.usage.events) == 3 and accepted.run_result.usage.tool_call_count == 0
     assert accepted.run_result.usage.worker_call_count == 4
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["entry-parse", "native-latest"])
+async def test_time_preflight_refuses_without_materializing_state(tmp_path, monkeypatch, boundary):
+    """An authenticated strict refusal needs usage facts, not accepted state graphs."""
+    from ai_workflow_engine import MachineSnapshot
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    before = (tmp_path / "progress.jsonl").read_bytes()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail(f"{boundary} materialized before strict accounting refusal")
+
+    if boundary == "entry-parse":
+        monkeypatch.setattr(MachineSnapshot, "model_validate_json", classmethod(forbidden))
+    else:
+        monkeypatch.setattr(CompiledProgressJournal, "load_snapshot", forbidden)
+    refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert refused.kind == "rejected" and refused.refusal_reason == "accounting_unknown", refused
+    assert refused.retryable and refused.attempt == 0 and refused.wait_status == "pending"
+    source = await case.engine.wait_coordinator.get(case.handle.wait_id)
+    child = await case.engine.wait_coordinator.get(refused.wait_id)
+    assert source == case.record_before and child.resume_attempts == 0
+    assert refused.accounting_uncertainty.unknown_event_ids == (
+        "terminal-usage-unknown-" + child.time_recovery.source_outcome_digest,)
+    assert refused.accounting_uncertainty.progress_revision == case.saved.step_index
+    assert refused.accounting_uncertainty.progress_digest == case.saved.metadata["content_sha256"]
+    assert not (await case.engine.wait_coordinator.health()).claimed
+    assert (tmp_path / "progress.jsonl").read_bytes() == before
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+
+
+@pytest.mark.asyncio
+async def test_native_selected_recovery_releases_registered_entry_before_latest(tmp_path, monkeypatch):
+    """Public file-backed recovery must not retain its old typed state while loading new."""
+    import weakref
+    from ai_workflow_engine import MachineSnapshot
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    parsed_entries, native_loads = [], []
+    original_parse = MachineSnapshot.model_validate_json
+    original_load = CompiledProgressJournal.load_snapshot
+
+    def parsed(cls, value, *args, **kwargs):
+        entry = original_parse(value, *args, **kwargs)
+        parsed_entries.append(weakref.ref(entry))
+        return entry
+
+    def loaded(journal, run_id):
+        assert all(entry() is None for entry in parsed_entries), (
+            "registered typed entry overlaps latest native materialization")
+        native_loads.append(run_id)
+        return original_load(journal, run_id)
+
+    monkeypatch.setattr(MachineSnapshot, "model_validate_json", classmethod(parsed))
+    monkeypatch.setattr(CompiledProgressJournal, "load_snapshot", loaded)
+    result = await case.build().continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert result.kind == "executed" and result.run_result.status == "completed", result
+    assert len(parsed_entries) == 2 and len(native_loads) == 2
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+@pytest.mark.asyncio
+async def test_native_resumed_executor_does_not_reload_full_machine(tmp_path, monkeypatch):
+    """The executor needs progress/cursor, not a third full accepted-state graph."""
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    native_loads = []
+    original_load = CompiledProgressJournal.load_snapshot
+
+    def loaded(journal, run_id):
+        native_loads.append(run_id)
+        return original_load(journal, run_id)
+
+    monkeypatch.setattr(CompiledProgressJournal, "load_snapshot", loaded)
+    result = await case.build().continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert result.kind == "executed" and result.run_result.status == "completed", result
+    assert len(native_loads) == 2, f"preflight/resume rebuilt full state {len(native_loads)} times"
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("time_recovery", [False, True], ids=["ordinary-native", "time-recovery"])
+async def test_progress_only_restore_equals_full_validation_and_independent_values(tmp_path, monkeypatch, time_recovery):
+    if time_recovery:
+        case = await _time_exhausted_case(tmp_path, monkeypatch)
+        engine, run_id = case.engine, case.handle.run_id
+    else:
+        _native_plan_options(tmp_path, admission=True, usage=True,
+            limits={"timeout_s": 10.0, "max_estimated_usd": 0.1})
+        _run_phase(tmp_path, "admit", fanout=True)
+        assert _invoke_phase(tmp_path, "crash", fanout=True).returncode == 37
+        (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+        engine, run_id = _engine(tmp_path, "continue", fanout=True), tmp_path.name
+    journal = CompiledProgressJournal(engine.checkpoint_store)
+    _, snapshot = journal.load_snapshot(run_id)
+    definition = engine._resolve(snapshot.workflow_id)
+    expected = journal.validate_snapshot(definition, snapshot)[0]
+    actual = journal.restore_progress(definition, snapshot)
+    keys = ("fanout_progress", "pending_invocations", "cursor")
+    assert {key: actual.data[key] for key in keys} == {key: expected.data[key] for key in keys}
+    accepted = next(entry["accepted"] for entry in actual.data["fanout_progress"].values() if entry["accepted"])
+    item = next(iter(accepted.values()))
+    assert isinstance(item["output"], dict)
+    item["output"]["caller-mutation"] = True
+    fresh = journal.restore_progress(definition, snapshot)
+    assert {key: fresh.data[key] for key in keys} == {key: expected.data[key] for key in keys}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["compact-facts", "entry-proof", "progress-bodies"])
+async def test_recovery_rechecks_revision_after_each_split_boundary(tmp_path, monkeypatch, boundary):
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    # Public admission creates the exact pending child before injecting a race.
+    refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    child = await case.engine.wait_coordinator.get(refused.wait_id)
+    receipt = await case.engine.wait_coordinator.load_receipt(child.wait_id)
+    delivery = {"wait_id": child.wait_id, "event_id": case.amendment["event_id"],
+                "registration_id": receipt.registration_id, "wait_version": child.version + 1,
+                "time_recovery": child.time_recovery.model_dump(mode="json")}
+    journal = CompiledProgressJournal(case.engine.checkpoint_store)
+    definition = case.engine._resolve("time-exhausted")
+
+    def advance():
+        raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+        saved = raw.latest(case.handle.run_id)
+        data = {**saved.data, "race-marker": boundary}
+        raw.save(saved.model_copy(update={"step_index": saved.step_index + 1, "data": data,
+            "metadata": {"previous_content_sha256": saved.metadata["content_sha256"],
+                         "content_sha256": journal._digest(data)}}))
+
+    if boundary == "entry-proof":
+        proof = journal.prepare_recovery(definition, case.snapshot, delivery)
+        advance()
+        with pytest.raises(NativeProgressError, match="revision changed"):
+            journal.materialize_recovery(definition, proof, delivery)
+    else:
+        operation = journal._get if boundary == "compact-facts" else journal._unpack_result
+        advanced = []
+
+        def changing(*args, **kwargs):
+            result = operation(*args, **kwargs)
+            if not advanced:
+                advanced.append(True)
+                advance()
+            return result
+
+        monkeypatch.setattr(journal, "_get" if boundary == "compact-facts" else "_unpack_result", changing)
+        with pytest.raises(NativeProgressError, match="revision changed"):
+            if boundary == "compact-facts":
+                journal.preflight_accounting(definition, case.handle.run_id, delivery,
+                    limits_for_goal=lambda goal: RuntimeLimits(max_estimated_usd=1.0))
+            else:
+                journal.restore_progress(definition, case.snapshot)
+        assert advanced
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+    assert (await case.engine.wait_coordinator.get(child.wait_id)).resume_attempts == 0
+
+
+@pytest.mark.asyncio
+async def test_public_entry_proof_race_is_retryable_before_claim_or_dispatch(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    prepare = CompiledProgressJournal.prepare_recovery
+    advanced = []
+
+    def changing(journal, definition, snapshot, delivery):
+        proof = prepare(journal, definition, snapshot, delivery)
+        if proof is not None and not advanced:
+            raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+            saved = raw.latest(case.handle.run_id)
+            data = {**saved.data, "race-marker": "after-proof"}
+            raw.save(saved.model_copy(update={"step_index": saved.step_index + 1, "data": data,
+                "metadata": {"previous_content_sha256": saved.metadata["content_sha256"],
+                             "content_sha256": journal._digest(data)}}))
+            advanced.append(True)
+        return proof
+
+    monkeypatch.setattr(CompiledProgressJournal, "prepare_recovery", changing)
+    refused = await case.build().continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert advanced and refused.kind == "rejected" and refused.retryable
+    assert refused.refusal_reason == "progress_unavailable" and refused.attempt == 0
+    assert refused.wait_status == "pending"
+    assert (await case.engine.wait_coordinator.get(case.handle.wait_id)) == case.record_before
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+
+
+@pytest.mark.asyncio
+async def test_exact_acknowledgement_cannot_bypass_corrupt_latest_body(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    saved = raw.latest(case.handle.run_id)
+    body = raw._values._path(case.handle.run_id, saved.data["machine"]["payload_ref"])
+    body.write_bytes(b'{"corrupt":true}')
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
+    # The cheap refusal has no body authority. Exact consent must still cross
+    # every complete body/identity check and cannot convert corruption into work.
+    strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert strict.refusal_reason == "accounting_unknown" and strict.accounting_uncertainty == refused.accounting_uncertainty
+    accepted = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment,
+        acknowledge_uncertainty=refused.accounting_uncertainty)
+    assert accepted.kind == "rejected" and accepted.retryable and accepted.attempt == 0
+    assert accepted.refusal_reason == "progress_unavailable"
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+
+
+async def _fresh_registered_unknown(root, *, prepared=False):
+    """Real ordinary registration with unknown usage BEFORE its first delivery."""
+    def seed(_context, payload):
+        _log(root, "seed")
+        record_usage_event(WorkflowUsageEvent(provider="fixture", model="fixture", operation="tool", node="seed",
+            event_id="ordinary-unknown", usage_error="usage_event_missing", metadata={"usage_unknown": True}))
+        return payload
+
+    def gate(context, payload):
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data=payload)
+
+    def build(capped):
+        coordinator = FileWaitCoordinator(root, clock=lambda: _NOW)
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
+        if capped:
+            builder.with_profile(WorkflowProfile(workflow_type="fresh-unknown",
+                limits=RuntimeLimits(max_estimated_usd=1.0)))
+        for name, handler in {"seed": seed, "gate": gate, "finish": lambda context, payload: payload,
+                              "expired": lambda context, payload: payload}.items():
+            builder.register_capability(name, handler, kind="deterministic")
+        builder.register_workflow(WorkflowBuilder("fresh-unknown").step("seed")
+            .wait("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="expired")
+            .step("finish").step("expired").build())
+        return builder.build()
+
+    if not prepared:
+        result = await build(False).run("fresh-unknown", {"ordinary": True}, goal=WorkflowGoal(
+            workflow_type="fresh-unknown", objective="ordinary registered source",
+            goal_id="fresh-goal", metadata={"run_id": "fresh-run"}))
+        assert result.status == "requires_user_input", result
+        (root / "handle.json").write_text(result.wait_handle.model_dump_json())
+    handle = WaitHandle.model_validate_json((root / "handle.json").read_text())
+    return await build(True).deliver_wait_event(handle, WaitEvent(kind="signal", event_id="fresh-delivery", payload=True))
+
+
+def _released_preflight_refusal(root, mode, wheel):
+    script = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import ai_workflow_engine
+assert ai_workflow_engine.__version__ == "0.12.15"
+assert ai_workflow_engine.__file__.startswith(sys.argv[1])
+import pytest
+spec = importlib.util.spec_from_file_location(sys.argv[5], sys.argv[2])
+fixture = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = fixture
+spec.loader.exec_module(fixture)
+async def main():
+    root, mode = Path(sys.argv[3]), sys.argv[4]
+    if mode in {"terminal", "combined"}:
+        patch = pytest.MonkeyPatch()
+        try:
+            case = await fixture._time_exhausted_case(root, patch, prepared=False)
+            outcome = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+                "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+            data = outcome.model_dump(mode="json")
+        finally:
+            patch.undo()
+    elif mode == "fresh-registered":
+        data = (await fixture._fresh_registered_unknown(root, prepared=True)).model_dump(mode="json")
+    else:
+        await fixture._phase(root, "continue", False)
+        data = json.loads((root / "continue.json").read_text())["delivery"]
+    fields = ("refusal_reason", "retryable", "attempt", "wait_status", "accounting_uncertainty")
+    print("DIFFERENTIAL=" + json.dumps({key: data[key] for key in fields}, sort_keys=True))
+asyncio.run(main())
+'''
+    result = subprocess.run([sys.executable, "-c", script, str(wheel), str(Path(__file__).resolve()),
+        str(root), mode, __name__], capture_output=True, text=True, timeout=45)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(next(line.removeprefix("DIFFERENTIAL=") for line in result.stdout.splitlines()
+                           if line.startswith("DIFFERENTIAL=")))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["terminal", "pending", "combined", "fresh-registered"])
+async def test_compact_refusal_equals_actual_v01215_wheel(tmp_path, monkeypatch, mode):
+    wheel = Path(__file__).resolve().parents[3] / "infra/test-results/durable-continuation-20261016/release-published-v01215/ai_workflow_engine-0.12.15-py3-none-any.whl"
+    if not wheel.exists():
+        pytest.skip("actual0.12.15 wheel required in release qualification gate")
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "da54c40c13c7b3ab7d3c7f53c995a081467bb484547ac1f30336d0e2d15d38c4"
+    if mode in {"terminal", "combined"}:
+        case = await _time_exhausted_case(tmp_path, monkeypatch)
+        if mode == "combined":
+            # Seed one valid unfinished native invocation in this synthetic
+            # fixture, retaining the real contained terminal outcome separately.
+            raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+            saved = raw.latest(case.handle.run_id)
+            data = {**saved.data, "pending_invocations": {"units:2": {
+                "recovery": "safe_retry", "kind": "external", "metered": True,
+                "provider": "deterministic-fixture", "model": "fixture-v1", "node_id": "units",
+                "worker_count_at_start": 3, "usage_event_ids": []}}}
+            raw.save(saved.model_copy(update={"step_index": saved.step_index + 1, "data": data,
+                "metadata": {"previous_content_sha256": saved.metadata["content_sha256"],
+                             "content_sha256": CompiledProgressJournal._digest(data)}}))
+        outcome = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+            "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+        actual = outcome.model_dump(mode="json")
+    elif mode == "pending":
+        _lost_capped_run(tmp_path)
+        actual = _run_phase(tmp_path, "continue")["delivery"]
+    else:
+        selections = []
+        selection = CompiledProgressJournal._native_selection
+
+        def observed(saved, delivery):
+            result = selection(saved, delivery)
+            selections.append(result[0])
+            return result
+
+        monkeypatch.setattr(CompiledProgressJournal, "_native_selection", staticmethod(observed))
+        actual = (await _fresh_registered_unknown(tmp_path)).model_dump(mode="json")
+        assert selections and not any(selections), "a fresh ordinary wait must retain its registered source"
+    assert actual["refusal_reason"] == "accounting_unknown", actual
+    fields = ("refusal_reason", "retryable", "attempt", "wait_status", "accounting_uncertainty")
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
+    assert _released_preflight_refusal(tmp_path, mode, wheel) == {key: actual[key] for key in fields}
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+
+
+async def _measure_preflight_lifetime(root, state_mib):
+    """Synthetic public File path; no retained application bodies or GC forcing."""
+    import time
+    import weakref
+    from ai_workflow_engine import MachineSnapshot
+
+    patch = pytest.MonkeyPatch()
+    try:
+        case = await _time_exhausted_case(root, patch, state_bytes=state_mib * 1024 * 1024)
+        # The setup fixture must not itself retain a setup snapshot during the
+        # measured operation. Only public original input/goal remain caller-owned.
+        del case.snapshot, case.saved, case.failed
+        entries, phases, parses = [], [], []
+        parse, load = MachineSnapshot.model_validate_json, CompiledProgressJournal.load_snapshot
+
+        def metrics():
+            status = {}
+            for line in Path("/proc/self/status").read_text().splitlines():
+                if line.startswith(("VmRSS:", "RssAnon:")):
+                    key, value, _unit = line.split()
+                    status[key.rstrip(":")] = int(value) * 1024
+            status["cgroup_current"] = int(Path("/sys/fs/cgroup/memory.current").read_text())
+            status["typed_entries_alive"] = sum(entry() is not None for entry in entries)
+            frame = inspect.currentframe().f_back
+            preflight = False
+            try:
+                while frame is not None:
+                    if frame.f_code.co_name == "preflight" and frame.f_code.co_filename.endswith("/builder.py"):
+                        preflight = True
+                    if frame.f_code.co_name == "deliver" and frame.f_code.co_filename.endswith("/wait_runtime.py"):
+                        if preflight:
+                            # Reading f_locals here would create an observer-owned
+                            # reference to the wire that can survive fast-local
+                            # deletion. The preflight callback's wire length was
+                            # already measured at its actual parse boundary.
+                            status["runtime_wire_chars"] = parses[-1]
+                            status["delivery_phase"] = "pending"
+                        else:
+                            local = frame.f_locals
+                            status["runtime_wire_chars"] = len(local.get("snapshot_json", ""))
+                            status["delivery_phase"] = local["record"].status
+                            del local
+                        break
+                    frame = frame.f_back
+            finally:
+                del frame
+            return status
+
+        def parsed(cls, value, *args, **kwargs):
+            entry = parse(value, *args, **kwargs)
+            parses.append(len(value))
+            entries.append(weakref.ref(entry))
+            return entry
+
+        def loaded(journal, run_id):
+            phases.append({"edge": "before", **metrics()})
+            result = load(journal, run_id)
+            phases.append({"edge": "after", **metrics()})
+            return result
+
+        patch.setattr(MachineSnapshot, "model_validate_json", classmethod(parsed))
+        patch.setattr(CompiledProgressJournal, "load_snapshot", loaded)
+        started, cpu = time.perf_counter(), time.process_time()
+        refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+            "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+        strict = {"parses": len(parses), "latest_loads": len(phases) // 2,
+                  "cpu_s": time.process_time() - cpu, "wall_s": time.perf_counter() - started,
+                  "phases": list(phases), "refusal_reason": refused.refusal_reason}
+        assert refused.refusal_reason == "accounting_unknown" and refused.attempt == 0
+        entries.clear()
+        parses.clear()
+        phases.clear()
+        started, cpu = time.perf_counter(), time.process_time()
+        result = await case.build().continue_time_exhausted(
+            "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+        assert result.kind == "executed" and result.run_result.status == "completed", result
+        assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+        return {"state_mib": state_mib, "strict": strict,
+                "positive": {"parses": len(parses), "latest_loads": len(phases) // 2,
+                    "cpu_s": time.process_time() - cpu, "wall_s": time.perf_counter() - started,
+                    "phases": phases, "output": result.run_result.output}}
+    finally:
+        patch.undo()
+
+
+@pytest.mark.parametrize("state_mib", [1, 8])
+def test_public_preflight_order_and_lifetime_cost_against_v01215(tmp_path, state_mib, request):
+    selected = any("test_public_preflight_order_and_lifetime_cost_against_v01215" in str(arg)
+                   for arg in request.config.invocation_params.args)
+    if state_mib > 1 and not selected:
+        pytest.skip("select the synthetic lifetime-cost node through ./test.sh")
+    wheel = Path(__file__).resolve().parents[3] / "infra/test-results/durable-continuation-20261016/release-published-v01215/ai_workflow_engine-0.12.15-py3-none-any.whl"
+    if not wheel.exists():
+        pytest.skip("actual0.12.15 wheel required in release qualification gate")
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "da54c40c13c7b3ab7d3c7f53c995a081467bb484547ac1f30336d0e2d15d38c4"
+    script = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+if sys.argv[1]:
+    sys.path.insert(0, sys.argv[1])
+import ai_workflow_engine
+assert bool(sys.argv[1]) == ai_workflow_engine.__file__.startswith(sys.argv[1] or "not-a-wheel")
+spec = importlib.util.spec_from_file_location(sys.argv[5], sys.argv[2])
+fixture = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = fixture
+spec.loader.exec_module(fixture)
+root = Path(sys.argv[3])
+root.mkdir()
+print("COST=" + json.dumps(asyncio.run(fixture._measure_preflight_lifetime(root, int(sys.argv[4])))))
+'''
+    reports = {}
+    for name, archive in (("v01215", str(wheel)), ("candidate", "")):
+        run = subprocess.run([sys.executable, "-c", script, archive, str(Path(__file__).resolve()),
+            str(tmp_path / name), str(state_mib), __name__], capture_output=True, text=True, timeout=180)
+        assert run.returncode == 0, run.stdout + run.stderr
+        reports[name] = json.loads(next(line.removeprefix("COST=") for line in run.stdout.splitlines()
+                                       if line.startswith("COST=")))
+    old, new = reports["v01215"], reports["candidate"]
+    assert old["strict"]["parses"] == old["strict"]["latest_loads"] == 1
+    assert new["strict"]["parses"] == new["strict"]["latest_loads"] == 0
+    assert old["positive"]["latest_loads"] == 3 and new["positive"]["latest_loads"] == 2
+    assert old["positive"]["output"] == new["positive"]["output"]
+    for phase in new["positive"]["phases"]:
+        if phase["edge"] == "before":
+            assert phase["typed_entries_alive"] == 0, phase
+            if phase["delivery_phase"] == "claimed":
+                assert phase["runtime_wire_chars"] == 0, phase
+            else:
+                assert phase["runtime_wire_chars"] > 0, "preflight wire residual must be disclosed"
+    assert any(p["runtime_wire_chars"] > 0 and p["delivery_phase"] == "claimed"
+               for p in old["positive"]["phases"])
+    destination = ((Path("infra/test-results/durable-continuation-20261016/measured-preflight")
+                    if selected else tmp_path) / f"lifetime-cost-{state_mib}.json")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_text(json.dumps(reports, indent=2))
+    request.node.user_properties.append(("preflight_lifetime_cost", json.dumps(reports)))
 
 
 @pytest.mark.asyncio

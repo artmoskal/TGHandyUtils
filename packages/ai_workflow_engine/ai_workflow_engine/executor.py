@@ -593,7 +593,7 @@ class WorkflowExecutor:
             journal = CompiledProgressJournal(self.checkpoint_store)
             # This path needs restored progress, not a second live full machine.
             # Drop the validated body's reference before dispatching any work.
-            saved = journal.validate_snapshot(definition, snapshot)[0]
+            saved = journal.restore_progress(definition, snapshot)
             state["fanout_progress"] = saved.data.get("fanout_progress", {})
             state["pending_invocations"] = saved.data.get("pending_invocations", {})
             delivery = context.metadata.get("wait_delivery")

@@ -328,6 +328,7 @@ class DurableWaitRuntime:
                         **({"time_recovery": record.time_recovery.model_dump(mode="json")}
                            if record.time_recovery is not None else {}),
                     })
+                del snapshot_json  # No obsolete preflight wire survives claim/reload.
             except NativeProgressError as error:
                 return WaitDeliveryOutcome(
                     kind="rejected", wait_id=wait_id, wait_status=record.status,
@@ -409,7 +410,7 @@ class DurableWaitRuntime:
         nested_token = _NESTED_REGISTRATION_SETTLED.set(nested_settlements)
         try:
             try:
-                run_result = await self._resume_port(  # type: ignore[misc]
+                resuming = self._resume_port(  # type: ignore[misc]
                     snapshot_json,
                     {
                         "__wait_delivery__": {
@@ -429,6 +430,10 @@ class DurableWaitRuntime:
                         "payload": resume_event,
                     },
                 )
+                # The coroutine owns the wire until builder.resume rebinds it to
+                # the validated entry; this frame must not retain it through run.
+                del snapshot_json
+                run_result = await resuming
             except asyncio.CancelledError as cancellation:
                 if nested_settlements:
                     await self._fail_after_nested_registration(

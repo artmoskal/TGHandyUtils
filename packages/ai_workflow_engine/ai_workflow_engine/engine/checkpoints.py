@@ -8,6 +8,7 @@ import os
 import re
 import tempfile
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Protocol
@@ -387,6 +388,15 @@ class NativeProgressError(ValueError):
         self.accounting_uncertainty = accounting_uncertainty
 
 
+@dataclass(frozen=True)
+class _RecoveryProof:
+    """One call's compact binding, never a retained registered machine or lease."""
+
+    saved: WorkflowCheckpoint
+    bindings: dict[str, str]
+    durable_wait_id: str | None
+
+
 class CompiledProgressJournal:
     """Private native machine progress in the EXISTING checkpoint-store port.
 
@@ -561,31 +571,171 @@ class CompiledProgressJournal:
     def validate_loaded_snapshot(self, definition: Any, snapshot: Any, saved: WorkflowCheckpoint,
                                  *, additional_snapshots: tuple[Any, ...] = ()) -> None:
         """Recheck fresh compact authority, never rematerialize the same bodies."""
-        from pydantic import TypeAdapter
-
         expected_bindings = []
-        definition_digest = definition.definition_digest()
         for candidate in (snapshot, *additional_snapshots):
-            initial = candidate.node_outputs.get("__input__", candidate.payload)
-            expected_bindings.append({
-                "definition_digest": definition_digest,
-                "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
-                "goal_id": candidate.goal.goal_id,
-                "goal_digest": self._digest(candidate.goal.model_dump(mode="json")),
-            })
             if candidate.run_context.workflow_id != saved.workflow_id:
                 raise ValueError("native progress run/input/definition/goal binding changed")
-        # Re-read AFTER all candidate bindings have been computed. Both the
-        # supplied request and restored state must match this ONE fresh revision.
-        current = self._manifest(snapshot.run_context.workflow_id)
+            expected_bindings.append(self._snapshot_bindings(definition, candidate))
+        self._validate_bindings(definition, saved, expected_bindings)
+
+    def _snapshot_bindings(self, definition: Any, snapshot: Any) -> dict[str, str]:
+        from pydantic import TypeAdapter
+
+        initial = snapshot.node_outputs.get("__input__", snapshot.payload)
+        return {
+            "definition_digest": definition.definition_digest(),
+            "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
+            "goal_id": snapshot.goal.goal_id,
+            "goal_digest": self._digest(snapshot.goal.model_dump(mode="json")),
+        }
+
+    @staticmethod
+    def _same_revision(saved: WorkflowCheckpoint, current: WorkflowCheckpoint | None) -> None:
         if (current is None or current.workflow_id != saved.workflow_id
                 or current.workflow_type != saved.workflow_type or current.step_index != saved.step_index
                 or current.metadata["content_sha256"] != saved.metadata["content_sha256"]):
             raise NativeProgressError("native progress revision changed during materialization; retry current progress")
+
+    def _require_current(self, saved: WorkflowCheckpoint) -> WorkflowCheckpoint:
+        current = self._manifest(saved.workflow_id)
+        self._same_revision(saved, current)
+        return current
+
+    def _validate_bindings(self, definition: Any, saved: WorkflowCheckpoint, expected_bindings: list[dict]) -> None:
+        # Re-read AFTER all candidate bindings have been computed. Both the
+        # supplied request and restored state must match this ONE fresh revision.
+        current = self._require_current(saved)
         if (current.workflow_type != definition.workflow_id
                 or any(current.data.get(key) != value
                        for expected in expected_bindings for key, value in expected.items())):
             raise ValueError("native progress run/input/definition/goal binding changed")
+
+    def restore_progress(self, definition: Any, snapshot: Any) -> WorkflowCheckpoint:
+        """Restore execution controls against an ALREADY restored typed machine.
+
+        Accepted fanout outputs still get independent digest-checked decodes;
+        payload, node slots and the full machine are not loaded again.
+        """
+        saved = self._manifest(snapshot.run_context.workflow_id)
+        if saved is None:
+            raise NativeProgressError("native progress record missing; refusing continuation")
+        progress = {
+            node: {**entry, "accepted": {index: self._unpack_result(saved.workflow_id, value)
+                                        for index, value in entry["accepted"].items()}}
+            for node, entry in saved.data["fanout_progress"].items()
+        }
+        # Binding validation performs the ONE fresh revision check AFTER every
+        # accepted body read, just as the full typed validator does.
+        self.validate_loaded_snapshot(definition, snapshot, saved)
+        return saved.model_copy(update={"data": {**saved.data, "fanout_progress": progress}})
+
+    @staticmethod
+    def _native_selection(saved: WorkflowCheckpoint, delivery: Any) -> tuple[bool, Any]:
+        owner = saved.data.get("delivery") or {}
+        link = delivery.get("time_recovery")
+        if link is not None:
+            from ai_workflow_engine.time_recovery import validate_recovery_source
+            from ai_workflow_engine.wait_contract import TimeExhaustionRecovery
+            from ai_workflow_engine.waits import _stored_model_data
+
+            link = TimeExhaustionRecovery.model_validate(_stored_model_data(link))
+            validate_recovery_source(saved, delivery, link)
+            return True, link
+        if not owner or owner.get("wait_id") != delivery["wait_id"]:
+            return False, None
+        if owner.get("event_id") != delivery["event_id"]:
+            raise ValueError("native progress belongs to a different accepted event")
+        return True, None
+
+    def preflight_accounting(self, definition: Any, run_id: str, delivery: Any, *,
+                             limits_for_goal: Any, acknowledgement: Any = None) -> None:
+        """A compact refusal is NOT an execution/entry-validation credential."""
+        from ai_workflow_engine.models import WorkflowGoal, WorkflowRunContext
+
+        try:
+            saved = self._manifest(run_id)
+            if saved is None:
+                raise ValueError("native progress record missing; refusing continuation")
+            selected, link = self._native_selection(saved, delivery)
+            if not selected:
+                return  # Fresh registered-source waits keep their full original path.
+            machine = saved.data["machine"]
+            goal = WorkflowGoal.model_validate(self._get(run_id, machine["goal_ref"]))
+            context = WorkflowRunContext.model_validate(self._get(run_id, machine["run_context_ref"]))
+            if (saved.workflow_type != definition.workflow_id or machine["workflow_id"] != definition.workflow_id
+                    or saved.data["definition_digest"] != definition.definition_digest()
+                    or context.workflow_id != run_id or context.goal_id != goal.goal_id
+                    or context.workflow_type != goal.workflow_type
+                    or saved.data["goal_id"] != goal.goal_id
+                    or saved.data["goal_digest"] != self._digest(goal.model_dump(mode="json"))):
+                raise ValueError("native progress run/input/definition/goal binding changed")
+            limits = limits_for_goal(goal)
+            try:
+                summary = self._recovery_usage(saved, link)
+                self._accounting_usage(run_id, summary, limits, saved, delivery, acknowledgement)
+            finally:
+                self._require_current(saved)
+        except NativeProgressError:
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            raise NativeProgressError(str(exc)) from exc
+
+    def prepare_recovery(self, definition: Any, snapshot: Any, delivery: Any) -> _RecoveryProof | None:
+        """Validate an entry, returning only compact facts needed after its release."""
+        try:
+            saved = self._manifest(snapshot.run_context.workflow_id)
+            if saved is None:
+                raise ValueError("native progress record missing; refusing continuation")
+            selected, _ = self._native_selection(saved, delivery)
+            if not selected:
+                return None
+            bindings = self._snapshot_bindings(definition, snapshot)
+            if snapshot.run_context.workflow_id != saved.workflow_id:
+                raise ValueError("native progress run/input/definition/goal binding changed")
+            self._validate_bindings(definition, saved, [bindings])
+            return _RecoveryProof(saved, bindings, snapshot.durable_wait_id)
+        except NativeProgressError:
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            raise NativeProgressError(str(exc)) from exc
+
+    def materialize_recovery(self, definition: Any, proof: _RecoveryProof, delivery: Any, *,
+                             limits: Any = None, acknowledgement: Any = None) -> Any:
+        """Caller releases its entry BEFORE this full latest-machine load."""
+        try:
+            loaded = self.load_snapshot(proof.saved.workflow_id)
+            if loaded is None:
+                raise ValueError("native progress record missing; refusing continuation")
+            saved, recovered = loaded
+            self._same_revision(proof.saved, saved)
+            if recovered.run_context.workflow_id != saved.workflow_id:
+                raise ValueError("native progress run/input/definition/goal binding changed")
+            self._validate_bindings(definition, saved, [proof.bindings, self._snapshot_bindings(definition, recovered)])
+            selected, link = self._native_selection(saved, delivery)
+            if not selected:
+                raise NativeProgressError("native recovery selection changed; retry current progress")
+            return self._finish_recovery(saved, recovered, delivery, link, proof.durable_wait_id,
+                                         limits, acknowledgement)
+        except NativeProgressError:
+            raise
+        except (ValueError, KeyError, TypeError) as exc:
+            raise NativeProgressError(str(exc)) from exc
+
+    def _finish_recovery(self, saved: WorkflowCheckpoint, recovered: Any, delivery: Any, link: Any,
+                         durable_wait_id: str | None, limits: Any, acknowledgement: Any) -> Any:
+        if link is not None:
+            from ai_workflow_engine.time_recovery import recovery_snapshot
+
+            recovered = recovery_snapshot(self, saved, recovered, delivery, link)
+        if saved.data.get("pending_invocations"):
+            usage = self._recovery_usage(saved, None, recovered.usage)
+            recovered = recovered.model_copy(update={"usage": usage.model_dump(mode="json")})
+        try:
+            recovered = self._validate_accounting(recovered, limits, saved, delivery, acknowledgement)
+        finally:
+            self._require_current(saved)
+        return recovered.model_copy(update={
+            "durable_wait_id": delivery["wait_id"] if link is not None else durable_wait_id})
 
     def remaining_limits(self, run_id: str, current: Any) -> Any:
         """Ordinary Continue cannot grant limits; a committed time link is explicit."""
@@ -630,83 +780,84 @@ class CompiledProgressJournal:
         a consumer-supplied cursor or an older prefix.
         """
         try:
+            # Typed callers own their entry. Builder releases a native-selected
+            # entry via the split proof path; fresh registered-source callers
+            # need just this one load/selection, not another preparation read.
             loaded = self.load_snapshot(snapshot.run_context.workflow_id)
             if loaded is None:
                 raise ValueError("native progress record missing; refusing continuation")
             saved, recovered = loaded
             self.validate_loaded_snapshot(definition, snapshot, saved, additional_snapshots=(recovered,))
-            owner = saved.data.get("delivery") or {}
-            link = delivery.get("time_recovery")
-            if link is not None:
-                from ai_workflow_engine.time_recovery import recovery_snapshot
-                from ai_workflow_engine.wait_contract import TimeExhaustionRecovery
-                from ai_workflow_engine.waits import _stored_model_data
-
-                link = TimeExhaustionRecovery.model_validate(_stored_model_data(link))
-                recovered = recovery_snapshot(self, saved, recovered, snapshot, delivery, link)
-            elif not owner or owner.get("wait_id") != delivery["wait_id"]:
+            selected, link = self._native_selection(saved, delivery)
+            if not selected:
                 return self._validate_accounting(snapshot, limits, saved, delivery, acknowledgement)
-            if link is None and owner.get("event_id") != delivery["event_id"]:
-                raise ValueError("native progress belongs to a different accepted event")
-            unknown = saved.data.get("pending_invocations", {})
-            unsafe = [key for key, value in unknown.items() if value["recovery"] == "never"]
-            if unsafe:
-                raise NativeProgressError(
-                    f"unknown in-flight effects at {unsafe!r}; explicit capability safe_retry/"
-                    "idempotent disposition is required before recovery", reason="unsafe_recovery",
-                )
-            if unknown:
-                from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
-
-                summary = WorkflowUsageSummary.model_validate(recovered.usage)
-                for key, pending in unknown.items():
-                    if pending.get("kind") in {"agent", "external"}:
-                        summary.worker_call_count = max(
-                            summary.worker_call_count, pending["worker_count_at_start"] + 1,
-                        )
-                    summary.add_event(WorkflowUsageEvent(
-                            provider=pending["provider"], model=pending["model"],
-                            operation="chat" if pending["kind"] in {"llm", "agent"} else "tool",
-                            node=pending["node_id"], run_id=recovered.run_context.workflow_id,
-                            usage_error="usage_event_missing", success=False,
-                            error="completion/remaining usage unknown after execution loss",
-                            event_id="unknown-" + self._digest([saved.workflow_id, saved.step_index, key]),
-                            metadata={"unknown_inflight": True, "work_key": key,
-                                      "usage_unknown": bool(pending.get("metered") or pending.get("kind") in {"llm", "agent", "external"}),
-                                      "known_usage_event_ids": pending["usage_event_ids"],
-                                      "active_elapsed_unknown": True},
-                    ))
-                recovered = recovered.model_copy(update={
-                    "usage": summary.model_dump(mode="json"),
-                })
-            # Unknown is not zero or a full-timeout charge. Ordinary Continue is
-            # strict; an explicit exact receipt accepts uncertainty, not new caps.
-            recovered = self._validate_accounting(recovered, limits, saved, delivery, acknowledgement)
-            # The original native claim remains the ONLY credential. A journal
-            # cursor at an ordinary work node must never open public resume().
-            return recovered.model_copy(update={"durable_wait_id": delivery["wait_id"] if link is not None else snapshot.durable_wait_id})
+            return self._finish_recovery(saved, recovered, delivery, link, snapshot.durable_wait_id,
+                                         limits, acknowledgement)
         except NativeProgressError:
             raise
         except (ValueError, KeyError, TypeError) as exc:
             raise NativeProgressError(str(exc)) from exc
 
+    def _recovery_usage(self, saved: WorkflowCheckpoint, link: Any, native_usage: Any = None) -> Any:
+        from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
+
+        if link is not None:
+            from ai_workflow_engine.time_recovery import merged_usage
+
+            summary = merged_usage(self, saved, link, native_usage)
+        else:
+            if native_usage is None:
+                packed = saved.data["machine"]["usage"]
+                native_usage = {**{key: value for key, value in packed.items() if key != "event_refs"},
+                                "events": [self._get(saved.workflow_id, digest) for digest in packed["event_refs"]]}
+            summary = WorkflowUsageSummary.model_validate(native_usage)
+        unknown = saved.data.get("pending_invocations", {})
+        unsafe = [key for key, value in unknown.items() if value["recovery"] == "never"]
+        if unsafe:
+            raise NativeProgressError(
+                f"unknown in-flight effects at {unsafe!r}; explicit capability safe_retry/"
+                "idempotent disposition is required before recovery", reason="unsafe_recovery",
+            )
+        for key, pending in unknown.items():
+            if pending.get("kind") in {"agent", "external"}:
+                summary.worker_call_count = max(summary.worker_call_count, pending["worker_count_at_start"] + 1)
+            summary.add_event(WorkflowUsageEvent(
+                provider=pending["provider"], model=pending["model"],
+                operation="chat" if pending["kind"] in {"llm", "agent"} else "tool",
+                node=pending["node_id"], run_id=saved.workflow_id,
+                usage_error="usage_event_missing", success=False,
+                error="completion/remaining usage unknown after execution loss",
+                event_id="unknown-" + self._digest([saved.workflow_id, saved.step_index, key]),
+                metadata={"unknown_inflight": True, "work_key": key,
+                          "usage_unknown": bool(pending.get("metered") or pending.get("kind") in {"llm", "agent", "external"}),
+                          "known_usage_event_ids": pending["usage_event_ids"], "active_elapsed_unknown": True},
+            ))
+        return summary
+
     def _validate_accounting(self, snapshot: Any, limits: Any, saved: Any, delivery: Any, acknowledgement: Any) -> Any:
         from ai_workflow_engine.models import WorkflowUsageSummary
+
+        summary = self._accounting_usage(snapshot.run_context.workflow_id,
+            WorkflowUsageSummary.model_validate(snapshot.usage), limits, saved, delivery, acknowledgement)
+        return (snapshot.model_copy(update={"usage": summary.model_dump(mode="json")})
+                if acknowledgement is not None else snapshot)
+
+    def _accounting_usage(self, run_id: str, summary: Any, limits: Any, saved: Any,
+                          delivery: Any, acknowledgement: Any) -> Any:
         from ai_workflow_engine.wait_contract import AccountingUncertainty
 
-        effective = self.remaining_limits(snapshot.run_context.workflow_id, limits) if limits is not None else None
+        effective = self.remaining_limits(run_id, limits) if limits is not None else None
         if effective is not None and delivery.get("time_recovery") is not None:
             from ai_workflow_engine.time_recovery import amended_limits
 
             effective = amended_limits(delivery["time_recovery"], effective)
-        summary = WorkflowUsageSummary.model_validate(snapshot.usage)
         events = summary.events
         unknown_time = any(event.metadata.get("active_elapsed_unknown") for event in events)
         unknown_cost = bool(summary.terminal_uncertainties) or any(event.metadata.get("usage_unknown") for event in events)
         uncertainty = None
         if unknown_time or unknown_cost:
             uncertainty = AccountingUncertainty(
-                run_id=snapshot.run_context.workflow_id, wait_id=delivery["wait_id"],
+                run_id=run_id, wait_id=delivery["wait_id"],
                 registration_id=delivery["registration_id"], event_id=delivery["event_id"],
                 claim_version=delivery["wait_version"], progress_revision=saved.step_index,
                 progress_digest=saved.metadata["content_sha256"],
@@ -723,7 +874,7 @@ class CompiledProgressJournal:
                 )
             if acknowledgement not in summary.accounting_acknowledgements:
                 summary.accounting_acknowledgements.append(acknowledgement)
-            return snapshot.model_copy(update={"usage": summary.model_dump(mode="json")})
+            return summary
         if effective is not None and (
                 effective.timeout_s is not None and unknown_time
                 or effective.max_estimated_usd is not None and unknown_cost):
@@ -733,7 +884,7 @@ class CompiledProgressJournal:
                 reason="accounting_unknown",
                 accounting_uncertainty=uncertainty,
             )
-        return snapshot
+        return summary
 
     def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None, time_recovery: Any = None) -> None:
         from ai_workflow_engine.byte_safety import assert_byte_safe

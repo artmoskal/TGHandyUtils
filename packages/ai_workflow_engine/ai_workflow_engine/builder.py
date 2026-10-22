@@ -307,12 +307,22 @@ class WorkflowEngine:
         def preflight(snapshot_json, delivery):
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
-            snapshot = MachineSnapshot.model_validate_json(snapshot_json)
-            context = self._run_context_for(current, goal=snapshot.goal)
-            CompiledProgressJournal(self.checkpoint_store).recovery_snapshot(
-                current, snapshot, delivery, limits=context.limits,
+            journal = CompiledProgressJournal(self.checkpoint_store)
+            journal.preflight_accounting(
+                current, handle.run_id, delivery,
+                limits_for_goal=lambda saved_goal: self._run_context_for(current, goal=saved_goal).limits,
                 acknowledgement=acknowledge_uncertainty,
             )
+            snapshot = MachineSnapshot.model_validate_json(snapshot_json)
+            limits = self._run_context_for(current, goal=snapshot.goal).limits
+            proof = journal.prepare_recovery(current, snapshot, delivery)
+            if proof is not None:
+                del snapshot
+                journal.materialize_recovery(current, proof, delivery, limits=limits,
+                                             acknowledgement=acknowledge_uncertainty)
+            else:
+                journal.recovery_snapshot(current, snapshot, delivery, limits=limits,
+                                          acknowledgement=acknowledge_uncertainty)
 
         outcome = await runtime.deliver(
             handle, event, current_digest=current_digest,
@@ -835,11 +845,18 @@ class WorkflowEngine:
                     AccountingUncertainty.model_validate(delivery["acknowledge_uncertainty"])
                     if delivery.get("acknowledge_uncertainty") is not None else None
                 )
-                snapshot = CompiledProgressJournal(self.checkpoint_store).recovery_snapshot(
-                    definition, snapshot, delivery,
-                    limits=self._run_context_for(definition, goal=snapshot.goal).limits,
-                    acknowledgement=candidate_acknowledgement,
-                )
+                journal = CompiledProgressJournal(self.checkpoint_store)
+                limits = self._run_context_for(definition, goal=snapshot.goal).limits
+                proof = journal.prepare_recovery(definition, snapshot, delivery)
+                if proof is not None:
+                    del snapshot
+                    snapshot = journal.materialize_recovery(
+                        definition, proof, delivery, limits=limits,
+                        acknowledgement=candidate_acknowledgement)
+                else:
+                    snapshot = journal.recovery_snapshot(
+                        definition, snapshot, delivery, limits=limits,
+                        acknowledgement=candidate_acknowledgement)
                 # Only a successfully validated current claim may enter the
                 # execution-only budget scope. Persisted audit is not authority.
                 validated_acknowledgement = candidate_acknowledgement

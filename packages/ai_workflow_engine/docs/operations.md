@@ -190,6 +190,17 @@ consent, prior audit acknowledgements are not future permission, and no ceiling 
 Unknown facts survive later revisions and amendments. Products own informed consent, actual
 time/spend admission and runtime fit before any real activation.
 
+Native-selected accounting preflight reads authenticated compact lineage and usage facts
+before materializing accepted-state graphs. Registered snapshot text and saved definition
+integrity are still checked first. A strict refusal is not permission to execute: every
+passing request still validates the complete registered snapshot, its run/input/goal/
+definition bindings and a fresh current revision, both before and after claim. The typed
+registered entry is released before latest-state restoration; claimed delivery also releases
+its old wire text, and executor recovery restores only required progress bodies. Independent
+mutable slots and full public results are unchanged. Preflight retains one wire string;
+latest state, accepted fanout outputs and caller-owned input still consume memory. Synthetic
+producer measurements do not prove a particular retained application's memory fit.
+
 **Rollout: upgrade every reader/writer of a shared profile before the first recovery request.**
 The descriptor-bearing registration is intentionally refused by engine 0.12.14. That old file
 reader refuses the **whole shared coordinator**, including unrelated waits, even if the new

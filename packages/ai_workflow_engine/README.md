@@ -5,14 +5,24 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.15` is the release candidate.**
-> `engine-v0.12.14` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.16` is the release candidate.**
+> `engine-v0.12.15` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.12.16 measured recovery lifetime correction.** Native-selected delivery checks
+> authenticated compact usage facts before parsing accepted state for a strict refusal.
+> A passing check is not execution authority: the registered entry still crosses its full
+> typed seal and identity checks, then is released before latest-state restoration. Claimed
+> resume releases the old wire string too; the executor restores only required fanout progress
+> rather than rebuilding a third complete machine. Independent mutable values, full results,
+> exact accounting consent and claim/revision fences are unchanged. Preflight still retains
+> one integrity-checked wire string; latest state and fanout outputs still require memory.
+> Synthetic producer proof is not real-run 8GiB fit, consent or consumer acceptance.
 >
 > **v0.12.15 explicit terminal-time continuation.** `continue_time_exhausted` verifies the
 > original request and committed contained time failure, prepares one linked registration,
@@ -78,7 +88,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.15`, tools `0.7.14`, viewer `0.4.14`; tools/viewer changes are release
+> Candidate matrix: engine `0.12.16`, tools `0.7.15`, viewer `0.4.15`; tools/viewer changes are release
 > identity only so rebuilding under the new source epoch never changes bytes under an old version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.

@@ -1999,8 +1999,10 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     run_id = "native-cost-witness"
     binding_depth = 0
     discarded_validation_snapshots = []
+    progress_restorations = []
     original_binding_check = CompiledProgressJournal.validate_loaded_snapshot
     original_snapshot_check = CompiledProgressJournal.validate_snapshot
+    original_progress_restore = CompiledProgressJournal.restore_progress
 
     def measured_snapshot_check(self, *args, **kwargs):
         result = original_snapshot_check(self, *args, **kwargs)
@@ -2016,8 +2018,14 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         finally:
             binding_depth -= 1
 
+    def measured_progress_restore(self, *args, **kwargs):
+        result = original_progress_restore(self, *args, **kwargs)
+        progress_restorations.append(True)
+        return result
+
     monkeypatch.setattr(CompiledProgressJournal, "validate_loaded_snapshot", measured_binding_check)
     monkeypatch.setattr(CompiledProgressJournal, "validate_snapshot", measured_snapshot_check)
+    monkeypatch.setattr(CompiledProgressJournal, "restore_progress", measured_progress_restore)
 
     class MeasuredStore(JsonlCheckpointStore):
         def latest(self, workflow_id):
@@ -2181,9 +2189,9 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     ), kind="human")
 
     def assess(context, identity):
-        assert discarded_validation_snapshots
-        assert all(reference() is None for reference in discarded_validation_snapshots), (
-            "executor retained an unused full validation snapshot during capability execution"
+        assert len(progress_restorations) == 2, "both waits must restore native execution progress"
+        assert not discarded_validation_snapshots, (
+            "executor rebuilt an unused full validation snapshot instead of progress-only restoration"
         )
         before_read = stats["coordinator_read_bytes"]
         before_write = stats["coordinator_write_bytes"]
@@ -2223,7 +2231,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     outcome = await engine.deliver_wait_event(outcome.run_result.wait_handle, WaitEvent(
         kind="signal", event_id="continue-midrun", payload={"continue_midrun": True},
     ))
-    assert outcome.kind == "executed" and outcome.run_result.status == "completed"
+    assert outcome.kind == "executed" and outcome.run_result.status == "completed", outcome.run_result.error
     assert len(published) == 1 and [row["id"] for row in published[0]] == ["A", "B", "C"]
     assert [row["proof"] for row in published[0]] == [identity * 4096 for identity in "ABC"]
     event_count = 3 * events_per_item
