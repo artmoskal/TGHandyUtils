@@ -308,12 +308,12 @@ def _isolated_native_projection(value: Any, seen: set[int] | None = None) -> boo
     guard. Standard direct BaseModels still cross their Python projection below.
     Opaque values retain the old whole-snapshot serialization/refusal ordering.
     """
-    from pydantic import BaseModel
-
     kind = type(value)
     if kind in (type(None), bool, int, float, str):
         return True
     if kind not in (dict, list, tuple) and not _plain_native_model(kind):
+        from pydantic import BaseModel
+
         if (not isinstance(value, BaseModel) or type(kind) is not type(BaseModel)
                 or kind.__bases__ != (BaseModel,)
                 # Inspect namespace keys first: even a CLASS lookup can invoke

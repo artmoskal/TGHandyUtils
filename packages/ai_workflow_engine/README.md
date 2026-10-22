@@ -5,14 +5,21 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.13` is the release candidate.**
-> `engine-v0.12.12` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.14` is the release candidate.**
+> `engine-v0.12.13` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.12.14 native isolation-proof CPU correction.** The recursive isolation proof
+> resolves `BaseModel` only in its existing non-owned-model eligibility branch,
+> not for every ordinary JSON value. All eligibility, byte/refusal, mutation,
+> projection, digest and claim checks remain unchanged. Repeated producer phase
+> measurements qualify this narrow improvement; they do not establish whole-audit
+> time or memory fit. Plain-state proof and snapshot packing are unchanged.
 >
 > **v0.12.13 native mixed collection rounds.** `.plan(..., item_gate="accept_task")`
 > freezes an ordered `PlanArtifact` once, then runs its selected registered capabilities under
@@ -59,7 +66,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.13`, tools `0.7.12`, viewer `0.4.12`; tools/viewer changes are release
+> Candidate matrix: engine `0.12.14`, tools `0.7.13`, viewer `0.4.13`; tools/viewer changes are release
 > identity only so rebuilding under the new source epoch never changes bytes under an old version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.

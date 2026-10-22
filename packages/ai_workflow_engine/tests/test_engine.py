@@ -932,11 +932,51 @@ def _native_cpu_fixture(fact_count=256, node_count=6):
     return definition, snapshot
 
 
+@pytest.mark.parametrize("shape", ["tree", "snapshot"])
+def test_native_isolation_avoids_unused_model_imports(monkeypatch, shape):
+    """Plain proof visits must not repeatedly resolve an unused model class."""
+    import builtins
+    import sys
+    from pydantic import BaseModel
+    from ai_workflow_engine.engine import checkpoints
+
+    _definition, snapshot = _native_cpu_fixture(3)
+    value = snapshot if shape == "snapshot" else snapshot.payload
+    helper = checkpoints._isolated_native_projection
+    helper_code = helper.__code__
+    original_import = builtins.__import__
+    calls = {"helper": 0, "control": 0}
+
+    def positive_control():
+        from pydantic import BaseModel as ImportedModel
+        return ImportedModel
+
+    def observed_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "pydantic" and "BaseModel" in (fromlist or ()):
+            caller = sys._getframe(1).f_code
+            if caller is helper_code:
+                calls["helper"] += 1
+            elif caller is positive_control.__code__:
+                calls["control"] += 1
+        return original_import(name, globals, locals, fromlist, level)
+
+    with monkeypatch.context() as observation:
+        observation.setattr(builtins, "__import__", observed_import)
+        assert positive_control() is BaseModel
+        assert helper(value) is True
+        assert positive_control() is BaseModel
+    assert calls["control"] == 2, "zero helper imports must not come from a dead spy"
+    assert calls["helper"] == 0, calls
+
+
 _NATIVE_RECORD_COMPOSED_PROGRAM = r'''
 import asyncio, gc, hashlib, json, os, resource, sys, time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 root, count, flavor, proof = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
+c1 = len(sys.argv) > 5 and sys.argv[5] == "c1"
+record_phase = {"name": None}
+counts = {"record": 0, "usage": 0, "puts": 0}
 if flavor != "candidate":
     sys.path.insert(0, flavor)
 from pydantic import BaseModel
@@ -945,6 +985,7 @@ from ai_workflow_engine import DurableWaitPolicy, FileWaitCoordinator, JsonlChec
 from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD, run_session_scope
 from ai_workflow_engine.engine.capabilities import capability_context_for_goal
 from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+from ai_workflow_engine.engine import checkpoints
 from ai_workflow_engine.executor import NodeResult
 from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
 from ai_workflow_engine.run_session import WorkflowRunSession
@@ -957,10 +998,16 @@ def emit(**row):
 
 def measured(phase, function):
     emit(phase=phase, edge="begin")
+    before = gc.get_stats() if c1 else []
     cpu, wall = time.process_time(), time.perf_counter()
     result = function()
-    emit(phase=phase, edge="end", cpu_s=time.process_time()-cpu,
-         wall_s=time.perf_counter()-wall, maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    used_cpu, used_wall = time.process_time()-cpu, time.perf_counter()-wall
+    after = gc.get_stats() if c1 else []
+    emit(phase=phase, edge="end", cpu_s=used_cpu, wall_s=used_wall,
+         record_phase=record_phase["name"],
+         gc_delta=[{key: end[key]-start[key] for key in start}
+                   for start, end in zip(before, after)],
+         maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     return result
 
 class Answer(BaseModel):
@@ -1018,6 +1065,7 @@ async def main():
     session = WorkflowRunSession(workflow_id=definition.workflow_id, context=context, usage_summary=summary, definition=definition)
     session.start_execution_window(run_timeout_s=None)
     emit(phase="setup", edge="end", module=ai_workflow_engine.__file__, run_id=handle.run_id,
+         checkpoint_sha256=hashlib.sha256(checkpoints.__loader__.get_data(checkpoints.__file__)).hexdigest(),
          claimed=True, maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 
     def fixture():
@@ -1045,14 +1093,52 @@ async def main():
     original_pack = CompiledProgressJournal._pack_snapshot
     CompiledProgressJournal._pack_snapshot = lambda self, *a, **kw: measured("snapshot_pack", lambda: original_pack(self, *a, **kw))
     original_record = CompiledProgressJournal.record
-    CompiledProgressJournal.record = lambda self, *a, **kw: measured("record", lambda: original_record(self, *a, **kw))
+    def record(self, *a, **kw):
+        counts["record"] += 1
+        return measured("record", lambda: original_record(self, *a, **kw))
+    CompiledProgressJournal.record = record
+    if c1:
+        original_isolation = checkpoints._isolated_native_projection
+        def isolation(*a, **kw):
+            checkpoints._isolated_native_projection = original_isolation
+            try:
+                return measured("isolation_root", lambda: original_isolation(*a, **kw))
+            finally:
+                checkpoints._isolated_native_projection = isolation
+        checkpoints._isolated_native_projection = isolation
+        original_put = JsonlCheckpointStore.put_value
+        def put(self, *a, **kw):
+            counts["puts"] += 1
+            return original_put(self, *a, **kw)
+        JsonlCheckpointStore.put_value = put
+        original_usage = CompiledProgressJournal.record_usage
+        def usage(self, *a, **kw):
+            counts["usage"] += 1
+            return original_usage(self, *a, **kw)
+        CompiledProgressJournal.record_usage = usage
     with run_session_scope(session):
-        for phase in ("cold", "warm-0", "warm-1", "warm-2"):
+        phases = ("cold", "warm-0") if c1 else ("cold", "warm-0", "warm-1", "warm-2")
+        for phase in phases:
+            record_phase["name"] = phase
+            counts.update(record=0, usage=0, puts=0)
+            writer = getattr(session, "_native_progress_journal", None)
+            cache_before = len(writer._value_refs) if writer else 0
             measured(phase, lambda: engine.executor._record_progress(definition, definition.node("node-33"), state))
+            if c1:
+                cache_after = len(session._native_progress_journal._value_refs)
+                assert counts["record"] == 1 and counts["usage"] == 0
+                if phase == "warm-0":
+                    assert cache_after == cache_before > 0 and counts["puts"] == 0
+                emit(phase="record_counts", edge="end", record_phase=phase,
+                     counts=dict(counts), cache_before=cache_before, cache_after=cache_after)
         prior = raw.latest(handle.run_id).data["machine"]["node_outputs"]["node-33"]
         state["node_outputs"]["node-33"]["changed"] = {"nested": [42]}
         state["fanout_progress"]["node-0"]["accepted"]["124"] = {"status": "accepted", "output": {"extra": "accepted"}}
+        record_phase["name"] = "changed"
         measured("changed", lambda: engine.executor._record_progress(definition, definition.node("node-33"), state))
+    if c1:
+        checkpoints._isolated_native_projection = original_isolation
+    record_phase["name"] = None
     # All whole-projection/readback/oracle allocations happen AFTER the cost peak.
     emit(phase="cost_complete", edge="end", maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     engine.executor._suspension.build_snapshot = original_build
@@ -1099,25 +1185,65 @@ asyncio.run(main())
 @pytest.mark.parametrize("fact_count", [32, 4096, 16384, 32768])
 def test_native_record_composed_phase_cost(tmp_path, request, fact_count, flavor):
     """Opt-in nested geometry through real session/snapshot/claimed file-store owners."""
-    import hashlib
     selected = any("test_native_record_composed_phase_cost" in str(arg) for arg in request.config.invocation_params.args)
     if not selected and (fact_count > 32 or flavor == "baseline"):
         pytest.skip("select the composed cost node explicitly through ./test.sh")
+    _native_composed_arm(tmp_path, fact_count, flavor, selected=selected)
+
+
+def _native_composed_arm(tmp_path, fact_count, flavor, *, selected, sample=None):
+    import hashlib
     source = "candidate"
     if flavor == "baseline":
-        wheel = Path("infra/test-results/native-record-baseline.whl").resolve()
-        assert wheel.is_file(), "provide the existing verified0.12.9 wheel, never download a baseline"
-        assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "d8a44a9362769abc2863be5dea4ac7b9cec2fdd20af3111eb5c30a2259aad45e"
+        wheel = Path("infra/test-results/native-record-baseline-v01213.whl").resolve()
+        assert wheel.is_file(), "provide the released0.12.13 wheel through the normal test flow"
+        assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "0b735cfc568d3720e6455bd29f342c2b9cae1d41a7cb3d15805a610e4f88ed7c"
         source = str(wheel)
+    label = f"c1-{sample}-" if sample is not None else ""
     proof = ((Path("infra/test-results") if selected else tmp_path)
-             / f"native-record-composed-{fact_count}-{flavor}.jsonl").resolve()
+             / f"{label}native-record-composed-{fact_count}-{flavor}.jsonl").resolve()
     proof.parent.mkdir(parents=True, exist_ok=True)
     proof.write_text("")
     completed = subprocess.run([sys.executable, "-c", _NATIVE_RECORD_COMPOSED_PROGRAM,
-        str(tmp_path / "native"), str(fact_count), source, str(proof)], text=True,
+        str(tmp_path / "native"), str(fact_count), source, str(proof),
+        "c1" if sample is not None else "default"], text=True,
         capture_output=True, timeout=360)
     assert completed.returncode == 0, completed.stdout + completed.stderr + "\n" + proof.read_text()
-    assert json.loads(proof.read_text().splitlines()[-1])["equality"]
+    rows = [json.loads(line) for line in proof.read_text().splitlines()]
+    assert rows[-1]["equality"] and rows[-1]["independent_slots"]
+    if flavor == "baseline":
+        assert next(row for row in rows if row["phase"] == "setup")["checkpoint_sha256"] == "c891686dfc799599f360fb174a40887165d3c1753177574d1b91be47d3692d99"
+    return rows
+
+
+def test_native_record_composed_interleaved_c1_cost(tmp_path, request, record_property):
+    """Opt-in ABBAAB comparison: one verified released/source subprocess per arm."""
+    if not any("test_native_record_composed_interleaved_c1_cost" in str(arg)
+               for arg in request.config.invocation_params.args):
+        pytest.skip("select the C1 interleaved proof explicitly through ./test.sh")
+    samples = []
+    order = ("baseline", "candidate", "candidate", "baseline", "baseline", "candidate")
+    for index, flavor in enumerate(order):
+        rows = _native_composed_arm(tmp_path / str(index), 4096, flavor,
+                                    selected=True, sample=index)
+        warm = [row for row in rows if row.get("record_phase") == "warm-0" and row.get("edge") == "end"]
+        isolation = [row for row in warm if row["phase"] == "isolation_root"]
+        outer = [row for row in warm if row["phase"] == "record"]
+        assert len(isolation) == len(outer) == 1
+        samples.append({"index": index, "arm": flavor, "isolation": isolation[0],
+                        "record": outer[0], "verified": rows[-1]})
+        print("C1_SAMPLE", json.dumps(samples[-1], sort_keys=True), flush=True)
+    baseline = [sample["isolation"]["cpu_s"] for sample in samples if sample["arm"] == "baseline"]
+    candidate = [sample["isolation"]["cpu_s"] for sample in samples if sample["arm"] == "candidate"]
+    shown = max(candidate) < min(baseline)
+    result = {"order": list(order), "samples": samples, "baseline_isolation_cpu_s": baseline,
+              "candidate_isolation_cpu_s": candidate,
+              "benefit": "SHOWN" if shown else "NOT SHOWN",
+              "rule": "every candidate isolation CPU below every baseline; not a USER threshold or significance guarantee"}
+    destination = Path("infra/test-results/C1-interleaved-cost.json")
+    destination.write_text(json.dumps(result, indent=2, sort_keys=True))
+    record_property("C1_interleaved_cost", json.dumps(result, sort_keys=True))
+    assert shown, result
 
 
 @pytest.mark.parametrize("fact_count", [32, 512, 4096])
