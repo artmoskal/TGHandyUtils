@@ -1866,6 +1866,139 @@
    "reason": "Engine 0.12.1 exports the closed generic kind selector used by the bulk detail-body reader.",
    "manifest_row": "ENGINE-0.12.1-BULK-READER",
    "consumed_by_seal": "2026-09-02 engine-v0.12.1 bulk detail-body reader"
-  }
+  },
+ {
+  "path_prefix": "public.exports.TerminalUsageUncertainty",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.exports.TimeExhaustionAmendment",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.CapabilityContext.$defs.TerminalUsageUncertainty",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.CapabilityContext.$defs.WorkflowUsageSummary.properties.terminal_uncertainties",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.NodeExecutionState.$defs.TerminalUsageUncertainty",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.NodeExecutionState.$defs.WorkflowUsageSummary.properties.terminal_uncertainties",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.TerminalUsageUncertainty",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.TimeExhaustionAmendment",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitDeliveryOutcome.properties.refusal_reason.anyOf[0].enum",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.TimeExhaustionAmendment",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.TimeExhaustionRecovery",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.properties.time_recovery",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.TimeExhaustionAmendment",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.TimeExhaustionRecovery",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.WaitRecord.properties.time_recovery",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 agreed P1/A1/P2 adds the explicit time-only amendment, linked recovery descriptor and typed ineligible refusal; original failed history stays terminal.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.TerminalUsageUncertainty",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.WorkflowUsageSummary.properties.terminal_uncertainties",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowUsageSummary.$defs.TerminalUsageUncertainty",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowUsageSummary.properties.terminal_uncertainties",
+  "match": "exact",
+  "status": "spent",
+  "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
+  "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ }
  ]
 }

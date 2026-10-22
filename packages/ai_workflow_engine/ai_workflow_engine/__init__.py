@@ -7,7 +7,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.12.14"
+__version__ = "0.12.15"
 
 
 # F-C1 (typed public surface): the SAME export map, statically visible. Type checkers
@@ -30,7 +30,7 @@ if TYPE_CHECKING:
         WaitRegistrationAbortOutcome,
         WaitRegistrationSettlementError,
     )
-    from ai_workflow_engine.wait_contract import AccountingUncertainty, WaitDeliveryOutcome
+    from ai_workflow_engine.wait_contract import AccountingUncertainty, WaitDeliveryOutcome, TimeExhaustionAmendment, TerminalUsageUncertainty
     from ai_workflow_engine.builder import WorkflowEngine, WorkflowEngineBuilder, WorkflowPack
     from ai_workflow_engine.config_loader import (
         ObservationConfig,
@@ -423,6 +423,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "WaitCoordinator": ("ai_workflow_engine.waits", "WaitCoordinator"),
     "WaitDeliveryOutcome": ("ai_workflow_engine.wait_contract", "WaitDeliveryOutcome"),
     "AccountingUncertainty": ("ai_workflow_engine.wait_contract", "AccountingUncertainty"),
+    "TimeExhaustionAmendment": ("ai_workflow_engine.wait_contract", "TimeExhaustionAmendment"),
+    "TerminalUsageUncertainty": ("ai_workflow_engine.wait_contract", "TerminalUsageUncertainty"),
     "WaitEvent": ("ai_workflow_engine.waits", "WaitEvent"),
     "WaitHandle": ("ai_workflow_engine.waits", "WaitHandle"),
     "WaitHealth": ("ai_workflow_engine.waits", "WaitHealth"),
@@ -512,6 +514,8 @@ __all__ = [
     "WaitCoordinator",
     "WaitDeliveryOutcome",
     "AccountingUncertainty",
+    "TimeExhaustionAmendment",
+    "TerminalUsageUncertainty",
     "WaitEvent",
     "WaitHandle",
     "WaitHealth",

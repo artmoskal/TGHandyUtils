@@ -588,9 +588,13 @@ class CompiledProgressJournal:
             raise ValueError("native progress run/input/definition/goal binding changed")
 
     def remaining_limits(self, run_id: str, current: Any) -> Any:
-        """Continue never increases a persisted numeric allowance."""
+        """Ordinary Continue cannot grant limits; a committed time link is explicit."""
         saved = self._manifest(run_id)
         original = saved.data["limits"] if saved is not None else {}
+        if saved is not None and saved.data.get("time_recovery") is not None:
+            from ai_workflow_engine.time_recovery import amended_limits
+
+            current = amended_limits(saved.data["time_recovery"], current)
         return self._intersect_limits(original, current)
 
     @staticmethod
@@ -632,9 +636,17 @@ class CompiledProgressJournal:
             saved, recovered = loaded
             self.validate_loaded_snapshot(definition, snapshot, saved, additional_snapshots=(recovered,))
             owner = saved.data.get("delivery") or {}
-            if not owner or owner.get("wait_id") != delivery["wait_id"]:
+            link = delivery.get("time_recovery")
+            if link is not None:
+                from ai_workflow_engine.time_recovery import recovery_snapshot
+                from ai_workflow_engine.wait_contract import TimeExhaustionRecovery
+                from ai_workflow_engine.waits import _stored_model_data
+
+                link = TimeExhaustionRecovery.model_validate(_stored_model_data(link))
+                recovered = recovery_snapshot(self, saved, recovered, snapshot, delivery, link)
+            elif not owner or owner.get("wait_id") != delivery["wait_id"]:
                 return self._validate_accounting(snapshot, limits, saved, delivery, acknowledgement)
-            if owner.get("event_id") != delivery["event_id"]:
+            if link is None and owner.get("event_id") != delivery["event_id"]:
                 raise ValueError("native progress belongs to a different accepted event")
             unknown = saved.data.get("pending_invocations", {})
             unsafe = [key for key, value in unknown.items() if value["recovery"] == "never"]
@@ -672,7 +684,7 @@ class CompiledProgressJournal:
             recovered = self._validate_accounting(recovered, limits, saved, delivery, acknowledgement)
             # The original native claim remains the ONLY credential. A journal
             # cursor at an ordinary work node must never open public resume().
-            return recovered.model_copy(update={"durable_wait_id": snapshot.durable_wait_id})
+            return recovered.model_copy(update={"durable_wait_id": delivery["wait_id"] if link is not None else snapshot.durable_wait_id})
         except NativeProgressError:
             raise
         except (ValueError, KeyError, TypeError) as exc:
@@ -683,10 +695,14 @@ class CompiledProgressJournal:
         from ai_workflow_engine.wait_contract import AccountingUncertainty
 
         effective = self.remaining_limits(snapshot.run_context.workflow_id, limits) if limits is not None else None
+        if effective is not None and delivery.get("time_recovery") is not None:
+            from ai_workflow_engine.time_recovery import amended_limits
+
+            effective = amended_limits(delivery["time_recovery"], effective)
         summary = WorkflowUsageSummary.model_validate(snapshot.usage)
         events = summary.events
         unknown_time = any(event.metadata.get("active_elapsed_unknown") for event in events)
-        unknown_cost = any(event.metadata.get("usage_unknown") for event in events)
+        unknown_cost = bool(summary.terminal_uncertainties) or any(event.metadata.get("usage_unknown") for event in events)
         uncertainty = None
         if unknown_time or unknown_cost:
             uncertainty = AccountingUncertainty(
@@ -695,7 +711,8 @@ class CompiledProgressJournal:
                 claim_version=delivery["wait_version"], progress_revision=saved.step_index,
                 progress_digest=saved.metadata["content_sha256"],
                 unknown_event_ids=tuple(sorted({event.event_id for event in events
-                    if event.metadata.get("active_elapsed_unknown") or event.metadata.get("usage_unknown")})),
+                    if event.metadata.get("active_elapsed_unknown") or event.metadata.get("usage_unknown")}
+                    | {fact.uncertainty_id for fact in summary.terminal_uncertainties})),
                 unknown_active_time=unknown_time, unknown_cost=unknown_cost,
             )
         if acknowledgement is not None:
@@ -718,7 +735,7 @@ class CompiledProgressJournal:
             )
         return snapshot
 
-    def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None) -> None:
+    def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None, time_recovery: Any = None) -> None:
         from ai_workflow_engine.byte_safety import assert_byte_safe
         from ai_workflow_engine.snapshot import MachineSnapshot
         from pydantic import TypeAdapter
@@ -772,6 +789,17 @@ class CompiledProgressJournal:
         data["pending_invocations"] = jsonable_checkpoint_data(pending_invocations or {})
         data["delivery"] = dict(delivery or {})
         prior_limits = previous.data["limits"] if previous is not None else {}
+        link = time_recovery or (previous.data.get("time_recovery") if previous is not None else None)
+        if link is not None:
+            from ai_workflow_engine.time_recovery import amended_limits
+            from ai_workflow_engine.wait_contract import TimeExhaustionRecovery
+            from ai_workflow_engine.waits import _stored_model_data
+
+            link = TimeExhaustionRecovery.model_validate(_stored_model_data(link))
+            data["time_recovery"] = link.model_dump(mode="json")
+            if limits is not None:
+                limits = amended_limits(link, limits)
+            prior_limits = {**prior_limits, "timeout_s": link.amendment.new_total_timeout_s}
         data["limits"] = self._intersect_limits(prior_limits, limits).model_dump(mode="json") if limits is not None else {}
         node_status = snapshot.node_status.get(snapshot.suspended_node)
         status = (
@@ -803,6 +831,10 @@ class CompiledProgressJournal:
         if previous is None or previous.workflow_id != run_id:
             raise ValueError("native usage requires its preceding invocation checkpoint")
         assert_checkpoint_payload_safe(usage.model_dump())
+        if previous.data.get("time_recovery") is not None:
+            from ai_workflow_engine.time_recovery import amended_limits
+
+            limits = amended_limits(previous.data["time_recovery"], limits)
         data = {**previous.data,
                 "cursor": {"node_id": node_id, "position": "before"},
                 "pending_invocations": jsonable_checkpoint_data(pending_invocations),

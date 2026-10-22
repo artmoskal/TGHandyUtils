@@ -128,6 +128,8 @@
     "TeeDetailSink": "export",
     "TeeTraceSink": "export",
     "TeeUsageSink": "export",
+    "TerminalUsageUncertainty": "export",
+    "TimeExhaustionAmendment": "export",
     "ToolCallRequest": "export",
     "ToolResult": "export",
     "ToolSpec": "export",
@@ -1623,6 +1625,34 @@
           "title": "TaskExecutionRequest",
           "type": "object"
         },
+        "TerminalUsageUncertainty": {
+          "additionalProperties": false,
+          "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
+          "properties": {
+            "recorded_event_count": {
+              "minimum": 0,
+              "title": "Recorded Event Count",
+              "type": "integer"
+            },
+            "source_outcome_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Outcome Digest",
+              "type": "string"
+            },
+            "worker_call_count": {
+              "minimum": 0,
+              "title": "Worker Call Count",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "source_outcome_digest",
+            "worker_call_count",
+            "recorded_event_count"
+          ],
+          "title": "TerminalUsageUncertainty",
+          "type": "object"
+        },
         "WorkflowGoal": {
           "description": "Normalized user objective passed through workflow orchestration.\n\nA goal is not a product-specific config object. Product workflows may read the objective and\nconstraints, but they still own their own typed state, prompts, validators, and side effects.",
           "properties": {
@@ -2029,6 +2059,13 @@
                 "$ref": "#/$defs/WorkflowUsageEvent"
               },
               "title": "Events",
+              "type": "array"
+            },
+            "terminal_uncertainties": {
+              "items": {
+                "$ref": "#/$defs/TerminalUsageUncertainty"
+              },
+              "title": "Terminal Uncertainties",
               "type": "array"
             },
             "worker_call_count": {
@@ -5789,6 +5826,34 @@
           "title": "TaskExecutionRequest",
           "type": "object"
         },
+        "TerminalUsageUncertainty": {
+          "additionalProperties": false,
+          "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
+          "properties": {
+            "recorded_event_count": {
+              "minimum": 0,
+              "title": "Recorded Event Count",
+              "type": "integer"
+            },
+            "source_outcome_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Outcome Digest",
+              "type": "string"
+            },
+            "worker_call_count": {
+              "minimum": 0,
+              "title": "Worker Call Count",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "source_outcome_digest",
+            "worker_call_count",
+            "recorded_event_count"
+          ],
+          "title": "TerminalUsageUncertainty",
+          "type": "object"
+        },
         "WorkflowGoal": {
           "description": "Normalized user objective passed through workflow orchestration.\n\nA goal is not a product-specific config object. Product workflows may read the objective and\nconstraints, but they still own their own typed state, prompts, validators, and side effects.",
           "properties": {
@@ -6517,6 +6582,13 @@
                 "$ref": "#/$defs/WorkflowUsageEvent"
               },
               "title": "Events",
+              "type": "array"
+            },
+            "terminal_uncertainties": {
+              "items": {
+                "$ref": "#/$defs/TerminalUsageUncertainty"
+              },
+              "title": "Terminal Uncertainties",
               "type": "array"
             },
             "worker_call_count": {
@@ -8780,6 +8852,81 @@
       "title": "SubworkflowRef",
       "type": "object"
     },
+    "TerminalUsageUncertainty": {
+      "additionalProperties": false,
+      "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
+      "properties": {
+        "recorded_event_count": {
+          "minimum": 0,
+          "title": "Recorded Event Count",
+          "type": "integer"
+        },
+        "source_outcome_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Source Outcome Digest",
+          "type": "string"
+        },
+        "worker_call_count": {
+          "minimum": 0,
+          "title": "Worker Call Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "source_outcome_digest",
+        "worker_call_count",
+        "recorded_event_count"
+      ],
+      "title": "TerminalUsageUncertainty",
+      "type": "object"
+    },
+    "TimeExhaustionAmendment": {
+      "additionalProperties": false,
+      "description": "Explicit time-only command, never an accounting or caller-access grant.",
+      "properties": {
+        "event_id": {
+          "minLength": 1,
+          "title": "Event Id",
+          "type": "string"
+        },
+        "expected_timeout_s": {
+          "exclusiveMinimum": 0,
+          "title": "Expected Timeout S",
+          "type": "number"
+        },
+        "new_total_timeout_s": {
+          "exclusiveMinimum": 0,
+          "title": "New Total Timeout S",
+          "type": "number"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        },
+        "source_event_id": {
+          "minLength": 1,
+          "title": "Source Event Id",
+          "type": "string"
+        },
+        "source_wait_id": {
+          "minLength": 1,
+          "title": "Source Wait Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "source_wait_id",
+        "source_event_id",
+        "expected_timeout_s",
+        "new_total_timeout_s",
+        "reason"
+      ],
+      "title": "TimeExhaustionAmendment",
+      "type": "object"
+    },
     "ToolCallRequest": {
       "description": "One LLM-requested tool call.",
       "properties": {
@@ -9214,7 +9361,8 @@
                 "accounting_unknown",
                 "unsafe_recovery",
                 "stale_claim",
-                "outcome_unpersistable"
+                "outcome_unpersistable",
+                "ineligible_recovery"
               ],
               "type": "string"
             },
@@ -9502,6 +9650,114 @@
           ],
           "title": "DurableWaitPolicy",
           "type": "object"
+        },
+        "TimeExhaustionAmendment": {
+          "additionalProperties": false,
+          "description": "Explicit time-only command, never an accounting or caller-access grant.",
+          "properties": {
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "expected_timeout_s": {
+              "exclusiveMinimum": 0,
+              "title": "Expected Timeout S",
+              "type": "number"
+            },
+            "new_total_timeout_s": {
+              "exclusiveMinimum": 0,
+              "title": "New Total Timeout S",
+              "type": "number"
+            },
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            },
+            "source_event_id": {
+              "minLength": 1,
+              "title": "Source Event Id",
+              "type": "string"
+            },
+            "source_wait_id": {
+              "minLength": 1,
+              "title": "Source Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "source_wait_id",
+            "source_event_id",
+            "expected_timeout_s",
+            "new_total_timeout_s",
+            "reason"
+          ],
+          "title": "TimeExhaustionAmendment",
+          "type": "object"
+        },
+        "TimeExhaustionRecovery": {
+          "additionalProperties": false,
+          "description": "Private linked-registration authority. Only a verified live claim consumes it.\n\nImmutable value references use the existing native run namespace; no accepted\nmachine or duplicate usage ledger is embedded in coordinator control state.",
+          "properties": {
+            "amendment": {
+              "$ref": "#/$defs/TimeExhaustionAmendment"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "source_event_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Event Digest",
+              "type": "string"
+            },
+            "source_outcome_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Outcome Digest",
+              "type": "string"
+            },
+            "source_registration_id": {
+              "minLength": 1,
+              "title": "Source Registration Id",
+              "type": "string"
+            },
+            "source_wait_version": {
+              "minimum": 1,
+              "title": "Source Wait Version",
+              "type": "integer"
+            },
+            "terminal_usage_ref": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Terminal Usage Ref",
+              "type": "string"
+            },
+            "terminal_usage_unknown": {
+              "title": "Terminal Usage Unknown",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "amendment",
+            "source_registration_id",
+            "source_wait_version",
+            "source_event_digest",
+            "source_outcome_digest",
+            "progress_revision",
+            "progress_digest",
+            "terminal_usage_ref",
+            "terminal_usage_unknown"
+          ],
+          "title": "TimeExhaustionRecovery",
+          "type": "object"
         }
       },
       "additionalProperties": false,
@@ -9632,6 +9888,17 @@
           "title": "Suspended Node",
           "type": "string"
         },
+        "time_recovery": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TimeExhaustionRecovery"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "version": {
           "default": 1,
           "minimum": 1,
@@ -9695,6 +9962,114 @@
             "timeout_s"
           ],
           "title": "DurableWaitPolicy",
+          "type": "object"
+        },
+        "TimeExhaustionAmendment": {
+          "additionalProperties": false,
+          "description": "Explicit time-only command, never an accounting or caller-access grant.",
+          "properties": {
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "expected_timeout_s": {
+              "exclusiveMinimum": 0,
+              "title": "Expected Timeout S",
+              "type": "number"
+            },
+            "new_total_timeout_s": {
+              "exclusiveMinimum": 0,
+              "title": "New Total Timeout S",
+              "type": "number"
+            },
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            },
+            "source_event_id": {
+              "minLength": 1,
+              "title": "Source Event Id",
+              "type": "string"
+            },
+            "source_wait_id": {
+              "minLength": 1,
+              "title": "Source Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "source_wait_id",
+            "source_event_id",
+            "expected_timeout_s",
+            "new_total_timeout_s",
+            "reason"
+          ],
+          "title": "TimeExhaustionAmendment",
+          "type": "object"
+        },
+        "TimeExhaustionRecovery": {
+          "additionalProperties": false,
+          "description": "Private linked-registration authority. Only a verified live claim consumes it.\n\nImmutable value references use the existing native run namespace; no accepted\nmachine or duplicate usage ledger is embedded in coordinator control state.",
+          "properties": {
+            "amendment": {
+              "$ref": "#/$defs/TimeExhaustionAmendment"
+            },
+            "progress_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Progress Digest",
+              "type": "string"
+            },
+            "progress_revision": {
+              "minimum": 0,
+              "title": "Progress Revision",
+              "type": "integer"
+            },
+            "source_event_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Event Digest",
+              "type": "string"
+            },
+            "source_outcome_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Outcome Digest",
+              "type": "string"
+            },
+            "source_registration_id": {
+              "minLength": 1,
+              "title": "Source Registration Id",
+              "type": "string"
+            },
+            "source_wait_version": {
+              "minimum": 1,
+              "title": "Source Wait Version",
+              "type": "integer"
+            },
+            "terminal_usage_ref": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Terminal Usage Ref",
+              "type": "string"
+            },
+            "terminal_usage_unknown": {
+              "title": "Terminal Usage Unknown",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "amendment",
+            "source_registration_id",
+            "source_wait_version",
+            "source_event_digest",
+            "source_outcome_digest",
+            "progress_revision",
+            "progress_digest",
+            "terminal_usage_ref",
+            "terminal_usage_unknown"
+          ],
+          "title": "TimeExhaustionRecovery",
           "type": "object"
         },
         "WaitRecord": {
@@ -9825,6 +10200,17 @@
             "suspended_node": {
               "title": "Suspended Node",
               "type": "string"
+            },
+            "time_recovery": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/TimeExhaustionRecovery"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "version": {
               "default": 1,
@@ -12916,6 +13302,34 @@
           "title": "NotionalRate",
           "type": "object"
         },
+        "TerminalUsageUncertainty": {
+          "additionalProperties": false,
+          "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
+          "properties": {
+            "recorded_event_count": {
+              "minimum": 0,
+              "title": "Recorded Event Count",
+              "type": "integer"
+            },
+            "source_outcome_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Outcome Digest",
+              "type": "string"
+            },
+            "worker_call_count": {
+              "minimum": 0,
+              "title": "Worker Call Count",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "source_outcome_digest",
+            "worker_call_count",
+            "recorded_event_count"
+          ],
+          "title": "TerminalUsageUncertainty",
+          "type": "object"
+        },
         "WaitHandle": {
           "additionalProperties": false,
           "description": "What a product receives for a REGISTERED wait \u2014 never the raw snapshot (C1).\n\nv0.11.6: the handle is the continuation CAPABILITY. ``registration_id`` is the\nadapter's receipt identity for the exact accepted registration incarnation \u2014 delivery\nrequires the complete handle, and the coordinator refuses a registration id that does\nnot match its stored receipt. Persist the whole handle; a bare deterministic wait id\ncan no longer resume durable work.",
@@ -13620,6 +14034,13 @@
                 "$ref": "#/$defs/WorkflowUsageEvent"
               },
               "title": "Events",
+              "type": "array"
+            },
+            "terminal_uncertainties": {
+              "items": {
+                "$ref": "#/$defs/TerminalUsageUncertainty"
+              },
+              "title": "Terminal Uncertainties",
               "type": "array"
             },
             "worker_call_count": {
@@ -14691,6 +15112,34 @@
           "title": "NotionalRate",
           "type": "object"
         },
+        "TerminalUsageUncertainty": {
+          "additionalProperties": false,
+          "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
+          "properties": {
+            "recorded_event_count": {
+              "minimum": 0,
+              "title": "Recorded Event Count",
+              "type": "integer"
+            },
+            "source_outcome_digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Source Outcome Digest",
+              "type": "string"
+            },
+            "worker_call_count": {
+              "minimum": 0,
+              "title": "Worker Call Count",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "source_outcome_digest",
+            "worker_call_count",
+            "recorded_event_count"
+          ],
+          "title": "TerminalUsageUncertainty",
+          "type": "object"
+        },
         "WorkflowUsageEvent": {
           "description": "One metered paid-provider call inside a workflow run.",
           "properties": {
@@ -14957,6 +15406,13 @@
             "$ref": "#/$defs/WorkflowUsageEvent"
           },
           "title": "Events",
+          "type": "array"
+        },
+        "terminal_uncertainties": {
+          "items": {
+            "$ref": "#/$defs/TerminalUsageUncertainty"
+          },
+          "title": "Terminal Uncertainties",
           "type": "array"
         },
         "worker_call_count": {

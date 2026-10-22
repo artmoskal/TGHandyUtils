@@ -24,6 +24,8 @@ from ai_workflow_engine.engine.checkpoints import _ImmutableValues, _private_dir
 from ai_workflow_engine.waits import (
     InMemoryWaitCoordinator, WaitClaim, WaitClaimOutcome, WaitEvent, WaitHealth,
     WaitReceipt, WaitRecord, WaitRegistrationAbortOutcome, WaitDeliveryCommit,
+    WaitTerminalOutcome,
+    _validated_recovery_parent,
 )
 
 
@@ -112,9 +114,13 @@ class FileWaitCoordinator:
         state["leases"] = {
             key: datetime.fromisoformat(value) for key, value in state.get("leases", {}).items()
         }
+        if not raw_records:
+            for record in state["records"].values():
+                if record.time_recovery is not None:
+                    _validated_recovery_parent(state, record)
         return state
 
-    def _body(self, state: dict, table: str, wait_id: str) -> Any:
+    def _body(self, state: dict, table: str, wait_id: str, *, _seen=None) -> Any:
         from ai_workflow_engine.engine.checkpoints import NativeProgressError
 
         reference = state.get(table, {}).get(wait_id)
@@ -123,12 +129,26 @@ class FileWaitCoordinator:
                 raise NativeProgressError("registered wait immutable body reference missing")
             return None
         receipt = state["receipts"].get(wait_id)
+        body_wait_id = wait_id
+        body_registration_id = receipt.registration_id if receipt is not None else None
+        record = state["records"].get(wait_id)
+        link = record.time_recovery if record is not None else None
+        if link is not None and table in {"snapshots", "definitions"}:
+            # A child borrows ONLY its exact parent's immutable entry body.
+            parent_id = link.amendment.source_wait_id
+            parent_receipt = state["receipts"].get(parent_id)
+            seen = set(_seen or ())
+            if (wait_id in seen or parent_id in seen or parent_receipt is None
+                    or parent_receipt.registration_id != link.source_registration_id
+                    or reference != state.get(table, {}).get(parent_id)):
+                raise NativeProgressError("recovery entry reference differs from its bound parent")
+            return self._body(state, table, parent_id, _seen=seen | {wait_id})
         if (not isinstance(reference, dict) or set(reference) != {"wait_id", "registration_id", "digest"}
-                or reference["wait_id"] != wait_id
+                or reference["wait_id"] != body_wait_id
                 or receipt is None
-                or reference["registration_id"] != receipt.registration_id):
+                or reference["registration_id"] != body_registration_id):
             raise NativeProgressError("immutable wait body belongs to a different registration")
-        namespace = json.dumps([wait_id, receipt.registration_id, table])
+        namespace = json.dumps([body_wait_id, body_registration_id, table])
         try:
             value = self._values.get(namespace, reference["digest"])
         except (OSError, ValueError) as error:
@@ -146,6 +166,10 @@ class FileWaitCoordinator:
         # Reference state transitions never need the other waits' bodies. A new
         # or identical registration may carry only its own exact strings here.
         state = {**state, "schema_version": "file-waits-v3"}
+        state["records"] = {
+            key: record.model_dump(exclude={"time_recovery"} if record.time_recovery is None else set())
+            for key, record in state["records"].items()
+        }
         for table in ("snapshots", "definitions", "outcomes"):
             values = dict(state.get(table, {}))
             for wait_id, value in values.items():
@@ -177,6 +201,7 @@ class FileWaitCoordinator:
     async def _call(self, operation: str, *args, **kwargs):
         with self._transaction():
             state = self._load(raw_records=operation == "health")
+            recovery_created = operation == "register_recovery" and args[0].wait_id not in state["records"]
             if operation in {"load_snapshot", "load_definition"}:
                 return self._body(state, "snapshots" if operation == "load_snapshot" else "definitions", args[0])
             if operation == "register" and args[0].wait_id in state["records"]:
@@ -196,7 +221,7 @@ class FileWaitCoordinator:
             reference = _FileWaitTransitions(self._values, clock=self._clock, shared_state=state)
             reference.adapter_id = self.adapter_id
             result = await getattr(reference, operation)(*args, **kwargs)
-            if (operation in {"register", "abort_registration", "complete", "fail", "cancel"}
+            if (operation in {"register", "abort_registration", "complete", "fail", "cancel"} or recovery_created
                     or operation == "claim_event" and result.kind in {"claimed", "attempts_exhausted"}):
                 self._commit(reference._state)
             return result
@@ -215,6 +240,32 @@ class FileWaitCoordinator:
 
     async def load_definition(self, wait_id: str) -> str | None:
         return await self._call("load_definition", wait_id)
+
+    async def load_committed_outcome(self, wait_id: str, event_id: str) -> WaitTerminalOutcome:
+        with self._transaction():
+            state = self._load()
+            record = state["records"].get(wait_id)
+            receipt = state["receipts"].get(wait_id)
+            binding = state.get("event_bindings", {}).get(wait_id) or {}
+            reference = state.get("outcomes", {}).get(wait_id) or {}
+            if (record is None or receipt is None or record.status not in {"completed", "failed"}
+                    or state.get("accepted_events", {}).get(wait_id) != event_id
+                    or binding.get("event_id") != event_id or not binding.get("outcome_digest")
+                    or reference.get("digest") != binding["outcome_digest"]):
+                raise ValueError("matching committed terminal delivery is unavailable")
+            # _body verifies the exact written bytes once; no result-sized
+            # re-encoding/hash/projection after that integrity check.
+            body = self._body(state, "outcomes", wait_id)
+            InMemoryWaitCoordinator._validate_outcome(record, receipt, binding, body)
+            return WaitTerminalOutcome(commit=body, content_digest=binding["outcome_digest"])
+
+    async def register_recovery(self, record: WaitRecord, *, checkpoint_store: Any) -> WaitReceipt:
+        if (not isinstance(checkpoint_store, _ClaimFencedCheckpointStore)
+                or checkpoint_store.coordinator.directory != self.directory):
+            raise ValueError("recovery requires this coordinator's claim-fenced checkpoint store")
+        # _call holds this SAME flock; unwrap only the already bound store to
+        # avoid recursively acquiring a second flock during the compact CAS.
+        return await self._call("register_recovery", record, checkpoint_store=checkpoint_store.store)
 
     async def claim_event(self, wait_id: str, event: WaitEvent, *, registration_id: str, lease_until: datetime) -> WaitClaimOutcome:
         return await self._call("claim_event", wait_id, event, registration_id=registration_id, lease_until=lease_until)
@@ -288,6 +339,23 @@ class _ClaimFencedCheckpointStore:
                         raise NativeProgressError("native progress predecessor integrity mismatch")
                 if checkpoint.metadata.get("previous_content_sha256") != expected_digest:
                     raise NativeProgressError("native progress predecessor changed before commit", reason="stale_claim")
+                prior_link = previous.data.get("time_recovery") if previous is not None else None
+                next_link = checkpoint.data.get("time_recovery")
+                if next_link != prior_link:
+                    from ai_workflow_engine.wait_contract import TimeExhaustionRecovery
+
+                    if next_link is None:
+                        raise NativeProgressError("persisted active time amendment cannot be cleared", reason="stale_claim")
+                    link = TimeExhaustionRecovery.model_validate(next_link)
+                    registered = record.time_recovery if delivery else None
+                    owner = previous.data.get("delivery") or {} if previous is not None else {}
+                    if (registered != link or previous is None
+                            or previous.step_index != link.progress_revision
+                            or expected_digest != link.progress_digest
+                            or owner.get("wait_id") != link.amendment.source_wait_id
+                            or owner.get("event_id") != link.amendment.source_event_id
+                            or checkpoint.data.get("limits", {}).get("timeout_s") != link.amendment.new_total_timeout_s):
+                        raise NativeProgressError("active time amendment lacks its exact linked claim", reason="stale_claim")
             expected_index = previous.step_index + 1 if previous is not None else 0
             if checkpoint.step_index != expected_index:
                 raise NativeProgressError("native progress revision changed before commit", reason="stale_claim")

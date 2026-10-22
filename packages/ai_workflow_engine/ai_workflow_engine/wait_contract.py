@@ -7,13 +7,75 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-__all__ = ["WAIT_STATUSES", "WaitStatus", "WaitDeliveryOutcome", "WaitHandle", "AccountingUncertainty"]
+__all__ = ["WAIT_STATUSES", "WaitStatus", "WaitDeliveryOutcome", "WaitHandle", "AccountingUncertainty", "TerminalUsageUncertainty", "TimeExhaustionAmendment"]
 
 # C5: closed processing lifecycle — no "expired"/"overdue" terminal states.
 WAIT_STATUSES = ("pending", "claimed", "completed", "failed", "cancelled")
 WaitStatus = Literal["pending", "claimed", "completed", "failed", "cancelled"]
+
+
+class TerminalUsageUncertainty(BaseModel):
+    """An outcome-bound accounting gap, NOT a provider/tool invocation."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    source_outcome_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    worker_call_count: int = Field(strict=True, ge=0)
+    recorded_event_count: int = Field(strict=True, ge=0)
+
+    @property
+    def uncertainty_id(self) -> str:
+        return "terminal-usage-unknown-" + self.source_outcome_digest
+
+
+class TimeExhaustionAmendment(BaseModel):
+    """Explicit time-only command, never an accounting or caller-access grant."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    event_id: str = Field(min_length=1)
+    source_wait_id: str = Field(min_length=1)
+    source_event_id: str = Field(min_length=1)
+    expected_timeout_s: float = Field(strict=True, gt=0, allow_inf_nan=False)
+    new_total_timeout_s: float = Field(strict=True, gt=0, allow_inf_nan=False)
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("event_id", "source_wait_id", "source_event_id", "reason")
+    @classmethod
+    def _nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("time amendment identities/reason must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _increases_total(self):
+        if self.new_total_timeout_s <= self.expected_timeout_s:
+            raise ValueError("explicit total active time must increase the previous total")
+        if self.event_id == self.source_event_id:
+            raise ValueError("a time amendment requires a new command event id")
+        return self
+
+
+class TimeExhaustionRecovery(BaseModel):
+    """Private linked-registration authority. Only a verified live claim consumes it.
+
+    Immutable value references use the existing native run namespace; no accepted
+    machine or duplicate usage ledger is embedded in coordinator control state.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    amendment: TimeExhaustionAmendment
+    source_registration_id: str = Field(min_length=1)
+    source_wait_version: int = Field(strict=True, ge=1)
+    source_event_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    source_outcome_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    progress_revision: int = Field(strict=True, ge=0)
+    progress_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    terminal_usage_ref: str = Field(pattern=r"^[0-9a-f]{64}$")
+    terminal_usage_unknown: bool = Field(strict=True)
 
 
 class WaitHandle(BaseModel):
@@ -104,6 +166,7 @@ class WaitDeliveryOutcome(BaseModel):
         "definition_mismatch", "progress_unavailable", "accounting_unknown",
         "unsafe_recovery", "stale_claim",
         "outcome_unpersistable",
+        "ineligible_recovery",
     ]] = None
     retryable: bool = False
     accounting_uncertainty: Optional[AccountingUncertainty] = None

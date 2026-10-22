@@ -1,14 +1,14 @@
 # MageQA Engine Adoption Guide
 
-Status: **`engine-v0.12.14` is the release candidate; MageQA's pin file owns deployed identity.**
-This candidate defers an unused recursive model-class import into its existing eligibility branch. Every type/byte/serializer/projection, mutation and claim check remains unchanged. Earlier file-backed full-result copy/projection reductions are retained; runtime JSON, defensive normalization and cold reconstruction still have costs. Qualify native cost and full installed delivery/report behavior on the same frozen input; producer phase evidence is not a whole-audit CPU or memory-fit claim, and additional co-resident heap remains unknown.
+Status: **`engine-v0.12.15` is the release candidate; MageQA's pin file owns deployed identity.**
+This candidate adds the explicit same-run terminal-time recovery door, not a fresh audit or app cursor. Pass the original immutable request and a stable finite TOTAL-time amendment through `continue_time_exhausted`; see the [exact admission/accounting/rollout contract](operations.md#explicit-recovery-after-terminal-run-time-exhaustion). Failed history, accepted native work and cumulative accounting remain. Neutral `usage.terminal_uncertainties` are not invented calls or certified cost; actual activation still needs informed consent/admission and product fit. Earlier native CPU/lifetime corrections are retained, not a whole-audit time/memory guarantee.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
-Repin only `0.12.14 / 0.7.13 / 0.4.13` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
-Tools/viewer changes are release identity only; keep the existing pin. The published producer pin tag `engine-v0.12.13` remains available; do not repin to the candidate or downgrade the product's authoritative pin file.
+Repin only `0.12.15 / 0.7.14 / 0.4.14` after publication, immutable verification and MageQA's complete installed-wheel audit/report qualification.
+Tools/viewer changes are release identity only; keep the existing pin. The published producer pin tag `engine-v0.12.14` remains available; do not repin to the candidate or downgrade the product's authoritative pin file.
 Full ordered results, strict JSON refusal, claim binding and cold duplicate recovery are unchanged. Projections, defensive copies and giant strings still have costs; synthetic gains do not prove retained C completion, remaining-tail cost or whole-audit fit. Qualify the actual return and report/publication on installed wheels; MageQA payload/orchestration/schema/spend contracts are unchanged.
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
 This successor adds durable delivery-result readback after caller/SQL-save loss. Redeliver the exact saved full handle and event: a committed duplicate returns its original public result or next FULL handle, without model/effect replay. An in-flight duplicate has no result; inspect run_result.status, not the old wait's completed status.
-Use a fresh file-waits-v3 namespace (progress remains v2); keep 0.12.7 waits on their matching release. Qualify actual lost-SQL-save recovery and the complete audit/report path on the verified installed successor; source tests do not prove that product result.
+Same-run recovery keeps the EXISTING bound current-format file-waits-v3/progress-v2 namespace. Upgrade every reader/writer of the profile before its first recovery request: even a pending successor after strict accounting refusal makes old0.12.14 refuse the WHOLE shared coordinator, including unrelated runs; no rollback afterward. Older non-current formats remain assigned to their matching release, without import/backfill. Qualify actual lost-SQL-save recovery and the full audit/report path on installed wheels; source tests do not prove that product result.
 Retire MageQA's accepted-work replay/resume scheduler only after preparation → review → reference reconciliation → independent validation → finalization → publication passes on unmodified installed wheels.
 MageQA keeps domain schemas/prompts/rubrics, reference/quality validators, delivery adapters and pin; producer counts are not that gate.
 Wrong-release delivery is nonterminal: drain old waits with their matching historical matrix, not an importer.
@@ -22,7 +22,7 @@ Read first: [getting started](getting-started.md), [framework concepts](concepts
 [operations](operations.md), and [misuse risks](misuse-risks.md).
 
 The line is **latest-only**, with no migration bridge. The viewer reads bundle v4 only; inspect v3
-with `engine-v0.11.19` and v2 with `engine-v0.11.9`. Adoption uses a fresh observation root.
+with `engine-v0.11.19` and v2 with `engine-v0.11.9`. Fresh older-format adoption uses a fresh observation root; same-run current-format recovery retains its existing group and failed segments.
 
 ## Product Outcome
 
@@ -52,18 +52,18 @@ a defect.
 
 | Package | MageQA use |
 |---|---|
-| `ai-workflow-engine==0.12.14` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
-| `ai-workflow-tools==0.7.13` | Generic provider/CLI/tool companion with bounded failure diagnostics |
-| `ai-workflow-viewer==0.4.13` | Bundle-v4 investigation companion; release identity only |
+| `ai-workflow-engine==0.12.15` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
+| `ai-workflow-tools==0.7.14` | Generic provider/CLI/tool companion with bounded failure diagnostics |
+| `ai-workflow-viewer==0.4.14` | Bundle-v4 investigation companion; release identity only |
 
-> **Candidate matrix:** `engine-v0.12.14` + `ai-workflow-tools==0.7.13` +
-> `ai-workflow-viewer==0.4.13`.
+> **Candidate matrix:** `engine-v0.12.15` + `ai-workflow-tools==0.7.14` +
+> `ai-workflow-viewer==0.4.14`.
 >
-> Do not install this matrix until `engine-v0.12.14` is cut.
+> Do not install this matrix until `engine-v0.12.15` is cut.
 
 ### Immutable release evidence
 
-- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.12.14/`; retrieve the complete directory through the existing Mini SSH identity or matching read-only executor mount, not an Internet/MacBook-local URL. No public GitHub upload is authorized.
+- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.12.15/`; retrieve the complete directory through the existing Mini SSH identity or matching read-only executor mount, not an Internet/MacBook-local URL. No public GitHub upload is authorized.
 - Verify `SHA256SUMS`, then run the bundled `release_artifacts.py verify-bundle` before installing.
 - Read the source commit, annotated tag object, package hashes, and producer gate evidence from the
   verified `release-manifest.json`; record those consumed values in MageQA's own adoption record.
@@ -309,11 +309,11 @@ with a scenario and acceptance proof. Upgrade via [`operations.md`](operations.m
 
 ## v0.12 Release Contract
 
-`engine-v0.12.14` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.12.15` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.11`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` bundle, then install engine
-`0.12.14`, tools `0.7.13`, and viewer `0.4.13`) and re-run canaries before changing any deployed pin.
+`0.12.15`, tools `0.7.14`, and viewer `0.4.14`) and re-run canaries before changing any deployed pin.
 `wait-v1` records written by v0.11.5 are non-current: settle or discard them under v0.11.5 and
 start a new coordinator namespace before v0.11.6 writes `wait-v2`.
 

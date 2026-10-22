@@ -5,14 +5,22 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.14` is the release candidate.**
-> `engine-v0.12.13` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.15` is the release candidate.**
+> `engine-v0.12.14` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.12.15 explicit terminal-time continuation.** `continue_time_exhausted` verifies the
+> original request and committed contained time failure, prepares one linked registration,
+> and resumes only unfinished native work on the same run. Failed history and cumulative
+> accounting remain intact. Neutral terminal-usage uncertainties are not invented calls;
+> bounded unknown costs still require explicit exact consent. All profile readers must be
+> upgraded before the first recovery registration; no rollback to0.12.14 afterward.
+> See [the recovery/rollout contract](docs/operations.md#explicit-recovery-after-terminal-run-time-exhaustion).
 >
 > **v0.12.14 native isolation-proof CPU correction.** The recursive isolation proof
 > resolves `BaseModel` only in its existing non-owned-model eligibility branch,
@@ -62,11 +70,15 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > Original numeric caps/known accounting persist; unknown capped history refuses retryably by
 > default. Optional exact acknowledgement accepts uncertainty for one claimed delivery, retaining
 > unknown history and the original limits; its availability is not consent or activation.
-> Wrong-release delivery leaves every old wait executable on its matching matrix. Opaque nested
+> Wrong-release delivery leaves old ordinary waits executable on their matching matrix. Explicit
+> terminal-time recovery is a deliberate exception: its descriptor requires the new reader for
+> the whole shared coordinator, with no rollback to0.12.14 after the first linked registration.
+> See [same-run time amendment and rollout](docs/operations.md#explicit-recovery-after-terminal-run-time-exhaustion).
+> Opaque nested
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.14`, tools `0.7.13`, viewer `0.4.13`; tools/viewer changes are release
+> Candidate matrix: engine `0.12.15`, tools `0.7.14`, viewer `0.4.14`; tools/viewer changes are release
 > identity only so rebuilding under the new source epoch never changes bytes under an old version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.

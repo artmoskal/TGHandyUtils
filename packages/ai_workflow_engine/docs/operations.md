@@ -126,6 +126,86 @@ engine suspension
 The guarantee is deduplicated acceptance plus one active claimant plus at-least-once recovery. It is
 not exactly-once business execution.
 
+### Explicit recovery after terminal run-time exhaustion
+
+Ordinary delivery never reopens a failed wait or raises a persisted time limit. For a
+**contained engine run-window failure**, use the dedicated same-run command:
+
+```python
+from ai_workflow_engine import TimeExhaustionAmendment
+
+outcome = await engine.continue_time_exhausted(
+    workflow_id, original_payload, goal=original_goal, execution=original_execution,
+    amendment=TimeExhaustionAmendment(
+        event_id=stable_new_command_id,
+        source_wait_id=last_delivery_wait_id,
+        source_event_id=last_delivery_event_id,
+        expected_timeout_s=previous_total_active_timeout_s,
+        new_total_timeout_s=explicitly_approved_total_active_timeout_s,
+        reason=operator_reason,
+    ),
+)
+```
+
+Retain the complete command before scheduling it. The original immutable input, goal and
+execution selection are binding inputs, not a caller-supplied snapshot or recovery cursor.
+The new timeout is a finite **total cumulative active duration**, greater than the old total
+and consumed duration. Elapsed time, accepted items, frozen plans, usage events and worker
+counts are not reset. A larger plain config is not an amendment. Other limits stay intersected.
+The amended total survives crash recovery and subsequent ordinary waits. A further extension
+requires a newly proven terminal time failure and a new command, not editing an accepted one.
+
+The engine verifies the original registration/event/outcome identities and immutable body
+digest, structured contained run-window proof, current native revision, input/goal/definition
+and provider/model/effort bindings. An error message containing “timeout”, a failed app flag,
+or zero time alone is insufficient. Completed, cancelled, arbitrary-failed, containment-failed
+and attempt-exhausted waits remain terminal. Unknown dispatched effects with `recovery="never"`
+still refuse; never-dispatched units are not retries. This is **binding verification, not caller
+authorization**: the host's ownership/access controls on private coordinator and journal storage
+remain the trust boundary.
+
+One linked registration is created atomically through the existing coordinator lock. It uses
+the same logical run and delegates to normal claimed delivery. The original failed record,
+committed result and observation segment stay unchanged and readable; the continuation appends
+a segment and result history. Rejected unfinished work re-enters using native accepted caches;
+an already completed boundary is fast-forwarded. Later nodes and `run_result.node(id)` see the
+latest completed output, while prior result entries remain in history. Redelivering the exact
+command recovers its pending claim or full committed result without another root or accepted
+effect replay. Keep source records, registered bodies, native values and lineage together.
+The time command is not forwarded as a domain answer: an unanswered human gate remains
+pending and returns its normal full handle for an actual answer.
+
+Unknown terminal accounting remains unknown, bound to the failed outcome. A difference between
+pre-call worker counts and recorded usage events does not identify missing invocations or
+certify cost. `usage.terminal_uncertainties` carries these neutral `TerminalUsageUncertainty`
+facts separately from actual `usage.events`; they add no chat/image/tool/worker call or token/
+dollar count. Their stable uncertainty IDs are included in exact consent receipts.
+Known exhausted ceilings refuse before registration. Otherwise the command may
+prepare **one pending successor before accounting preflight**. A strict `accounting_unknown`
+refusal leaves that registration pending with zero attempts, preserving its real opaque receipt
+for the same command; it does not claim, execute, change native progress or modify the old failure.
+Only explicitly passing the returned exact `AccountingUncertainty` as
+`acknowledge_uncertainty=` can use the existing optional consent mechanism. Availability is not
+consent, prior audit acknowledgements are not future permission, and no ceiling is increased.
+Unknown facts survive later revisions and amendments. Products own informed consent, actual
+time/spend admission and runtime fit before any real activation.
+
+**Rollout: upgrade every reader/writer of a shared profile before the first recovery request.**
+The descriptor-bearing registration is intentionally refused by engine 0.12.14. That old file
+reader refuses the **whole shared coordinator**, including unrelated waits, even if the new
+successor is only pending after an accounting refusal. Once created, do not roll that profile
+back to 0.12.14. The new reader handles existing current-format source/neighbor waits; this is
+not an importer or old-reader patch. Use the existing bound namespace for this same-run command,
+not a fresh root/namespace. Ordinary wait composition is unchanged. Custom coordinators
+offering this opt-in native recovery door additionally provide asynchronous
+`load_committed_outcome` and `register_recovery`; the latter's source/one-successor/native-revision
+CAS must share the actual claim/progress transaction fence, not a process-local imitation.
+
+Cold proof/result and accepted-state reads remain proportional to stored state. The terminal
+proof body is released before restoring accepted state; this does not promise constant memory
+or qualify an application's real workload. Test the installed release on its retained-state
+copy and check actual resources, output and history before real work.
+
 ### Lost delivery response or application save
 
 Persist the full original handle and event in the product outbox. If delivery completed but the

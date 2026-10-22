@@ -284,6 +284,7 @@ class WorkflowExecutor:
             pending_invocations=state.get("pending_invocations", {}),
             delivery=getattr(state.get(CONTEXT), "metadata", {}).get("wait_delivery"),
             limits=state[CONTEXT].limits,
+            time_recovery=getattr(session, "_time_recovery", None),
         )
 
     @property
@@ -530,6 +531,9 @@ class WorkflowExecutor:
         event_payload: Any,
         context: CapabilityContext,
         observation_bundle: Optional[Any] = None,
+        *,
+        time_recovery: Any = None,
+        time_recovery_reenter: bool = False,
     ) -> WorkflowRunResult:
         """Continue a suspended machine: fast-forward replay (zero re-execution — recorded routes
         steer the compiled graph) to the suspended node, execute it live with the resume event,
@@ -542,7 +546,8 @@ class WorkflowExecutor:
             delivery = event_payload["__wait_delivery__"]
             # W3R.1: the claim token is a door credential, not run context — it must not
             # leak into capability metadata or traces.
-            exposed = {k: v for k, v in dict(delivery).items() if k != "claim_token"}
+            exposed = {k: v for k, v in dict(delivery).items()
+                       if k not in {"claim_token", "time_recovery", "origin_segment_index"}}
             context = context.model_copy(
                 update={
                     "metadata": {
@@ -594,6 +599,16 @@ class WorkflowExecutor:
             delivery = context.metadata.get("wait_delivery")
             if delivery and saved.data.get("delivery", {}).get("wait_id") == delivery.get("wait_id"):
                 state["resume_cursor_position"] = saved.data["cursor"]["position"]
+            if (time_recovery is not None
+                    and saved.data.get("delivery", {}).get("wait_id") == time_recovery.amendment.source_wait_id):
+                # The source may have committed an accepted boundary before the
+                # graph window expired. Never repeat an already-completed step.
+                state["resume_cursor_position"] = saved.data["cursor"]["position"]
+            if time_recovery_reenter:
+                state["resume_cursor_position"] = "before"
+                progress = state["fanout_progress"]
+                if snapshot.suspended_node in progress:
+                    progress[snapshot.suspended_node] = {**progress[snapshot.suspended_node], "phase": "running"}
         node_status = dict(snapshot.node_status)
         routes = dict(snapshot.routes)
         # The suspended node re-executes live (with the event); clear its halt verdict.
@@ -643,6 +658,7 @@ class WorkflowExecutor:
             artifacts=state["artifacts"],
             capture_active_time=self.checkpoint_store is not None,
         )
+        session._time_recovery = time_recovery
         try:
             with observation_capture_scope(self.runtime.observation), run_session_scope(session):
                 session.start_execution_window(

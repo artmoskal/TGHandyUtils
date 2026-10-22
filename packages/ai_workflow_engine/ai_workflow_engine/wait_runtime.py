@@ -325,6 +325,8 @@ class DurableWaitRuntime:
                         "wait_id": wait_id, "event_id": event.event_id,
                         "registration_id": receipt.registration_id,
                         "wait_version": record.version + 1,
+                        **({"time_recovery": record.time_recovery.model_dump(mode="json")}
+                           if record.time_recovery is not None else {}),
                     })
             except NativeProgressError as error:
                 return WaitDeliveryOutcome(
@@ -373,7 +375,14 @@ class DurableWaitRuntime:
                 detail=f"registered digest {record.definition_digest!r} does not match the "
                        f"currently registered definition {current_digest!r}; use its matching release",
             )
-        snapshot_json = await self.coordinator.load_snapshot(wait_id)
+        try:
+            snapshot_json = await self.coordinator.load_snapshot(wait_id)
+        except NativeProgressError as error:
+            return WaitDeliveryOutcome(
+                kind="rejected", wait_id=wait_id, wait_status=record.status,
+                attempt=record.resume_attempts, refusal_reason=error.reason,
+                retryable=True, detail=str(error)[:500],
+            )
         if not snapshot_json:
             failed = await self.coordinator.fail(
                 wait_id, claim, error="stored snapshot missing", failure_kind="snapshot_missing"
@@ -411,6 +420,9 @@ class DurableWaitRuntime:
                             "wait_version": claim.wait_version,
                             "registration_id": receipt.registration_id,
                             "claim_token": claim_token,
+                            **({"time_recovery": record.time_recovery.model_dump(mode="json"),
+                                "origin_segment_index": record.origin_segment_index}
+                               if record.time_recovery is not None else {}),
                             **({"acknowledge_uncertainty": acknowledge_uncertainty.model_dump(mode="json")}
                                if acknowledge_uncertainty is not None else {}),
                         },

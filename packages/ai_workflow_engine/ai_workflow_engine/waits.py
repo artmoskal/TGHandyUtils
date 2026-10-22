@@ -48,7 +48,7 @@ __all__ = [
     "wait_policy_from",
 ]
 
-from ai_workflow_engine.wait_contract import WAIT_STATUSES, WaitHandle, WaitStatus  # noqa: F401
+from ai_workflow_engine.wait_contract import WAIT_STATUSES, WaitHandle, WaitStatus, TimeExhaustionRecovery  # noqa: F401
 
 # W3R.3/R0: closed terminal-failure vocabulary — persisted on WaitRecord and VALIDATED
 # at the store boundary (an unlisted kind would make the record unloadable on reconnect).
@@ -208,6 +208,9 @@ class WaitRecord(BaseModel):
     # retains the original creator. The adapter uses this with its attempt-participant
     # set to decide compensation atomically; it is lifecycle state, not authorization.
     registration_attempt_id: str
+    # Non-null ONLY on an explicit terminal-time successor. Historical readers
+    # fail closed rather than silently resuming the original entry snapshot.
+    time_recovery: Optional[TimeExhaustionRecovery] = None
 
     @field_validator("definition_digest", "registration_attempt_id")
     @classmethod
@@ -279,6 +282,11 @@ def wait_event_digest(event: WaitEvent) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def time_recovery_wait_id(source_wait_id: str, registration_id: str, version: int) -> str:
+    key = json.dumps([source_wait_id, registration_id, version], separators=(",", ":"))
+    return "wait-time-" + hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
 class WaitDeliveryCommit(BaseModel):
     """Executor-independent, byte-free public result bound to one accepted event.
 
@@ -344,6 +352,13 @@ class WaitClaimOutcome(BaseModel):
     record: WaitRecord
     claim: Optional[WaitClaim] = None
     committed_outcome: Optional[WaitDeliveryCommit] = None
+
+
+class WaitTerminalOutcome(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    commit: WaitDeliveryCommit
+    content_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class WaitRegistrationAbortOutcome(BaseModel):
@@ -473,6 +488,30 @@ class WaitCoordinator(Protocol):
     async def health(self) -> WaitHealth: ...
 
 
+def _validated_recovery_parent(state: dict, record: WaitRecord):
+    """Validate compact lineage without re-encoding a terminal result body."""
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+    link = record.time_recovery
+    parent_id = link.amendment.source_wait_id
+    parent = state["records"].get(parent_id)
+    receipt = state["receipts"].get(parent_id)
+    binding = state.get("event_bindings", {}).get(parent_id) or {}
+    outcome = state.get("outcomes", {}).get(parent_id)
+    if (parent is None or receipt is None or parent.status != "failed" or parent.failure_kind != "resume_failed"
+            or parent.run_id != record.run_id or parent.workflow_id != record.workflow_id
+            or parent.definition_digest != record.definition_digest or parent.version != link.source_wait_version
+            or receipt.registration_id != link.source_registration_id
+            or state.get("accepted_events", {}).get(parent_id) != link.amendment.source_event_id
+            or binding.get("event_digest") != link.source_event_digest
+            or binding.get("outcome_digest") != link.source_outcome_digest
+            or outcome is None
+            or isinstance(outcome, dict) and (outcome.get("digest") != link.source_outcome_digest
+                or outcome.get("wait_id") != parent_id or outcome.get("registration_id") != receipt.registration_id)):
+        raise NativeProgressError("terminal recovery source binding changed", reason="ineligible_recovery")
+    return parent
+
+
 class InMemoryWaitCoordinator:
     """Deterministic reference implementation (W2.2): dict store + asyncio lock + INJECTED
     clock. It never fires anything itself — no task, thread, sleep, timer, or poll; timeouts
@@ -590,6 +629,65 @@ class InMemoryWaitCoordinator:
         async with self._lock:
             return self._definitions.get(wait_id)
 
+    async def load_committed_outcome(self, wait_id: str, event_id: str) -> WaitTerminalOutcome:
+        async with self._lock:
+            record = self._records.get(wait_id)
+            receipt = self._receipts.get(wait_id)
+            binding = self._event_bindings.get(wait_id) or {}
+            if (record is None or receipt is None or record.status not in {"failed", "completed"}
+                    or self._accepted_events.get(wait_id) != event_id
+                    or binding.get("event_id") != event_id or not binding.get("outcome_digest")):
+                raise ValueError("matching committed terminal delivery is unavailable")
+            body = WaitDeliveryCommit.model_validate(_stored_model_data(self._outcomes.get(wait_id)))
+            self._validate_outcome(record, receipt, binding, body)
+            if body.content_digest() != binding["outcome_digest"]:
+                raise ValueError("committed delivery outcome digest mismatch")
+            return WaitTerminalOutcome(commit=body, content_digest=binding["outcome_digest"])
+
+    async def register_recovery(self, record: WaitRecord, *, checkpoint_store: Any) -> WaitReceipt:
+        """ONE source incarnation -> ONE successor, under the existing claim lock."""
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
+
+        record = WaitRecord.model_validate(_stored_model_data(record))
+        link = record.time_recovery
+        if link is None:
+            raise ValueError("recovery registration requires its closed source binding")
+        if record.wait_id != time_recovery_wait_id(link.amendment.source_wait_id, link.source_registration_id,
+                                                  link.source_wait_version):
+            raise ValueError("recovery id must name exactly one source incarnation")
+        async with self._lock:
+            parent_id = link.amendment.source_wait_id
+            parent = _validated_recovery_parent(self._state, record)
+            existing = self._records.get(record.wait_id)
+            if existing is not None:
+                if existing.time_recovery != link:
+                    raise NativeProgressError("source already has a different recovery command", reason="ineligible_recovery")
+                return self._receipts[record.wait_id].model_copy(deep=True)
+            saved = checkpoint_store.latest(record.run_id)
+            if (saved is None or saved.step_index != link.progress_revision
+                    or saved.metadata.get("content_sha256") != link.progress_digest
+                    or CompiledProgressJournal._digest(saved.data) != link.progress_digest):
+                raise NativeProgressError("native progress changed before recovery registration", reason="stale_claim")
+            if (record.status != "pending" or record.version != 1 or record.resume_attempts != 0
+                    or record.policy != parent.policy
+                    or record.suspended_node != saved.data["cursor"]["node_id"]):
+                raise NativeProgressError("invalid recovery registration lifecycle/policy", reason="ineligible_recovery")
+            registration_id = str(self._registration_id_factory())
+            if not registration_id.strip():
+                raise ValueError("registration_id_factory produced a blank registration id")
+            child_receipt = WaitReceipt(
+                registration_id=registration_id, wait_id=record.wait_id,
+                wait_version=record.version, accepted_deadline=record.deadline_at, adapter_id=self.adapter_id,
+            )
+            self._records[record.wait_id] = record.model_copy(deep=True)
+            self._receipts[record.wait_id] = child_receipt
+            # Immutable source bodies are reused, not a serialized copy of accepted
+            # native work. File storage retains and validates these bound refs.
+            self._snapshots[record.wait_id] = self._snapshots[parent_id]
+            self._definitions[record.wait_id] = self._definitions[parent_id]
+            self._registration_attempts[record.wait_id] = {record.registration_attempt_id}
+            return child_receipt.model_copy(deep=True)
+
     async def claim_event(
         self, wait_id: str, event: WaitEvent, *, registration_id: str, lease_until: Any
     ) -> WaitClaimOutcome:
@@ -614,6 +712,12 @@ class InMemoryWaitCoordinator:
                 )
             accepted = self._accepted_events.get(wait_id)
             digest = wait_event_digest(event)
+            if record.time_recovery is not None:
+                _validated_recovery_parent(self._state, record)
+                command = record.time_recovery.amendment
+                expected = WaitEvent(kind="signal", event_id=command.event_id, payload=command.model_dump(mode="json"))
+                if digest != wait_event_digest(expected):
+                    raise ValueError("recovery registration accepts only its exact explicit command")
             binding = self._event_bindings.get(wait_id)
             if accepted is not None and (not isinstance(binding, dict)
                     or set(binding) != {"event_id", "event_kind", "event_digest", "outcome_digest"}

@@ -370,6 +370,19 @@ class WorkflowEngine:
             outcome = outcome.model_copy(update={"terminal_observation": observation})
         return outcome
 
+    async def continue_time_exhausted(self, workflow_id: str, payload: Any, *, goal: WorkflowGoal,
+                                      amendment: Any, execution: Optional[RunExecutionRequest] = None,
+                                      acknowledge_uncertainty: Optional[AccountingUncertainty] = None) -> WaitDeliveryOutcome:
+        """Bind the original request and amend ONLY explicit terminal active time.
+
+        This verifies run identity, not caller access. Private storage ownership
+        remains the authorization boundary; no accounting consent is implicit.
+        """
+        from ai_workflow_engine.time_recovery import continue_time_exhausted
+
+        return await continue_time_exhausted(self, workflow_id, payload, goal=goal, execution=execution,
+                                             amendment=amendment, acknowledge_uncertainty=acknowledge_uncertainty)
+
     async def cancel_wait(self, wait_id: str, *, reason: str) -> Any:
         """R2/F9: product-driven terminal escape hatch for a pending or STALLED wait
         (claimed with an expired lease — the state frozen acceptance makes unrecoverable
@@ -758,6 +771,8 @@ class WorkflowEngine:
         """
 
         validated_acknowledgement = None
+        validated_time_recovery = None
+        time_recovery_reenter = False
         if isinstance(snapshot, str):
             snapshot = MachineSnapshot.model_validate_json(snapshot)
         else:
@@ -786,12 +801,25 @@ class WorkflowEngine:
                 event_payload.get("__wait_delivery__") if isinstance(event_payload, dict) else None
             )
             runtime = getattr(self.executor, "wait_runtime", None)
+            recovery_data = delivery.get("time_recovery") if isinstance(delivery, dict) else None
+            if recovery_data is not None and runtime is not None:
+                from ai_workflow_engine.wait_contract import TimeExhaustionRecovery
+                from ai_workflow_engine.waits import _stored_model_data
+
+                proposed_link = TimeExhaustionRecovery.model_validate(_stored_model_data(recovery_data))
+                child = await runtime.coordinator.get(delivery.get("wait_id"))
+                if (child is None or child.time_recovery != proposed_link or child.status != "claimed"
+                        or child.version != delivery.get("wait_version")):
+                    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+                    raise NativeProgressError("time recovery requires its current registered claim", reason="stale_claim")
+                validated_time_recovery = proposed_link
             if (
                 runtime is None
                 or not isinstance(delivery, dict)
-                or delivery.get("wait_id") != snapshot.durable_wait_id
+                or (validated_time_recovery is None and delivery.get("wait_id") != snapshot.durable_wait_id)
                 or not runtime.holds_claim(
-                    snapshot.durable_wait_id, delivery.get("claim_token")
+                    delivery.get("wait_id"), delivery.get("claim_token")
                 )
             ):
                 raise RuntimeError(
@@ -815,6 +843,9 @@ class WorkflowEngine:
                 # Only a successfully validated current claim may enter the
                 # execution-only budget scope. Persisted audit is not authority.
                 validated_acknowledgement = candidate_acknowledgement
+                if validated_time_recovery is not None:
+                    resume_origin_index = delivery.get("origin_segment_index")
+                    time_recovery_reenter = snapshot.reason == "time_exhaustion_reentry"
         elif self.checkpoint_store is not None and goal is None:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
@@ -850,6 +881,12 @@ class WorkflowEngine:
                 limits = CompiledProgressJournal(self.checkpoint_store).remaining_limits(
                     snapshot.run_context.workflow_id, context.limits,
                 )
+                plan = context.plan.model_copy(update={"limits": limits}) if context.plan is not None else None
+                context = context.model_copy(update={"limits": limits, "plan": plan})
+            if validated_time_recovery is not None:
+                from ai_workflow_engine.time_recovery import amended_limits
+
+                limits = amended_limits(validated_time_recovery, context.limits)
                 plan = context.plan.model_copy(update={"limits": limits}) if context.plan is not None else None
                 context = context.model_copy(update={"limits": limits, "plan": plan})
             persisted_timeout_s = snapshot.run_timeout_s
@@ -934,8 +971,17 @@ class WorkflowEngine:
         from ai_workflow_engine.budget import _accounting_acknowledgement_scope
 
         with _accounting_acknowledgement_scope(validated_acknowledgement):
+            if validated_time_recovery is not None:
+                # The command binds admission/idempotency, NOT a domain answer.
+                # An unfinished human gate must ask again, not consume the time
+                # amendment as if the user had answered its question.
+                event_payload = {**event_payload, "payload": None}
+            recovery_kwargs = ({"time_recovery": validated_time_recovery,
+                                "time_recovery_reenter": time_recovery_reenter}
+                               if validated_time_recovery is not None else {})
             return await self.executor.resume(
-                definition, snapshot, event_payload, context, observation_bundle=observation_bundle
+                definition, snapshot, event_payload, context, observation_bundle=observation_bundle,
+                **recovery_kwargs,
             )
 
     def _run_context_for(

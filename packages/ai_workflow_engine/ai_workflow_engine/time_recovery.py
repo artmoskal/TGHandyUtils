@@ -1,0 +1,244 @@
+"""Time-exhausted admission at the existing wait/journal ports, not an executor.
+
+The private store is the caller-access boundary. This module verifies saved
+run bindings and prepares one linked registration; normal claimed delivery is
+the only code which can execute it.
+"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any
+
+from pydantic import TypeAdapter
+
+from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
+from ai_workflow_engine.models import WorkflowGoal, WorkflowUsageSummary
+from ai_workflow_engine.wait_contract import AccountingUncertainty, TerminalUsageUncertainty, TimeExhaustionAmendment, TimeExhaustionRecovery, WaitDeliveryOutcome, WaitHandle
+from ai_workflow_engine.waits import WAIT_RECORD_SCHEMA_VERSION, WaitEvent, WaitRecord, _stored_model_data, time_recovery_wait_id
+
+
+def _request_binding(journal, definition, source, payload, goal):
+    from ai_workflow_engine.byte_safety import assert_byte_safe
+
+    assert_byte_safe(payload, mode="persist", path="time_recovery.original_payload")
+    saved = journal._manifest(source.run_id)
+    expected = {
+        "definition_digest": definition.definition_digest(),
+        "input_digest": journal._digest(json.loads(TypeAdapter(Any).dump_json(payload))),
+        "goal_id": goal.goal_id,
+        "goal_digest": journal._digest(goal.model_dump(mode="json")),
+    }
+    if (saved is None or source.workflow_id != definition.workflow_id
+            or source.definition_digest != expected["definition_digest"]
+            or any(saved.data.get(key) != value for key, value in expected.items())):
+        raise NativeProgressError("original run/input/goal/definition/execution binding differs", reason="ineligible_recovery")
+    return saved
+
+
+def _time_failure(result: dict, run_id: str) -> bool:
+    if result.get("status") != "failed":
+        return False
+    for event in result.get("trace", []):
+        if event.get("run_id") not in {None, run_id}:
+            continue
+        metadata = event.get("metadata") or {}
+        if (event.get("phase") == "run:failsafe"
+                and (metadata.get("graph_failsafe") or {}).get("containment_failed") is False):
+            return True
+        if metadata.get("timeout_reason") == "execution_window_exceeded":
+            from ai_workflow_engine.execution_window import ExecutionWindowDecision
+
+            window = ExecutionWindowDecision.model_validate(metadata.get("execution_window"))
+            if window.run_remaining_s == 0 and window.hard_timeout_s == 0 and "run_limit" in window.limiting_sources:
+                return True
+    return False
+
+
+def merged_usage(journal, saved, link, native_usage=None):
+    """Stable-ID union; a conflicting recorded event is never silently preferred."""
+    terminal = WorkflowUsageSummary.model_validate(journal._get(saved.workflow_id, link.terminal_usage_ref))
+    if native_usage is None:
+        packed = saved.data["machine"]["usage"]
+        native_usage = {**{key: value for key, value in packed.items() if key != "event_refs"},
+                        "events": [journal._get(saved.workflow_id, digest) for digest in packed["event_refs"]]}
+    native = WorkflowUsageSummary.model_validate(native_usage)
+    events = {}
+    for item in [*native.events, *terminal.events]:
+        previous = events.get(item.event_id)
+        if previous is not None and previous.model_dump(mode="json") != item.model_dump(mode="json"):
+            raise NativeProgressError("same usage event id has conflicting recorded content", reason="accounting_unknown")
+        events[item.event_id] = item
+    acknowledgements = list(native.accounting_acknowledgements)
+    for receipt in terminal.accounting_acknowledgements:
+        if receipt not in acknowledgements:
+            acknowledgements.append(receipt)
+    facts = {}
+    candidates = [*native.terminal_uncertainties, *terminal.terminal_uncertainties]
+    if link.terminal_usage_unknown:
+        candidates.append(TerminalUsageUncertainty(
+            source_outcome_digest=link.source_outcome_digest,
+            worker_call_count=terminal.worker_call_count, recorded_event_count=len(terminal.events),
+        ))
+    for fact in candidates:
+        previous = facts.get(fact.uncertainty_id)
+        if previous is not None and previous != fact:
+            raise NativeProgressError("terminal uncertainty binding differs", reason="accounting_unknown")
+        facts[fact.uncertainty_id] = fact
+    return WorkflowUsageSummary(
+        events=list(events.values()), worker_call_count=max(native.worker_call_count, terminal.worker_call_count),
+        accounting_acknowledgements=acknowledgements, terminal_uncertainties=list(facts.values()),
+    )
+
+
+def amended_limits(link, current):
+    """Only the explicitly bound TIME total changes; all other ceilings survive."""
+    link = TimeExhaustionRecovery.model_validate(_stored_model_data(link))
+    return current.model_copy(update={"timeout_s": link.amendment.new_total_timeout_s})
+
+
+def recovery_snapshot(journal, saved, recovered, registered, delivery, link):
+    """Authorize exactly one parent->successor edge, or its normal crash retry."""
+    owner = saved.data.get("delivery") or {}
+    fresh_edge = owner.get("wait_id") == link.amendment.source_wait_id
+    if fresh_edge:
+        if (owner.get("event_id") != link.amendment.source_event_id
+                or saved.step_index != link.progress_revision
+                or saved.metadata["content_sha256"] != link.progress_digest):
+            raise NativeProgressError("terminal recovery progress/source changed", reason="stale_claim")
+        phase = saved.data.get("fanout_progress", {}).get(recovered.suspended_node, {}).get("phase")
+        unfinished = (saved.data["cursor"]["position"] == "before"
+                      or recovered.node_status.get(recovered.suspended_node) not in {"accepted", "completed"}
+                      or phase is not None and phase != "completed")
+        if unfinished:
+            statuses, routes = dict(recovered.node_status), dict(recovered.routes)
+            statuses.pop(recovered.suspended_node, None)
+            routes.pop(recovered.suspended_node, None)
+            recovered = recovered.model_copy(update={
+                "node_status": statuses, "routes": routes,
+                "payload": recovered.node_inputs.get(recovered.suspended_node, recovered.payload),
+                "reason": "time_exhaustion_reentry",
+            })
+    elif (owner.get("wait_id") != delivery["wait_id"] or owner.get("event_id") != delivery["event_id"]
+          or saved.data.get("time_recovery") != link.model_dump(mode="json")):
+        raise NativeProgressError("native progress belongs to another recovery delivery", reason="stale_claim")
+    return recovered.model_copy(update={
+        "durable_wait_id": delivery["wait_id"],
+        "run_timeout_s": link.amendment.new_total_timeout_s,
+        "usage": merged_usage(journal, saved, link, recovered.usage).model_dump(mode="json"),
+    })
+
+
+async def continue_time_exhausted(engine, workflow_id, payload, *, goal, execution=None, amendment,
+                                  acknowledge_uncertainty=None):
+    if not isinstance(workflow_id, str):
+        raise TypeError("time recovery requires the registered workflow id")
+    if execution is not None:
+        from ai_workflow_engine.execution_window import RunExecutionRequest
+
+        execution = RunExecutionRequest.model_validate(_stored_model_data(execution))
+    command = TimeExhaustionAmendment.model_validate(_stored_model_data(amendment))
+    goal = WorkflowGoal.model_validate(_stored_model_data(goal))
+    if acknowledge_uncertainty is not None:
+        acknowledge_uncertainty = AccountingUncertainty.model_validate(_stored_model_data(acknowledge_uncertainty))
+    runtime = getattr(engine.executor, "wait_runtime", None)
+    if runtime is None or engine.checkpoint_store is None:
+        raise ValueError("time recovery requires native progress and a wait coordinator")
+    import inspect
+
+    # Ordinary waits retain their ordinary port. Only this opt-in native door
+    # requires the two additional operations at that SAME coordinator owner.
+    for name in ("load_committed_outcome", "register_recovery"):
+        method = getattr(runtime.coordinator, name, None)
+        if method is None or not inspect.iscoroutinefunction(inspect.unwrap(method)):
+            raise TypeError(f"time recovery requires async coordinator.{name}")
+    source = None
+    target_id = command.source_wait_id
+    try:
+        source = await runtime.coordinator.get(command.source_wait_id)
+        if source is None:
+            raise NativeProgressError("unknown terminal source wait", reason="ineligible_recovery")
+        definition = engine._resolve(workflow_id)
+        # Conflicting explicit run ids refuse; an original goal without an explicit
+        # id is bound through the source's saved native identity, not a new uuid.
+        context = engine._run_context_for(definition, goal=goal, execution=execution,
+                                          explicit_bundle_run_id=source.run_id)
+        journal = CompiledProgressJournal(engine.checkpoint_store)
+        saved = _request_binding(journal, definition, source, payload, goal)
+        receipt = await runtime.coordinator.load_receipt(source.wait_id)
+        if receipt is None or source.status != "failed" or source.failure_kind != "resume_failed":
+            raise NativeProgressError("only proven terminal time exhaustion is recoverable", reason="ineligible_recovery")
+        target_id = time_recovery_wait_id(source.wait_id, receipt.registration_id, source.version)
+        child = await runtime.coordinator.get(target_id)
+        if child is not None:
+            link = child.time_recovery
+            if link is None or link.amendment != command:
+                raise NativeProgressError("source already has a different recovery command", reason="ineligible_recovery")
+        else:
+            timeout = saved.data["limits"].get("timeout_s")
+            elapsed = saved.data["machine"]["active_elapsed_s"]
+            if (timeout != command.expected_timeout_s or elapsed < timeout
+                    or command.new_total_timeout_s <= elapsed):
+                raise NativeProgressError("active time/expected total does not prove the requested exhaustion", reason="ineligible_recovery")
+            owner = saved.data.get("delivery") or {}
+            if owner.get("wait_id") != source.wait_id or owner.get("event_id") != command.source_event_id:
+                raise NativeProgressError("latest native cursor belongs to another delivery", reason="stale_claim")
+            if any(item["recovery"] == "never" for item in saved.data["pending_invocations"].values()):
+                raise NativeProgressError("unsettled effects have no safe retry disposition", reason="unsafe_recovery")
+            terminal = await runtime.coordinator.load_committed_outcome(source.wait_id, command.source_event_id)
+            if not _time_failure(terminal.commit.result, source.run_id):
+                raise NativeProgressError("committed outcome does not prove contained run time exhaustion", reason="ineligible_recovery")
+            usage = WorkflowUsageSummary.model_validate(terminal.commit.result.get("usage", {}))
+            terminal_digest, event_digest = terminal.content_digest, terminal.commit.event_digest
+            del terminal  # Release the large result BEFORE accepted-state materialization.
+            usage_ref = engine.checkpoint_store.put_value(source.run_id, usage.model_dump(mode="json"))
+            link = TimeExhaustionRecovery(
+                amendment=command, source_registration_id=receipt.registration_id, source_wait_version=source.version,
+                source_event_digest=event_digest, source_outcome_digest=terminal_digest,
+                progress_revision=saved.step_index, progress_digest=saved.metadata["content_sha256"],
+                terminal_usage_ref=usage_ref, terminal_usage_unknown=usage.worker_call_count > len(usage.events),
+            )
+            now = runtime.now()
+            child = WaitRecord(
+                record_schema_version=WAIT_RECORD_SCHEMA_VERSION, wait_id=target_id, run_id=source.run_id,
+                workflow_id=source.workflow_id, suspended_node=saved.data["cursor"]["node_id"],
+                definition_digest=source.definition_digest, policy=source.policy,
+                created_at=now, deadline_at=now + timedelta(seconds=source.policy.timeout_s),
+                registration_attempt_id="time-" + command.event_id, time_recovery=link,
+                origin_segment_index=saved.data["machine"].get("segment_index"), correlation_id=source.correlation_id,
+            )
+        if child.status == "pending":
+            # Also check a previously prepared accounting-refused successor:
+            # valid consent cannot consume a now-exhausted call/spend ceiling.
+            summary = merged_usage(journal, saved, link)
+            limits = journal.remaining_limits(source.run_id, context.limits)
+            exhausted = any(limit is not None and total >= limit for limit, total in (
+                (limits.max_worker_calls, summary.worker_call_count),
+                (limits.max_text_calls, summary.text_call_count),
+                (limits.max_image_calls, summary.image_call_count),
+                (limits.max_estimated_usd, summary.metered_usd),
+            ) if total is not None)
+            if exhausted:
+                raise NativeProgressError("original known spend/call ceiling exhausted", reason="ineligible_recovery")
+        receipt = await runtime.coordinator.register_recovery(child, checkpoint_store=engine.checkpoint_store)
+        # An identical concurrent command may have won with its own creation
+        # timestamp/deadline. Deliver the ACCEPTED record, not our losing proposal.
+        child = await runtime.coordinator.get(target_id)
+        if child is None or child.time_recovery.amendment != command:
+            raise NativeProgressError("accepted recovery registration unavailable", reason="stale_claim")
+        handle = WaitHandle(wait_id=child.wait_id, run_id=child.run_id, workflow_id=child.workflow_id,
+                            suspended_node=child.suspended_node, deadline_at=child.deadline_at,
+                            registration_id=receipt.registration_id, status=child.status)
+    except NativeProgressError as error:
+        return WaitDeliveryOutcome(kind="rejected", wait_id=target_id, wait_status=source.status if source else "unknown",
+                                   refusal_reason=error.reason, retryable=True, detail=str(error)[:500],
+                                   accounting_uncertainty=error.accounting_uncertainty)
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        return WaitDeliveryOutcome(kind="rejected", wait_id=target_id, wait_status=source.status if source else "unknown",
+                                   refusal_reason="progress_unavailable", retryable=True, detail=str(error)[:500])
+    # Preserve the normal delivery's failure semantics; this admission owner
+    # never hides an execution exception as a preparation/validation refusal.
+    return await engine.deliver_wait_event(handle, WaitEvent(
+        kind="signal", event_id=command.event_id, payload=command.model_dump(mode="json")),
+        acknowledge_uncertainty=acknowledge_uncertainty)

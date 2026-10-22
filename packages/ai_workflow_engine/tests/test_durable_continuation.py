@@ -48,6 +48,600 @@ pytestmark = pytest.mark.unit
 _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
 
 
+async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
+                               crash=None, observation=False):
+    """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
+
+    The injected session clock consumes the total after the second acceptance.
+    A test-only graph yield AFTER the real node commit lets the real graph
+    failsafe contain the run before downstream work. No record/proof is forged.
+    """
+    from ai_workflow_engine.node_replay import NodeReplayRuntime
+    from ai_workflow_engine.run_session import WorkflowRunSession
+    from types import SimpleNamespace
+
+    ticks = [0.0 if prepared else 2.0]
+    stopping = [prepared]
+    stop_index, clock_advance = [1], [2.0]
+    stop_node = ["units"]
+    calls = Counter()
+    work_keys = {}
+    start_window = WorkflowRunSession.start_execution_window
+
+    def clocked_window(session, **kwargs):
+        return start_window(session, **{**kwargs, "clock": lambda: ticks[0]})
+
+    monkeypatch.setattr(WorkflowRunSession, "start_execution_window", clocked_window)
+    wrap = NodeReplayRuntime.wrap
+
+    def pause_after_committed_node(replay, node, fn, *, definition=None):
+        execute = wrap(replay, node, fn, definition=definition)
+
+        async def held(state):
+            result = await execute(state)
+            if stopping[0] and node.id == stop_node[0]:
+                await asyncio.Event().wait()
+            return result
+
+        return held
+
+    monkeypatch.setattr(NodeReplayRuntime, "wrap", pause_after_committed_node)
+
+    async def admission(context, payload):
+        if (stopping[0] and stop_node[0] == "followup" and isinstance(payload, dict) and payload.get("complete")):
+            ticks[0] += clock_advance[0]
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data=payload)
+
+    async def prepare(_context, payload):
+        calls["prepare"] += 1
+        _log(tmp_path, "prepare")
+        return payload
+
+    async def collect(context, payload):
+        calls[payload] += 1
+        work_keys[payload] = context.metadata["work_idempotency"]
+        _log(tmp_path, payload, work_id=work_keys[payload], run_id=context.run_context.workflow_id)
+        record_usage_event(WorkflowUsageEvent(
+            provider=context.model_profile.provider, model=context.model_profile.model, operation="chat", node="units",
+            estimated_usd=0.01, event_id=f"usage-{payload}",
+        ))
+        return {"id": payload, "run_id": context.run_context.workflow_id}
+
+    async def accept(_context, payload):
+        if payload["result"]["status"] != "accepted":
+            return "reject"
+        if stopping[0] and payload["index"] == stop_index[0]:
+            ticks[0] += clock_advance[0]
+        return "accept"
+
+    async def done(_context, payload):
+        calls["done"] += 1
+        _log(tmp_path, "done")
+        assert [item["id"] for item in payload] == ["a", "b", "c"]
+        return {"units": payload, "complete": True}
+
+    async def expired(_context, payload):
+        pytest.fail("signal recovery must not take a wait-timeout route")
+
+    async def finish(_context, payload):
+        _log(tmp_path, "finish")
+        return payload
+
+    class InterruptedRegistration(FileWaitCoordinator):
+        async def register_recovery(self, record, **kwargs):
+            receipt = await super().register_recovery(record, **kwargs)
+            if crash == "registration":
+                os._exit(61)
+            return receipt
+
+    class InterruptedProgress(JsonlCheckpointStore):
+        def save(self, checkpoint):
+            super().save(checkpoint)
+            if (crash == "accepted-third" and checkpoint.data.get("time_recovery")
+                    and checkpoint.data["cursor"] == {"node_id": "units", "position": "after"}):
+                os._exit(62)
+
+    def build(*, timeout=2.0, max_worker_calls=8, max_estimated_usd=None, revision="v1",
+              provider="deterministic-fixture", model="fixture-v1", effort="max"):
+        coordinator = InterruptedRegistration(tmp_path, clock=lambda: _clock(tmp_path))
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _clock(tmp_path))
+        builder.with_model_profile(ModelProfile(name="time-selected", provider=provider, model=model, metadata={"effort": effort}))
+        builder.with_checkpoint_store(coordinator.checkpoint_store(InterruptedProgress(tmp_path / "progress.jsonl")))
+        builder.with_profile(WorkflowProfile(workflow_type="time-exhausted", limits=RuntimeLimits(
+            timeout_s=timeout, max_worker_calls=max_worker_calls, max_estimated_usd=max_estimated_usd,
+        )))
+        if observation:
+            from ai_workflow_engine import ObservationConfig
+
+            builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(tmp_path / "observation")))
+        for name, handler in {"admission": admission, "prepare": prepare, "collect": collect,
+                              "accept": accept, "done": done, "finish": finish, "expired": expired}.items():
+            builder.register_capability_spec(CapabilitySpec(
+                name=name, kind="external" if name == "collect" else "deterministic",
+                recovery="safe_retry", metered=name == "collect", metadata={"revision": revision},
+            ), handler)
+        workflow = (WorkflowBuilder("time-exhausted")
+            .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+            .step("prepare", input_key="__input__")
+            .fanout("units", capability="collect", item_gate="accept", items_key="prepare.units", max_parallel=1,
+                    model_profile="time-selected")
+            .step("done", input_key="units"))
+        if later_wait:
+            workflow.wait("followup", capability="admission", wait_policy=DurableWaitPolicy(timeout_s=600),
+                          timeout_to="expired").step("finish", input_key="done")
+        workflow.step("expired")
+        return builder.register_workflow(workflow.build()).build()
+
+    goal = WorkflowGoal(workflow_type="time-exhausted", objective="Finish the same exact three units",
+                        goal_id="time-exhausted-goal", metadata={"run_id": "same-time-exhausted-run"})
+    payload = {"units": ["a", "b", "c"]}
+    engine = build()
+    if not prepared:
+        persisted = json.loads((tmp_path / "time-case.json").read_text())
+        return SimpleNamespace(build=build, engine=engine, goal=goal, payload=payload,
+                               amendment=persisted["amendment"], calls=calls, stopping=stopping)
+    first = await engine.run("time-exhausted", payload, goal=goal)
+    handle = first.wait_handle
+    event = WaitEvent(kind="signal", event_id="original-continue", payload={"continue": True})
+    failed = await engine.deliver_wait_event(handle, event)
+    assert failed.run_result.status == "failed", failed
+    proof = next(item for item in failed.run_result.trace if item.phase == "run:failsafe")
+    assert proof.metadata["graph_failsafe"]["containment_failed"] is False
+    assert calls == Counter({"prepare": 1, "a": 1, "b": 1})
+    # The existing worker counter is PRE-call: the refused third attempt was
+    # counted before its zero-time preflight. Recovery must retain it, not reset
+    # it to the number of handlers/events which actually completed.
+    assert failed.run_result.usage.worker_call_count == 3
+    record_before = await engine.executor.wait_runtime.coordinator.get(handle.wait_id)
+    assert record_before.status == "failed" and record_before.failure_kind == "resume_failed"
+    saved, snapshot = CompiledProgressJournal(engine.checkpoint_store).load_snapshot(handle.run_id)
+    assert saved.data["cursor"] == {"node_id": "units", "position": "after"}
+    assert saved.data["fanout_progress"]["units"]["phase"] == "rejected"
+    assert set(saved.data["fanout_progress"]["units"]["accepted"]) == {"0", "1"}
+    assert snapshot.active_elapsed_s == snapshot.run_timeout_s == 2.0
+    keys_before = dict(work_keys)
+    stopping[0] = False
+    amendment = {"event_id": "explicit-time-amendment", "source_wait_id": handle.wait_id,
+                 "source_event_id": event.event_id, "expected_timeout_s": 2.0,
+                 "new_total_timeout_s": 10.0, "reason": "Finish only the remaining unit"}
+    (tmp_path / "time-case.json").write_text(json.dumps({"amendment": amendment}))
+    return SimpleNamespace(build=build, engine=engine, goal=goal, payload=payload, amendment=amendment,
+                           calls=calls, work_keys=work_keys, keys_before=keys_before, handle=handle,
+                           stopping=stopping, stop_index=stop_index, clock_advance=clock_advance,
+                           stop_node=stop_node,
+                           event=event, failed=failed, record_before=record_before, saved=saved, snapshot=snapshot)
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_public_amendment_preserves_accepted_fanout(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    build, payload, goal, amendment = case.build, case.payload, case.goal, case.amendment
+    handle, event, calls = case.handle, case.event, case.calls
+    resumed = await build().continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=amendment)
+    assert resumed.kind == "executed" and resumed.run_result.status == "completed", resumed
+    assert resumed.run_result.output["complete"] is True
+    assert [item["id"] for item in resumed.run_result.node("units").output] == ["a", "b", "c"]
+    assert {item["run_id"] for item in resumed.run_result.output["units"]} == {handle.run_id}
+    assert calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    assert {key: case.work_keys[key] for key in case.keys_before} == case.keys_before
+    assert resumed.run_result.usage.worker_call_count == 4
+    assert resumed.run_result.usage.tool_call_count == 0, "an uncertainty fact is not an invented tool invocation"
+    assert {item.event_id for item in resumed.run_result.usage.events} >= {"usage-a", "usage-b", "usage-c"}
+    assert await case.engine.executor.wait_runtime.coordinator.get(handle.wait_id) == case.record_before
+    duplicate = await build().continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=amendment)
+    assert duplicate.kind == "duplicate" and duplicate.run_result.output == resumed.run_result.output
+    original = await build().deliver_wait_event(handle, event)
+    assert original.kind == "duplicate" and original.run_result.status == "failed"
+    assert calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("invalid", ["input", "bytes", "goal", "event", "definition", "provider", "model", "effort", "prior_total", "zero", "boolean", "nan", "infinity",
+                                     "missing_body", "corrupt_body", "corrupt_latest", "unsafe_pending", "worker_cap", "cost_cap"])
+async def test_time_exhausted_invalid_or_unsafe_admission_never_dispatches(tmp_path, monkeypatch, invalid):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    payload, goal, command = case.payload, case.goal, dict(case.amendment)
+    options = {}
+    if invalid == "input":
+        payload = {"units": ["a", "b", "foreign"]}
+    elif invalid == "bytes":
+        payload = {"units": [b"a", b"b", b"c"]}
+    elif invalid == "goal":
+        goal = goal.model_copy(update={"objective": "different request"})
+    elif invalid == "event":
+        command["source_event_id"] = "different-source-event"
+    elif invalid == "definition":
+        options["revision"] = "changed"
+    elif invalid in {"provider", "model", "effort"}:
+        options[invalid] = "changed"
+    elif invalid == "prior_total":
+        command["expected_timeout_s"] = 1.0
+    elif invalid in {"zero", "boolean", "nan", "infinity"}:
+        command["new_total_timeout_s"] = {"zero": 0.0, "boolean": True, "nan": float("nan"), "infinity": float("inf")}[invalid]
+    elif invalid in {"missing_body", "corrupt_body"}:
+        control = json.loads((tmp_path / "coordinator.json").read_text())
+        digest = control["outcomes"][case.handle.wait_id]["digest"]
+        body = next((tmp_path / "wait-values").rglob(digest))
+        if invalid == "missing_body":
+            body.unlink()
+        else:
+            body.write_bytes(body.read_bytes() + b"corrupt")
+    elif invalid == "corrupt_latest":
+        with (tmp_path / "progress.jsonl").open("ab") as output:
+            output.write(b'{"torn":')
+    elif invalid == "unsafe_pending":
+        data = {**case.saved.data, "pending_invocations": {"unsafe": {"recovery": "never"}}}
+        JsonlCheckpointStore(tmp_path / "progress.jsonl").save(case.saved.model_copy(update={
+            "step_index": case.saved.step_index + 1, "data": data,
+            "metadata": {"content_sha256": CompiledProgressJournal._digest(data),
+                         "previous_content_sha256": case.saved.metadata["content_sha256"]},
+        }))
+    elif invalid == "worker_cap":
+        options["max_worker_calls"] = 3
+    elif invalid == "cost_cap":
+        options["max_estimated_usd"] = 0.02
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
+    if invalid in {"zero", "boolean", "nan", "infinity"}:
+        with pytest.raises(ValueError):
+            await case.build().continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=command)
+    else:
+        outcome = await case.build(**options).continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=command)
+        assert outcome.kind == "rejected" and outcome.retryable, outcome
+        assert outcome.run_result is None
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_unknown_accounting_keeps_real_pending_receipt_and_exact_consent(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    before = (tmp_path / "progress.jsonl").read_bytes()
+    refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert refused.kind == "rejected" and refused.refusal_reason == "accounting_unknown", refused
+    assert refused.wait_status == "pending" and refused.attempt == 0
+    assert refused.accounting_uncertainty.unknown_cost and not refused.accounting_uncertainty.unknown_active_time
+    source = await case.engine.executor.wait_runtime.coordinator.get(case.handle.wait_id)
+    child = await case.engine.executor.wait_runtime.coordinator.get(refused.wait_id)
+    assert source == case.record_before and child.resume_attempts == 0 and child.status == "pending"
+    assert before == (tmp_path / "progress.jsonl").read_bytes()
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+    receipt = refused.accounting_uncertainty
+    assert receipt.unknown_event_ids == ("terminal-usage-unknown-" + child.time_recovery.source_outcome_digest,)
+    wrong = receipt.model_copy(update={"progress_revision": receipt.progress_revision + 1})
+    stale = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment, acknowledge_uncertainty=wrong)
+    assert stale.refusal_reason == "accounting_unknown" and stale.attempt == 0
+    capped = await case.build(max_estimated_usd=1.0, max_worker_calls=3).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment, acknowledge_uncertainty=receipt)
+    assert capped.refusal_reason == "ineligible_recovery"
+    assert (await case.engine.executor.wait_runtime.coordinator.get(refused.wait_id)).resume_attempts == 0
+    accepted = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment, acknowledge_uncertainty=receipt)
+    assert accepted.kind == "executed" and accepted.run_result.status == "completed", accepted
+    assert accepted.run_result.usage.accounting_acknowledgements == [receipt]
+    fact = accepted.run_result.usage.terminal_uncertainties[0]
+    assert fact.uncertainty_id in receipt.unknown_event_ids
+    assert fact.worker_call_count == 3 and fact.recorded_event_count == 2
+    assert len(accepted.run_result.usage.events) == 3 and accepted.run_result.usage.tool_call_count == 0
+    assert accepted.run_result.usage.worker_call_count == 4
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_total_and_unknown_fact_survive_later_ordinary_wait(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True)
+    first = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal,
+                                                      amendment=case.amendment)
+    assert first.kind == "executed" and first.run_result.status == "requires_user_input", first
+    snapshot = CompiledProgressJournal(case.engine.checkpoint_store).load_snapshot(case.handle.run_id)[1]
+    assert snapshot.run_timeout_s == 10.0 and snapshot.active_elapsed_s == 2.0
+    original_fact = first.run_result.usage.terminal_uncertainties[0]
+    finished = await case.build(timeout=1000.0).deliver_wait_event(first.run_result.wait_handle,
+        WaitEvent(kind="signal", event_id="later-normal-resume", payload={"continue": True}))
+    assert finished.kind == "executed" and finished.run_result.status == "completed", finished
+    latest, snapshot = CompiledProgressJournal(case.engine.checkpoint_store).load_snapshot(case.handle.run_id)
+    assert latest.data["limits"]["timeout_s"] == snapshot.run_timeout_s == 10.0
+    assert original_fact in finished.run_result.usage.terminal_uncertainties
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1,
+                                                                     "c": 1, "done": 1, "finish": 1})
+
+
+def _time_recovery_child(root, *, crash=None, later_wait=False):
+    script = r'''
+import asyncio, hashlib, importlib.util, json, sys
+from pathlib import Path
+import pytest
+spec = importlib.util.spec_from_file_location("time_recovery_fixture", sys.argv[1])
+fixture = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = fixture
+spec.loader.exec_module(fixture)
+async def main():
+    patch = pytest.MonkeyPatch()
+    case = await fixture._time_exhausted_case(Path(sys.argv[2]), patch, prepared=False,
+        crash=sys.argv[3] or None, later_wait=sys.argv[4] == "1")
+    result = await case.build().continue_time_exhausted("time-exhausted", case.payload,
+        goal=case.goal, amendment=case.amendment)
+    body = result.run_result.model_dump(mode="json") if result.run_result is not None else None
+    print(json.dumps({"kind": result.kind, "wait_id": result.wait_id,
+        "status": body["status"] if body else None, "output": body["output"] if body else None,
+        "result_sha": hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest() if body else None}))
+asyncio.run(main())
+'''
+    return [sys.executable, "-c", script, str(Path(__file__).resolve()), str(root), crash or "", str(int(later_wait))]
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_second_amendment_never_replays_completed_boundary_or_clears_unknown(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    case.stopping[0], case.stop_index[0], case.clock_advance[0] = True, 2, 4.0
+    first_command = {**case.amendment, "new_total_timeout_s": 4.0}
+    failed = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal,
+                                                       amendment=first_command)
+    assert failed.kind == "executed" and failed.run_result.status == "failed", failed
+    old_fact = failed.run_result.usage.terminal_uncertainties[0]
+    latest, snapshot = CompiledProgressJournal(case.engine.checkpoint_store).load_snapshot(case.handle.run_id)
+    assert latest.data["fanout_progress"]["units"]["phase"] == "completed"
+    assert snapshot.active_elapsed_s == snapshot.run_timeout_s == 4.0
+    case.stopping[0] = False
+    command = {"event_id": "second-explicit-amendment", "source_wait_id": failed.wait_id,
+               "source_event_id": first_command["event_id"], "expected_timeout_s": 4.0,
+               "new_total_timeout_s": 6.0, "reason": "Finish downstream after the accepted collection"}
+    reused = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal,
+                                                        amendment={**command, "source_wait_id": case.handle.wait_id})
+    assert reused.kind == "rejected"
+    finished = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=command)
+    assert finished.kind == "executed" and finished.run_result.status == "completed", finished
+    assert old_fact in finished.run_result.usage.terminal_uncertainties
+    assert finished.run_result.usage.worker_call_count == 4
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    latest, snapshot = CompiledProgressJournal(case.engine.checkpoint_store).load_snapshot(case.handle.run_id)
+    assert latest.data["limits"]["timeout_s"] == snapshot.run_timeout_s == 6.0
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_observation_preserves_failed_segment_and_appends_new_one(tmp_path, monkeypatch):
+    from ai_workflow_viewer import FileEventSource
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch, observation=True)
+    path = Path(case.failed.run_result.observation_bundle_path)
+    old = {str(item.relative_to(path)): item.read_bytes() for item in path.rglob("*") if item.is_file()}
+    finished = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal,
+                                                         amendment=case.amendment)
+    assert finished.kind == "executed" and finished.run_result.status == "completed", finished
+    assert old == {str(item.relative_to(path)): item.read_bytes() for item in path.rglob("*") if item.is_file()}
+    group = FileEventSource(tmp_path / "observation").read_group(case.handle.run_id)
+    assert [segment.segment_index for segment in group.segments] == [0, 1, 2]
+    assert [segment.status for segment in group.segments] == ["requires_user_input", "failed", "completed"]
+    assert group.status == "completed"
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_actual_old_wheel_refuses_shared_store_without_mutation(tmp_path, monkeypatch):
+    wheel = Path(__file__).resolve().parents[3] / "infra/test-results/durable-continuation-20261016/release-published-v01214/ai_workflow_engine-0.12.14-py3-none-any.whl"
+    if not wheel.exists():
+        pytest.skip("actual0.12.14 wheel required in the release qualification gate")
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "d9e9c3f4563f3da2090bd90b1b3d33f3a2fe223106e309ea0a9616ae3ce239b2"
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    neighbor = await case.build().run("time-exhausted", case.payload, goal=case.goal.model_copy(update={
+        "goal_id": "neighbor-goal", "metadata": {"run_id": "neighbor-run"},
+    }))
+    finished = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal,
+                                                         amendment=case.amendment)
+    assert finished.kind == "executed"
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl")}
+    script = r'''
+import asyncio, json, sys
+from datetime import datetime, timezone
+sys.path.insert(0, sys.argv[1])
+import ai_workflow_engine
+assert ai_workflow_engine.__version__ == "0.12.14"
+coordinator = ai_workflow_engine.FileWaitCoordinator(sys.argv[2], clock=lambda: datetime(2026, 10, 16, tzinfo=timezone.utc))
+async def main():
+    for identity in sys.argv[3:]:
+        try:
+            await coordinator.get(identity)
+        except ValueError as error:
+            assert "time_recovery" in str(error), str(error)
+        else:
+            raise AssertionError("old reader accepted the recovery-bearing shared store")
+    assert (await coordinator.health()).integrity_errors == 1
+    print("OLD_READER_REFUSED_SUCCESSOR_AND_NEIGHBOR")
+asyncio.run(main())
+'''
+    old = subprocess.run([sys.executable, "-c", script, str(wheel), str(tmp_path), finished.wait_id,
+                          neighbor.wait_handle.wait_id], capture_output=True, text=True, timeout=30)
+    assert old.returncode == 0, old.stdout + old.stderr
+    assert "OLD_READER_REFUSED_SUCCESSOR_AND_NEIGHBOR" in old.stdout
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+    coordinator = case.build().executor.wait_runtime.coordinator
+    assert (await coordinator.get(neighbor.wait_handle.wait_id)).status == "pending"
+    claimed = await coordinator.claim_event(neighbor.wait_handle.wait_id,
+        WaitEvent(kind="signal", event_id="new-reader-neighbor", payload="yes"),
+        registration_id=neighbor.wait_handle.registration_id, lease_until=_NOW + timedelta(seconds=60))
+    assert claimed.kind == "claimed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("crash,expected", [("registration", 61), ("accepted-third", 62)])
+async def test_time_exhausted_public_command_recovers_real_process_loss(tmp_path, monkeypatch, crash, expected):
+    await _time_exhausted_case(tmp_path, monkeypatch)
+    stopped = subprocess.run(_time_recovery_child(tmp_path, crash=crash), capture_output=True, text=True, timeout=30)
+    assert stopped.returncode == expected, stopped.stdout + stopped.stderr
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=301)).isoformat())
+    recovered = subprocess.run(_time_recovery_child(tmp_path), capture_output=True, text=True, timeout=30)
+    assert recovered.returncode == 0, recovered.stdout + recovered.stderr
+    result = json.loads(recovered.stdout.splitlines()[-1])
+    assert result["status"] == "completed" and result["output"]["complete"]
+    cold = subprocess.run(_time_recovery_child(tmp_path), capture_output=True, text=True, timeout=30)
+    assert cold.returncode == 0, cold.stdout + cold.stderr
+    duplicate = json.loads(cold.stdout.splitlines()[-1])
+    assert duplicate["kind"] == "duplicate" and duplicate["result_sha"] == result["result_sha"]
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_distinct_process_same_command_has_one_execution_winner(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    children = [subprocess.Popen(_time_recovery_child(tmp_path), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                for _ in range(2)]
+    results = []
+    for child in children:
+        output, error = child.communicate(timeout=30)
+        assert child.returncode == 0, output + error
+        results.append(json.loads(output.splitlines()[-1]))
+    assert sum(item["kind"] == "executed" for item in results) == 1, results
+    assert {item["kind"] for item in results} <= {"executed", "duplicate"}
+    assert len({item["wait_id"] for item in results}) == 1
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    changed = {**case.amendment, "event_id": "competing-command", "new_total_timeout_s": 20.0}
+    before = (tmp_path / "coordinator.json").read_bytes()
+    refused = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=changed)
+    assert refused.kind == "rejected" and refused.refusal_reason == "ineligible_recovery"
+    assert before == (tmp_path / "coordinator.json").read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_amendment_cannot_answer_an_unanswered_human_wait(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True)
+    case.stopping[0], case.stop_index[0], case.stop_node[0], case.clock_advance[0] = True, -1, "followup", 4.0
+    first_command = {**case.amendment, "new_total_timeout_s": 4.0}
+    failed = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=first_command)
+    assert failed.run_result.status == "failed", failed
+    latest, snapshot = CompiledProgressJournal(case.engine.checkpoint_store).load_snapshot(case.handle.run_id)
+    assert latest.data["cursor"] == {"node_id": "followup", "position": "after"}
+    assert snapshot.node_status["followup"] == "requires_user_input" and snapshot.active_elapsed_s == 4.0
+    case.stopping[0] = False
+    command = {"event_id": "time-only-not-an-answer", "source_wait_id": failed.wait_id,
+               "source_event_id": first_command["event_id"], "expected_timeout_s": 4.0,
+               "new_total_timeout_s": 6.0, "reason": "More time is not a domain answer"}
+    waiting = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=command)
+    assert waiting.kind == "executed" and waiting.run_result.status == "requires_user_input", waiting
+    assert waiting.run_result.wait_handle.suspended_node == "followup"
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_prior_consent_is_audit_only_at_later_wait(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True)
+    refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    accepted = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment,
+        acknowledge_uncertainty=refused.accounting_uncertainty)
+    assert accepted.run_result.status == "requires_user_input"
+    later = await case.build(max_estimated_usd=1.0).deliver_wait_event(accepted.run_result.wait_handle,
+        WaitEvent(kind="signal", event_id="later-no-silent-consent", payload="yes"))
+    assert later.kind == "rejected" and later.refusal_reason == "accounting_unknown" and later.attempt == 0
+    assert later.accounting_uncertainty != refused.accounting_uncertainty
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timing", ["before", "after_claim"])
+async def test_time_exhausted_rechecks_source_lineage_without_terminalizing_on_refusal(tmp_path, monkeypatch, timing):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    engine = case.build(max_estimated_usd=1.0)
+    coordinator = engine.executor.wait_runtime.coordinator
+    refused = await engine.continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert refused.refusal_reason == "accounting_unknown"
+    original_claim = coordinator.claim_event
+    fail_calls = []
+    original_fail = coordinator.fail
+
+    async def spy_fail(*args, **kwargs):
+        fail_calls.append(True)
+        return await original_fail(*args, **kwargs)
+
+    def corrupt_parent():
+        control = json.loads((tmp_path / "coordinator.json").read_text())
+        control["records"][case.handle.wait_id]["version"] += 1
+        (tmp_path / "coordinator.json").write_text(json.dumps(control))
+
+    async def claim_then_change(*args, **kwargs):
+        result = await original_claim(*args, **kwargs)
+        if result.kind == "claimed":
+            corrupt_parent()
+        return result
+
+    if timing == "before":
+        corrupt_parent()
+    else:
+        monkeypatch.setattr(coordinator, "claim_event", claim_then_change)
+    monkeypatch.setattr(coordinator, "fail", spy_fail)
+    progress = (tmp_path / "progress.jsonl").read_bytes()
+    outcome = await engine.continue_time_exhausted("time-exhausted", case.payload, goal=case.goal,
+        amendment=case.amendment, acknowledge_uncertainty=refused.accounting_uncertainty)
+    assert outcome.kind == "rejected" and outcome.retryable and outcome.refusal_reason == "ineligible_recovery", outcome
+    assert not fail_calls and progress == (tmp_path / "progress.jsonl").read_bytes()
+    control = json.loads((tmp_path / "coordinator.json").read_text())
+    assert control["records"][refused.wait_id]["status"] == ("pending" if timing == "before" else "claimed")
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["completed", "cancelled", "non_time_failure"])
+async def test_time_exhausted_is_not_a_general_terminal_reopen_or_error_string_match(tmp_path, monkeypatch, kind):
+    from ai_workflow_engine.run_session import WorkflowRunSession
+
+    ticks = [0.0]
+    start = WorkflowRunSession.start_execution_window
+    monkeypatch.setattr(WorkflowRunSession, "start_execution_window",
+                        lambda session, **kw: start(session, **{**kw, "clock": lambda: ticks[0]}))
+    called = []
+
+    async def gate(context, payload):
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data=payload)
+
+    async def terminal(_context, payload):
+        called.append("terminal")
+        ticks[0] = 2.0
+        return (CapabilityResult(status="failed", error="run exhausted its remaining execution window")
+                if kind == "non_time_failure" else {"complete": True})
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+    builder.with_profile(WorkflowProfile(workflow_type="not-general-reopen", limits=RuntimeLimits(timeout_s=2.0)))
+    for name, handler in {"gate": gate, "terminal": terminal, "expired": terminal}.items():
+        builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    engine = builder.register_workflow(WorkflowBuilder("not-general-reopen")
+        .wait("gate", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+        .step("terminal").step("expired").build()).build()
+    goal = WorkflowGoal(workflow_type="not-general-reopen", objective="Do not infer proof from prose",
+                        metadata={"run_id": "non-time-source"})
+    result = await engine.run("not-general-reopen", {}, goal=goal)
+    event = WaitEvent(kind="signal", event_id="original-source", payload="yes")
+    if kind == "cancelled":
+        await engine.cancel_wait(result.wait_handle.wait_id, reason="explicit fixture cancellation")
+    else:
+        finished = await engine.deliver_wait_event(result.wait_handle, event)
+        assert finished.run_result.status == ("failed" if kind == "non_time_failure" else "completed")
+        assert not any(item.phase == "run:failsafe" for item in finished.run_result.trace)
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl")}
+    counts = list(called)
+    refused = await engine.continue_time_exhausted("not-general-reopen", {}, goal=goal, amendment={
+        "event_id": "new-time-command", "source_wait_id": result.wait_handle.wait_id,
+        "source_event_id": event.event_id, "expected_timeout_s": 2.0, "new_total_timeout_s": 4.0,
+        "reason": "This must not reopen non-time terminal work",
+    })
+    assert refused.kind == "rejected" and refused.refusal_reason == "ineligible_recovery", refused
+    assert before == {name: (tmp_path / name).read_bytes() for name in before} and called == counts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["load_committed_outcome", "register_recovery"])
+async def test_time_exhausted_extra_async_operations_are_not_required_for_ordinary_waits(tmp_path, monkeypatch, operation):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    coordinator = case.engine.executor.wait_runtime.coordinator
+    setattr(coordinator, operation, None)
+    engine = (WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+              .with_checkpoint_store(case.engine.checkpoint_store).build())
+    with pytest.raises(TypeError, match="time recovery requires async coordinator"):
+        await engine.continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    original = await case.engine.deliver_wait_event(case.handle, case.event)
+    assert original.kind == "duplicate" and original.run_result.status == "failed"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("definitive", [False, True])
 async def test_native_plan_gate_continues_only_unaccepted_mixed_tasks(tmp_path, definitive):

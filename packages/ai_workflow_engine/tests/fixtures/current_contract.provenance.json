@@ -4,10 +4,10 @@
   "determinism": "two-run-equal",
   "fixture_sha256": "67af962251d5eadf5282a0a7e8538dd7e22318007ee73b20bd6a389a95082793",
   "how_to_verify": "re-run this sealer in verify mode (rebuilds the candidate wheel and compares to the sealed fixture); the hermetic per-run gate re-hashes every sealed input and compares the live corpus inside ./test.sh.",
-  "ledger_sha256": "5bea222610b056830303d1a6df8946a20c3a63718bc17c47278b6f7f30bc7de5",
-  "public_surface_sha256": "18905dbbbbce9e57b73fad8d80a0fc5ffa24673398aab081c51080e9f858fa15",
+  "ledger_sha256": "d8a18083b02dee494d3246622527613f3278626e436f17e0f9ea6d6a611149f2",
+  "public_surface_sha256": "2d4e1007cd43e2d4a093cf3d94148a2cc0dd1cbe21571792ba749302ef46d7d2",
   "pydantic_pin": "2.13.4",
   "python_version": "3.14",
-  "sealed_at": "2026-10-19T10:58:38+00:00",
+  "sealed_at": "2026-10-22T18:10:36+00:00",
   "sealer_sha256": "f47c0c3fafbcaf0c1f2ff82d2961dce4785a80f0dad5a2aca50f5a807d7f3d55"
 }

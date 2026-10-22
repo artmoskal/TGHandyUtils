@@ -21,7 +21,7 @@ from pydantic import (
 from ai_workflow_engine.observation_contract import (
     ObservationDetailKind as _ObservationDetailKind,
 )
-from ai_workflow_engine.wait_contract import AccountingUncertainty
+from ai_workflow_engine.wait_contract import AccountingUncertainty, TerminalUsageUncertainty
 from ai_workflow_engine.usage_contract import (
     NormalizedTokenUsage,
     NotionalPricingResult,
@@ -500,6 +500,8 @@ class WorkflowUsageSummary(BaseModel):
     """Aggregated usage/cost view for one workflow run."""
 
     events: List[WorkflowUsageEvent] = Field(default_factory=list)
+    # Neutral facts must not inflate actual chat/image/tool event counters.
+    terminal_uncertainties: List[TerminalUsageUncertainty] = Field(default_factory=list)
     # Audit only: a subsequent delivery must obtain fresh explicit consent.
     accounting_acknowledgements: List[AccountingUncertainty] = Field(default_factory=list)
     # Pre-call worker-op counter (chat/agent/external under a max_worker_calls cap). Lives on

@@ -1,7 +1,12 @@
 # SlackAzzCovered Engine Adoption Guide
 
-Status: **`engine-v0.12.14` is the release candidate; `engine-v0.12.13` remains the published release.**
+Status: **`engine-v0.12.15` is the release candidate; `engine-v0.12.14` remains the published release.**
 Native accepted-work continuation is opt-in; ordinary approvals remain simple. See
+the [explicit terminal-time recovery contract](operations.md#explicit-recovery-after-terminal-run-time-exhaustion)
+before using that separate door. A time amendment does not grant cost or answer an approval.
+All readers of that profile must be upgraded first; a linked registration makes old0.12.14
+refuse its entire shared coordinator, even when accounting preflight leaves it pending. Ordinary
+wait composition remains unchanged. See also
 [persistent wiring and upgrade effects](operations.md#native-accepted-work-continuation-source-candidate).
 All durable waits bind their effective model/provider/effort settings without requiring a progress
 store; changing a bound profile requires restoring its settings or draining the original wait.
@@ -13,10 +18,10 @@ OpenAI-compatible provider and adds no compatibility path.
 `engine-v0.11.5` has a confirmed registration-exposure race. Do not start or update the Redis
 adapter against v0.11.5. Implement the v0.11.6 protocol and pass its conformance kit plus product
 transaction tests before enabling live effects.
-Start a new empty observation root when adopting v0.12.14; inspect bundle v3 with
+Start a new empty observation root when adopting v0.12.15; inspect bundle v3 with
 `engine-v0.11.19` and bundle v2 with `engine-v0.11.9`.
 
-`engine-v0.12.14` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.12.15` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's complete-child
 execution breaker when a
 SlackAzz workflow delegates bounded classification or drafting to a registered/declarative child;
@@ -51,14 +56,14 @@ client event
 
 | Package | SlackAzzCovered use |
 |---|---|
-| `ai-workflow-engine==0.12.14` | Workflow/wait runtime with bundle-v4 reading/writing and complete-child ceilings |
-| `ai-workflow-tools==0.7.13` | Companion for provider clients, CLI agents, or tool catalog |
-| `ai-workflow-viewer==0.4.13` | Bundle-v4 diagnostics companion |
+| `ai-workflow-engine==0.12.15` | Workflow/wait runtime with bundle-v4 reading/writing and complete-child ceilings |
+| `ai-workflow-tools==0.7.14` | Companion for provider clients, CLI agents, or tool catalog |
+| `ai-workflow-viewer==0.4.14` | Bundle-v4 diagnostics companion |
 
-> **Candidate matrix:** `engine-v0.12.14` + `ai-workflow-tools==0.7.13` +
-> `ai-workflow-viewer==0.4.13`.
+> **Candidate matrix:** `engine-v0.12.15` + `ai-workflow-tools==0.7.14` +
+> `ai-workflow-viewer==0.4.14`.
 >
-> Do not install this matrix until `engine-v0.12.14` is cut.
+> Do not install this matrix until `engine-v0.12.15` is cut.
 
 
 Verify the complete published directory for the immutable tag and record commit/hash. Never copy
@@ -299,7 +304,7 @@ Follow [`operations.md`](operations.md) for production recovery. File missing me
 
 ## v0.12 Release Contract
 
-`engine-v0.12.14` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.12.15` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.11`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` directory, then install the

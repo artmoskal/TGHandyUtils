@@ -896,11 +896,11 @@ def test_tools_wheel_identity_advanced_for_changed_code():
     correction advanced identity only to 0.7.9; native completed-result return
         advances companion identity only to 0.7.11; native mixed collection
         advances companion identity only to 0.7.12; native isolation-proof
-        correction advances companion identity only to 0.7.13."""
+        correction advances companion identity only to 0.7.14."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.13", (
+    assert ai_workflow_tools.__version__ == "0.7.14", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )

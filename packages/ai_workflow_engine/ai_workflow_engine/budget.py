@@ -128,11 +128,11 @@ def check_budget_before_call(operation: str, node: str) -> None:
         and acknowledgement in context.summary.accounting_acknowledgements
         else frozenset()
     )
-    if context.budget.max_estimated_usd is not None and any(
+    if context.budget.max_estimated_usd is not None and (any(
         event.metadata.get("usage_unknown") and event.estimated_usd is None
         and event.event_id not in acknowledged_ids
         for event in context.summary.events
-    ):
+    ) or any(fact.uncertainty_id not in acknowledged_ids for fact in context.summary.terminal_uncertainties)):
         raise WorkflowBudgetExceeded(
             f"Workflow spending remainder is unknown after execution loss before node {node}; "
             "missing usage is not a zero-cost allowance"
