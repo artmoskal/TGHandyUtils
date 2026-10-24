@@ -111,7 +111,9 @@
         ],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "art",
         "node_status": null,
         "phase": "tool:request",
@@ -129,7 +131,9 @@
         ],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "art",
         "node_status": null,
         "phase": "tool:result",
@@ -160,7 +164,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "async_ok",
         "node_status": null,
         "phase": "tool:request",
@@ -173,7 +179,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "async_ok",
         "node_status": null,
         "phase": "tool:result",
@@ -188,11 +196,35 @@
       {
         "artifacts": [],
         "attempt": 1,
-        "decision": "start",
+        "decision": null,
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E1",
+          "node_kind": "step",
+          "span_id": "E1",
+          "workflow_node_id": "seed"
+        },
+        "node": "seed",
+        "node_status": null,
+        "phase": "node:execution:start",
+        "severity": "info"
+      },
+      {
+        "artifacts": [],
+        "attempt": 1,
+        "decision": "start",
+        "detail_refs": [],
+        "error": null,
+        "event": "E2",
+        "metadata": {
+          "capability_call_id": "C0",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E1",
+          "workflow_node_id": "seed"
+        },
         "node": "seed",
         "node_status": null,
         "phase": "tool:request",
@@ -204,8 +236,13 @@
         "decision": "accepted",
         "detail_refs": [],
         "error": null,
-        "event": "E2",
-        "metadata": {},
+        "event": "E3",
+        "metadata": {
+          "capability_call_id": "C0",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E1",
+          "workflow_node_id": "seed"
+        },
         "node": "seed",
         "node_status": null,
         "phase": "tool:result",
@@ -217,9 +254,12 @@
         "decision": null,
         "detail_refs": [],
         "error": null,
-        "event": "E3",
+        "event": "E4",
         "metadata": {
-          "kind": "step"
+          "declared_workflow_id": "authored:fan_flow",
+          "kind": "step",
+          "node_execution_id": "E1",
+          "workflow_node_id": "seed"
         },
         "node": "seed",
         "node_status": "accepted",
@@ -229,11 +269,56 @@
       {
         "artifacts": [],
         "attempt": 1,
+        "decision": null,
+        "detail_refs": [],
+        "error": null,
+        "event": "E5",
+        "metadata": {
+          "declared_workflow_id": "authored:fan_flow",
+          "elapsed_ns": "<elapsed_ns>",
+          "node_execution_id": "E1",
+          "node_kind": "step",
+          "outcome": "accepted",
+          "span_id": "E1",
+          "workflow_node_id": "seed"
+        },
+        "node": "seed",
+        "node_status": null,
+        "phase": "node:execution:end",
+        "severity": "info"
+      },
+      {
+        "artifacts": [],
+        "attempt": 1,
+        "decision": null,
+        "detail_refs": [],
+        "error": null,
+        "event": "E6",
+        "metadata": {
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "node_kind": "fanout",
+          "span_id": "E6",
+          "workflow_node_id": "shout"
+        },
+        "node": "shout",
+        "node_status": null,
+        "phase": "node:execution:start",
+        "severity": "info"
+      },
+      {
+        "artifacts": [],
+        "attempt": 1,
         "decision": "start",
         "detail_refs": [],
         "error": null,
-        "event": "E4",
-        "metadata": {},
+        "event": "E7",
+        "metadata": {
+          "capability_call_id": "C1",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
+        },
         "node": "shout",
         "node_status": null,
         "phase": "tool:request",
@@ -245,8 +330,13 @@
         "decision": "accepted",
         "detail_refs": [],
         "error": null,
-        "event": "E5",
-        "metadata": {},
+        "event": "E8",
+        "metadata": {
+          "capability_call_id": "C1",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
+        },
         "node": "shout",
         "node_status": null,
         "phase": "tool:result",
@@ -258,8 +348,13 @@
         "decision": "start",
         "detail_refs": [],
         "error": null,
-        "event": "E6",
-        "metadata": {},
+        "event": "E9",
+        "metadata": {
+          "capability_call_id": "C2",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
+        },
         "node": "shout",
         "node_status": null,
         "phase": "tool:request",
@@ -271,8 +366,13 @@
         "decision": "failed",
         "detail_refs": [],
         "error": "cannot shout 'bad'",
-        "event": "E7",
-        "metadata": {},
+        "event": "E10",
+        "metadata": {
+          "capability_call_id": "C2",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
+        },
         "node": "shout",
         "node_status": null,
         "phase": "tool:result",
@@ -284,8 +384,13 @@
         "decision": "start",
         "detail_refs": [],
         "error": null,
-        "event": "E8",
-        "metadata": {},
+        "event": "E11",
+        "metadata": {
+          "capability_call_id": "C3",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
+        },
         "node": "shout",
         "node_status": null,
         "phase": "tool:request",
@@ -297,8 +402,13 @@
         "decision": "accepted",
         "detail_refs": [],
         "error": null,
-        "event": "E9",
-        "metadata": {},
+        "event": "E12",
+        "metadata": {
+          "capability_call_id": "C3",
+          "declared_workflow_id": "authored:fan_flow",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
+        },
         "node": "shout",
         "node_status": null,
         "phase": "tool:result",
@@ -310,9 +420,12 @@
         "decision": null,
         "detail_refs": [],
         "error": "cannot shout 'bad'",
-        "event": "E10",
+        "event": "E13",
         "metadata": {
-          "kind": "fanout"
+          "declared_workflow_id": "authored:fan_flow",
+          "kind": "fanout",
+          "node_execution_id": "E6",
+          "workflow_node_id": "shout"
         },
         "node": "shout",
         "node_status": "partial",
@@ -325,17 +438,41 @@
         "decision": "fanout",
         "detail_refs": [],
         "error": null,
-        "event": "E11",
+        "event": "E14",
         "metadata": {
+          "declared_workflow_id": "authored:fan_flow",
           "failed": 1,
           "max_parallel": 1,
+          "node_execution_id": "E6",
           "partial": 0,
           "succeeded": 2,
-          "total": 3
+          "total": 3,
+          "workflow_node_id": "shout"
         },
         "node": "shout",
         "node_status": null,
         "phase": "node:decision",
+        "severity": "info"
+      },
+      {
+        "artifacts": [],
+        "attempt": 1,
+        "decision": null,
+        "detail_refs": [],
+        "error": null,
+        "event": "E15",
+        "metadata": {
+          "declared_workflow_id": "authored:fan_flow",
+          "elapsed_ns": "<elapsed_ns>",
+          "node_execution_id": "E6",
+          "node_kind": "fanout",
+          "outcome": "partial",
+          "span_id": "E6",
+          "workflow_node_id": "shout"
+        },
+        "node": "shout",
+        "node_status": null,
+        "phase": "node:execution:end",
         "severity": "info"
       }
     ],
@@ -394,7 +531,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "blocker_bounded",
         "node_status": null,
         "phase": "tool:request",
@@ -423,7 +562,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "agent_worker",
         "node_status": null,
         "phase": "tool:request",
@@ -436,7 +577,9 @@
         "detail_refs": [],
         "error": "Workflow max_worker_calls budget exceeded before agent node agent_worker: 0/0",
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "agent_worker",
         "node_status": null,
         "phase": "tool:result",
@@ -474,7 +617,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "blocker",
         "node_status": null,
         "phase": "tool:request",
@@ -552,7 +697,9 @@
         ],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "cap_full",
         "node_status": null,
         "phase": "tool:request",
@@ -567,7 +714,9 @@
         ],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "cap_full",
         "node_status": null,
         "phase": "tool:result",
@@ -598,7 +747,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "cap_off",
         "node_status": null,
         "phase": "tool:request",
@@ -611,7 +762,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "cap_off",
         "node_status": null,
         "phase": "tool:result",
@@ -666,7 +819,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "slow_async",
         "node_status": null,
         "phase": "tool:request",
@@ -680,6 +835,7 @@
         "error": "capability 'slow_async' exceeded its 0.25s execution window (work deadline)",
         "event": "E1",
         "metadata": {
+          "capability_call_id": "C0",
           "execution_window": {
             "capability_timeout_s": null,
             "clamps": [],
@@ -789,7 +945,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "partial_cap",
         "node_status": null,
         "phase": "tool:request",
@@ -802,7 +960,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "partial_cap",
         "node_status": null,
         "phase": "tool:result",
@@ -831,7 +991,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "raiser",
         "node_status": null,
         "phase": "tool:request",
@@ -844,7 +1006,9 @@
         "detail_refs": [],
         "error": "boom",
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "raiser",
         "node_status": null,
         "phase": "tool:result",
@@ -873,7 +1037,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "self_timeout",
         "node_status": null,
         "phase": "tool:request",
@@ -886,7 +1052,9 @@
         "detail_refs": [],
         "error": "my own timeout, not the engine's",
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "self_timeout",
         "node_status": null,
         "phase": "tool:result",
@@ -1034,7 +1202,9 @@
         "detail_refs": [],
         "error": "needs_in input validation failed: 1 validation error for _In\nx\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='no', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.13/v/int_parsing",
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "needs_in",
         "node_status": null,
         "phase": "tool:result",
@@ -1063,7 +1233,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "bad_out",
         "node_status": null,
         "phase": "tool:request",
@@ -1076,7 +1248,9 @@
         "detail_refs": [],
         "error": "bad_out output validation failed: 1 validation error for _Out\ny\n  Field required [type=missing, input_value={'wrong': 'shape'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing",
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "bad_out",
         "node_status": null,
         "phase": "tool:result",
@@ -1132,7 +1306,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "proc",
         "node_status": null,
         "phase": "tool:request",
@@ -1146,6 +1322,7 @@
         "error": null,
         "event": "E1",
         "metadata": {
+          "capability_call_id": "C0",
           "process_execution_bound": {
             "cleanup_headroom_s": 0.0,
             "engine_hard_s": null,
@@ -1209,7 +1386,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "writer",
         "node_status": null,
         "phase": "tool:request",
@@ -1223,6 +1402,7 @@
         "error": "Capability side effects denied by safety policy: network",
         "event": "E1",
         "metadata": {
+          "capability_call_id": "C0",
           "denied_side_effects": [
             "network"
           ]
@@ -1272,7 +1452,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "swallower",
         "node_status": null,
         "phase": "tool:request",
@@ -1286,6 +1468,7 @@
         "error": "capability 'swallower' suppressed cancellation at its execution window and returned anyway",
         "event": "E1",
         "metadata": {
+          "capability_call_id": "C0",
           "execution_window": {
             "capability_timeout_s": null,
             "clamps": [],
@@ -1333,7 +1516,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "sync_ok",
         "node_status": null,
         "phase": "tool:request",
@@ -1346,7 +1531,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "sync_ok",
         "node_status": null,
         "phase": "tool:result",
@@ -1403,7 +1590,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "unacknowledging",
         "node_status": null,
         "phase": "tool:request",
@@ -1417,6 +1606,7 @@
         "error": "capability 'unacknowledging' did not acknowledge cancellation within 0.05s of its work window",
         "event": "E1",
         "metadata": {
+          "capability_call_id": "C0",
           "execution_window": {
             "capability_timeout_s": null,
             "clamps": [],
@@ -1475,7 +1665,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "metered_worker",
         "node_status": null,
         "phase": "tool:request",
@@ -1488,7 +1680,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "metered_worker",
         "node_status": null,
         "phase": "tool:result",
@@ -1645,7 +1839,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E0",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "counted_worker",
         "node_status": null,
         "phase": "tool:request",
@@ -1658,7 +1854,9 @@
         "detail_refs": [],
         "error": null,
         "event": "E1",
-        "metadata": {},
+        "metadata": {
+          "capability_call_id": "C0"
+        },
         "node": "counted_worker",
         "node_status": null,
         "phase": "tool:result",

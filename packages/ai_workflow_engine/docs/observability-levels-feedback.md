@@ -79,6 +79,51 @@ Do not concatenate files or sum `meta.json` totals manually.
 Adding a new node or capability does not require viewer-specific logging code. It emits the generic
 trace/detail/usage contract through the runtime.
 
+## Node and Persistence Timing
+
+Declared workflow nodes emit `node:execution:start` and `node:execution:end` through the existing
+trace stream. Their interval encloses before-node progress, the handler (including retries,
+children and existing observations), pending-invocation updates, and after-node progress. Each
+actual progress write emits `node:progress:start` / `node:progress:end`, enclosing snapshot
+construction and journal persistence; `position` and `usage_only` distinguish the write type.
+No progress interval is emitted for an unconfigured store or the child-workflow no-write guard.
+
+Pair start/end records by `metadata.span_id`. Ends contain integer `metadata.elapsed_ns` and
+`elapsed_ms` (nanoseconds floored to milliseconds), plus the observed `outcome`. Failed, cancelled
+and suspended executions still have measured time. A start without its matching end is incomplete;
+do not substitute zero or success. Timing records do not replace typed `node:result` status.
+
+The same compact metadata joins existing tool and LLM events to their declared node:
+
+- `node_execution_id` identifies one wrapper entry; `workflow_node_id` and `declared_workflow_id`
+  identify its declaration. `parent_node_execution_id` links nested workflow execution.
+- `capability_call_id` distinguishes concurrent same-name calls and internal retries;
+  `parent_capability_call_id` links nested calls. Existing capability names, provider invocation
+  IDs and attempts retain their meaning. Use execution IDs, rather than names or attempt numbers,
+  as pairing keys.
+- Resume fast-forward enriches the existing `machine:fastforward` event with
+  `timing_outcome=skipped`; a committed-after cursor emits `node:execution:skip`. Neither claims
+  elapsed work. Executed resumed/retraced nodes get fresh IDs; external wait idle time is excluded.
+
+The bounded `format_trace_events` text summary omits persistence rows and execution starts,
+prints one compact execution-end row, and keeps skips, domain decisions and the usage footer.
+Full correlation IDs and persistence timing remain in the raw trace, bundle and viewer.
+
+Read these events from `result.trace` or `ObservationReader.iter_trace_events()`. The viewer's node
+card uses closed execution intervals for that workflow definition, summing nanoseconds before
+rounding. It keeps raw per-event timing in the timeline. Without a closed measurement, its existing
+capability-duration summary remains available and must not be interpreted as a whole-node span.
+
+These are inclusive **wall intervals**, not CPU attribution. Do not add parent, child, capability
+and progress durations to estimate total runtime. Progress writes are synchronous on the event-loop
+thread: they block siblings, whose overlapping spans therefore include that blocked time. Attribute
+persistence using progress intervals, rather than blaming the sibling. Each span excludes its own
+start/end trace emission but can include nested observation work. Run setup/restore, scheduler gaps
+outside a node, and final bundle publication remain outside these intervals. Existing runs cannot
+gain missing historical timestamps; adopting a new release does not instrument an already running
+consumer. Compact timing records contain identities, durations and outcomes, never payloads,
+prompts, outputs or exception messages.
+
 ## Viewer
 
 `ai_workflow_viewer` owns:

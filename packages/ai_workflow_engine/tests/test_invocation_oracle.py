@@ -23,12 +23,59 @@ import pytest
 
 from invocation_oracle import (
     _EXACT_PATH_NORMALIZERS,
+    _build_alias_map,
     _canon,
+    _canon_event,
     compare_records,
     missing_behavior_rows,
     public_surface_snapshot,
     run_corpus,
 )
+
+
+def test_timing_identity_aliases_preserve_pairs_and_parent_edges():
+    from ai_workflow_engine import WorkflowTraceEvent
+
+    def project(prefix, broken=None):
+        events = [
+            WorkflowTraceEvent(node="parent", event_id=f"{prefix}-start", metadata={
+                "span_id": f"{prefix}-start", "node_execution_id": f"{prefix}-start",
+                "capability_call_id": f"{prefix}-call"}),
+            WorkflowTraceEvent(node="child", event_id=f"{prefix}-child", metadata={
+                "span_id": f"{prefix}-child", "node_execution_id": f"{prefix}-child",
+                "parent_node_execution_id": f"{prefix}-start",
+                "parent_capability_call_id": f"{prefix}-call"}),
+            WorkflowTraceEvent(node="parent", event_id=f"{prefix}-end", metadata={
+                "span_id": f"{prefix}-start", "node_execution_id": f"{prefix}-start",
+                "capability_call_id": f"{prefix}-call"}),
+        ]
+        if broken:
+            index, key = broken
+            events[index].metadata[key] = f"{prefix}-unrelated"
+        aliases = _build_alias_map(events, [], [])
+        return {"trace": [_canon_event(event, aliases) for event in events]}
+
+    baseline = project("first")
+    assert baseline == project("renamed")
+    for broken in [(2, "span_id"), (2, "capability_call_id"),
+                   (1, "parent_node_execution_id"), (1, "parent_capability_call_id")]:
+        assert compare_records(baseline, project("renamed", broken))
+
+
+@pytest.mark.parametrize("phase", ["node:execution:end", "node:progress:end"])
+def test_only_valid_timing_end_nanoseconds_are_volatile(phase):
+    from ai_workflow_engine import WorkflowTraceEvent
+
+    def project(metadata, event_phase=phase):
+        return _canon_event(WorkflowTraceEvent(node="node", phase=event_phase, metadata=metadata))
+
+    baseline = project({"elapsed_ns": 0})
+    assert baseline == project({"elapsed_ns": 987654321})
+    for invalid in [-1, 1.5, True, "123", None, float("inf")]:
+        assert baseline != project({"elapsed_ns": invalid})
+    assert baseline != project({})
+    assert project({"elapsed_ns": 1}, "tool:result") != project({"elapsed_ns": 2}, "tool:result")
+    assert project({"elapsed_ns": 1, "other_ns": 1}) != project({"elapsed_ns": 1, "other_ns": 2})
 
 pytestmark = [pytest.mark.unit]  # async tests are marked individually — do not mark sync tests async
 

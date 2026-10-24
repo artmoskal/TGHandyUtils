@@ -1999,6 +1999,990 @@
   "status": "spent",
   "reason": "Engine 0.12.15 P0(d) adds outcome-bound neutral usage uncertainty without inventing calls, cost or consent.",
   "manifest_row": "ENGINE-0.12.15-TIME-RECOVERY"
+ },
+ {
+  "path_prefix": "artifact_result.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "artifact_result.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "async_success.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "async_success.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].metadata.node_kind",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].metadata.span_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[0].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[1].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[1].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[1].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[1].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[1].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].metadata.kind",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].node_status",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[2].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].metadata.kind",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].node",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].node_status",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[3].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.elapsed_ns",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.node_kind",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.outcome",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.span_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].node",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[4].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].metadata.node_kind",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].metadata.span_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[5].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].error",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[6].severity",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[7].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[7].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[7].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[7].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[7].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[7].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[8].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[8].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[8].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[8].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[8].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[8].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].metadata.kind",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].node_status",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[9].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].decision",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.declared_workflow_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.failed",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.max_parallel",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.node_execution_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.partial",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.succeeded",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.total",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].metadata.workflow_node_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "authored_fanout_flow.capability_door_trace[10].phase",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "bounded_caller_cancellation.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "budget_denied.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "budget_denied.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "caller_cancellation.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "capture_full.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "capture_full.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "capture_off.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "capture_off.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "cooperative_deadline.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "cooperative_deadline.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "explicit_partial.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "explicit_partial.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "handler_exception.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "handler_exception.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "handler_owned_timeout.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "handler_owned_timeout.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "invalid_input.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "invalid_output.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "invalid_output.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "process_timeout.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "process_timeout.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "side_effect_denied.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "side_effect_denied.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "swallowed_cancellation.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "swallowed_cancellation.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "sync_success.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "sync_success.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "unacknowledged_cancellation.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "unacknowledged_cancellation.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "usage_event_semantics.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "usage_event_semantics.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "worker_call_accounting.trace[0].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "worker_call_accounting.trace[1].metadata.capability_call_id",
+  "match": "exact",
+  "reason": "Agreed node timing P1/P2 and C2 69efb7de: added measurement/correlation facts; predecessor projection independently EQUAL, existing control/output/usage unchanged",
+  "manifest_row": "NODE-TIMING-C2-69efb7de",
+  "status": "spent",
+  "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
  }
  ]
 }

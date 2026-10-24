@@ -37,6 +37,7 @@ from ai_workflow_engine.node_services import (
     NodeSchedulingRuntime,
 )
 from ai_workflow_engine.node_replay import NodeReplayRuntime
+from ai_workflow_engine.node_timing import TraceTiming
 from ai_workflow_engine.result_assembly import RunResultAssembler
 from ai_workflow_engine.nodes import NODE_HANDLERS
 from ai_workflow_engine.run_session import child_trace_slice, WorkflowRunSession
@@ -258,34 +259,37 @@ class WorkflowExecutor:
             # An opaque child commits at its declared parent boundary, not into
             # the root's native machine position from arbitrary Python locals.
             return
-        journal = getattr(session, "_native_progress_journal", None)
-        if journal is None:
-            journal = CompiledProgressJournal(self.checkpoint_store)
-            session._native_progress_journal = journal
-        if usage_only:
-            journal.record_usage(
-                run_id=session.run_context.workflow_id, node_id=node.id,
-                usage=session.usage_summary, active_elapsed_s=session.active_elapsed_s(),
+        with TraceTiming(self.runtime, node, phase="progress", metadata={
+            "position": position, "usage_only": usage_only,
+        }):
+            journal = getattr(session, "_native_progress_journal", None)
+            if journal is None:
+                journal = CompiledProgressJournal(self.checkpoint_store)
+                session._native_progress_journal = journal
+            if usage_only:
+                journal.record_usage(
+                    run_id=session.run_context.workflow_id, node_id=node.id,
+                    usage=session.usage_summary, active_elapsed_s=session.active_elapsed_s(),
+                    pending_invocations=state.get("pending_invocations", {}),
+                    limits=state[CONTEXT].limits,
+                )
+                return
+            if position == "before" and node.kind == "subworkflow":
+                # A completed child is reusable at its parent boundary, but there is
+                # no persisted nested stack/cursor. Loss INSIDE an opaque child must
+                # not silently repeat unknown descendant effects.
+                state.setdefault("pending_invocations", {})[f"child:{node.id}"] = {
+                    "node_id": node.id, "kind": "subworkflow", "recovery": "never",
+                }
+            snapshot = self._suspension.build_snapshot(definition, node.id, state, session)
+            journal.record(
+                definition, snapshot, position=position,
+                fanout_progress=state.get("fanout_progress", {}),
                 pending_invocations=state.get("pending_invocations", {}),
+                delivery=getattr(state.get(CONTEXT), "metadata", {}).get("wait_delivery"),
                 limits=state[CONTEXT].limits,
+                time_recovery=getattr(session, "_time_recovery", None),
             )
-            return
-        if position == "before" and node.kind == "subworkflow":
-            # A completed child is reusable at its parent boundary, but there is
-            # no persisted nested stack/cursor. Loss INSIDE an opaque child must
-            # not silently repeat unknown descendant effects.
-            state.setdefault("pending_invocations", {})[f"child:{node.id}"] = {
-                "node_id": node.id, "kind": "subworkflow", "recovery": "never",
-            }
-        snapshot = self._suspension.build_snapshot(definition, node.id, state, session)
-        journal.record(
-            definition, snapshot, position=position,
-            fanout_progress=state.get("fanout_progress", {}),
-            pending_invocations=state.get("pending_invocations", {}),
-            delivery=getattr(state.get(CONTEXT), "metadata", {}).get("wait_delivery"),
-            limits=state[CONTEXT].limits,
-            time_recovery=getattr(session, "_time_recovery", None),
-        )
 
     @property
     def checkpoint_store(self) -> Any:

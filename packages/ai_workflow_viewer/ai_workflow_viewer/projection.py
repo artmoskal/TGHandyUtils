@@ -83,6 +83,9 @@ def build_observation_graph(
     )
     detail_by_id = {detail.detail_id: detail for detail in details}
     referenced_detail_ids: list[str] = []
+    execution_starts: set[tuple[str | None, str, str]] = set()
+    execution_ns: dict[str, int] = {}
+    declared = set(graph.nodes)
 
     for event in trace_events:
         if run_id is not None and event.run_id != run_id:
@@ -108,7 +111,25 @@ def build_observation_graph(
         if event.error and event.error not in node.errors:
             node.errors.append(event.error)
         node.status = _next_status(node.status, event)
-        node.elapsed_ms += int(event.elapsed_ms or 0)
+        phase = event.phase or ""
+        if phase.startswith(("node:execution:", "node:progress:")):
+            # Whole-node spans include capabilities and progress. Keep those
+            # overlapping facts in the timeline, never add them to the card.
+            metadata = event.metadata or {}
+            span_id = metadata.get("span_id")
+            if (event.node in declared
+                    and metadata.get("declared_workflow_id") == definition.workflow_id
+                    and isinstance(span_id, str) and span_id):
+                key = (event.run_id, event.node, span_id)
+                if phase == "node:execution:start":
+                    execution_starts.add(key)
+                elif phase == "node:execution:end" and key in execution_starts:
+                    elapsed_ns = metadata.get("elapsed_ns")
+                    if type(elapsed_ns) is int and elapsed_ns >= 0:
+                        execution_starts.remove(key)
+                        execution_ns[event.node] = execution_ns.get(event.node, 0) + elapsed_ns
+        else:
+            node.elapsed_ms += int(event.elapsed_ms or 0)
         _extend_unique(node.artifacts, event.artifacts)
         _extend_unique(node.detail_refs, event.detail_refs)
         _extend_unique(referenced_detail_ids, event.detail_refs)
@@ -128,6 +149,9 @@ def build_observation_graph(
                 metadata=dict(event.metadata or {}),
             )
         )
+
+    for node_id, elapsed_ns in execution_ns.items():
+        graph.nodes[node_id].elapsed_ms = elapsed_ns // 1_000_000
 
     for event in _usage_iter(usage_events):
         if run_id is not None:
@@ -153,7 +177,6 @@ def build_observation_graph(
         and (run_id is None or detail.run_id in (None, run_id))
     }
 
-    declared = {node.id for node in definition.nodes}
     for node in graph.nodes.values():
         if node.node_id in declared:
             continue

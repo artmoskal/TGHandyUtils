@@ -161,6 +161,19 @@ def _build_alias_map(trace_events: Any, detail_records: Any, artifacts: Any) -> 
         aid = getattr(a, "artifact_id", None)
         if aid and aid not in amap:
             amap[aid] = f"A{k}"
+    # Preserve the correlation graph, reusing event aliases for span starts.
+    correlation_keys = (
+        "span_id", "node_execution_id", "parent_node_execution_id",
+        "capability_call_id", "parent_capability_call_id",
+    )
+    correlation_count = 0
+    for event in trace_events or []:
+        metadata = getattr(event, "metadata", None) or {}
+        for key in correlation_keys:
+            identity = metadata.get(key)
+            if isinstance(identity, str) and identity and identity not in amap:
+                amap[identity] = f"C{correlation_count}"
+                correlation_count += 1
     return amap
 
 
@@ -240,6 +253,11 @@ def _canon_event(event: Any, amap: dict[str, str] | None = None) -> dict[str, An
     mismatch instead of surviving because the count happened to match."""
 
     amap = amap or {}
+    metadata = dict(event.metadata or {})
+    if event.phase in {"node:execution:end", "node:progress:end"}:
+        elapsed_ns = metadata.get("elapsed_ns")
+        if type(elapsed_ns) is int and elapsed_ns >= 0:
+            metadata["elapsed_ns"] = "<elapsed_ns>"
     return {
         "node": event.node,
         "attempt": event.attempt,
@@ -250,7 +268,7 @@ def _canon_event(event: Any, amap: dict[str, str] | None = None) -> dict[str, An
         "node_status": getattr(event, "node_status", None),
         "severity": event.severity,
         "error": _canon(event.error, amap) if event.error else event.error,
-        "metadata": _canon(dict(event.metadata or {}), amap),
+        "metadata": _canon(metadata, amap),
         "event": amap.get(getattr(event, "event_id", None)),
         "detail_refs": [amap.get(r, r) for r in (getattr(event, "detail_refs", []) or [])],
         "artifacts": [amap.get(a, a) for a in (getattr(event, "artifacts", []) or [])],

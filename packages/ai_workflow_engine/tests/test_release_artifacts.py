@@ -736,9 +736,9 @@ def test_wheel_identity_transition_rejects_changed_hash_without_version_bump() -
         for package, source in contract.EXPECTED_PACKAGES.items()
     }
     assert candidate_versions == {
-        "ai-workflow-engine": "0.12.16",
-        "ai-workflow-tools": "0.7.15",
-        "ai-workflow-viewer": "0.4.15",
+        "ai-workflow-engine": "0.12.17",
+        "ai-workflow-tools": "0.7.16",
+        "ai-workflow-viewer": "0.4.16",
     }
     release_0122 = {
         package: {

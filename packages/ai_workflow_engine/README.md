@@ -5,14 +5,22 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.16` is the release candidate.**
-> `engine-v0.12.15` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.17` is the release candidate.**
+> `engine-v0.12.16` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.12.17 declared-node wall timing.** Paired compact trace intervals measure each
+> declared node through before/after progress and its handler; separate progress intervals
+> expose snapshot/persistence time. Task-local IDs join parallel calls, retries and nested
+> workflows. The viewer uses closed whole-node intervals without adding overlapping tool
+> or progress time. Failed, cancelled and suspended intervals count; incomplete starts do
+> not claim a duration. These are inclusive wall measurements, not CPU attribution, and
+> do not instrument an already running consumer. See [timing semantics](docs/observability-levels-feedback.md#node-and-persistence-timing).
 >
 > **v0.12.16 measured recovery lifetime correction.** Native-selected delivery checks
 > authenticated compact usage facts before parsing accepted state for a strict refusal.
@@ -88,8 +96,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.16`, tools `0.7.15`, viewer `0.4.15`; tools/viewer changes are release
-> identity only so rebuilding under the new source epoch never changes bytes under an old version.
+> Candidate matrix: engine `0.12.17`, tools `0.7.16`, viewer `0.4.16`; tools changes are release
+> identity only; the viewer adds timing projection. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh

@@ -24,7 +24,12 @@ from ai_workflow_engine.models import (
     WorkflowTraceEvent,
     WorkflowUsageSummary,
 )
-from ai_workflow_engine._runtime_state import current_run_session, current_workflow_run_context
+from ai_workflow_engine._runtime_state import (
+    capability_call_trace_scope,
+    current_execution_trace_metadata,
+    current_run_session,
+    current_workflow_run_context,
+)
 from ai_workflow_engine.engine.capability_contract import (
     denied_side_effects,
     handler_is_async,
@@ -324,6 +329,19 @@ class CapabilityRuntime:
         *,
         attempt: int = 1,
     ) -> CapabilityResult:
+        """Invoke through the existing capability door with task-local trace identity."""
+
+        with capability_call_trace_scope():
+            return await self._invoke(name, payload, context, attempt=attempt)
+
+    async def _invoke(
+        self,
+        name: str,
+        payload: Any,
+        context: CapabilityContext,
+        *,
+        attempt: int = 1,
+    ) -> CapabilityResult:
         """The engine's ONE capability door — visible stage orchestration (v0.11).
 
         Stage order: registry lookup → input validation (contract) → start projection
@@ -442,6 +460,9 @@ class CapabilityRuntime:
 
 def _enrich_trace_event(event: WorkflowTraceEvent) -> WorkflowTraceEvent:
     updates: dict[str, Any] = {}
+    execution = current_execution_trace_metadata()
+    if execution:
+        updates["metadata"] = {**event.metadata, **execution}
     context = current_workflow_run_context()
     if context is not None and not event.run_id:
         run_id = getattr(context, "workflow_id", None)
@@ -604,10 +625,18 @@ def format_trace_events(
     """
 
     lines: list[str] = [title]
-    for index, event in enumerate(events, start=1):
+    visible_events = (
+        event for event in events
+        if event.phase != "node:execution:start" and not (event.phase or "").startswith("node:progress:")
+    )
+    for index, event in enumerate(visible_events, start=1):
         head = f"{index}. {event.node}"
         if event.decision:
             head += f" → {event.decision}"
+        elif (event.phase or "").startswith("node:execution:"):
+            head += f" → {event.phase}"
+        if event.phase == "node:execution:end" and event.metadata.get("outcome"):
+            head += f" ({event.metadata['outcome']})"
         if event.attempt and event.attempt > 1:
             head += f" (attempt {event.attempt})"
         if event.elapsed_ms:
@@ -617,6 +646,8 @@ def format_trace_events(
             lines.append(f"   ⚠ {event.error}")
         for key, value in (event.metadata or {}).items():
             if _omit_trace_metadata_key(key):
+                continue
+            if event.phase == "node:execution:end" and key in {"node_kind", "outcome"}:
                 continue
             if value in (None, "", [], {}):
                 continue
@@ -653,6 +684,14 @@ _TRACE_METADATA_OMIT_KEYS = {
     "workflow_id",
     "workflow_type",
     "user_id",
+    "span_id",
+    "node_execution_id",
+    "parent_node_execution_id",
+    "workflow_node_id",
+    "declared_workflow_id",
+    "capability_call_id",
+    "parent_capability_call_id",
+    "elapsed_ns",
 }
 
 

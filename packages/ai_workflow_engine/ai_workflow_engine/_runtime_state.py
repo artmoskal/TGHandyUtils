@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Iterator, Optional
+import uuid
 
 # Reserved by the executor; kept out of product state space.
 RUNNING_PAYLOAD = "payload"
@@ -125,3 +126,50 @@ def observation_capture_scope(capture: Any) -> Iterator[Any]:
 
 def current_observation_capture() -> Optional[Any]:
     return _ACTIVE_OBSERVATION_CAPTURE.get()
+
+
+# These private dictionaries are created once and never exposed or mutated. Task
+# context copies therefore isolate parallel siblings without retaining any payload.
+_ACTIVE_NODE_EXECUTION: ContextVar[Optional[dict[str, str]]] = ContextVar(
+    "workflow_node_execution_trace", default=None,
+)
+_ACTIVE_CAPABILITY_CALL: ContextVar[Optional[dict[str, str]]] = ContextVar(
+    "workflow_capability_call_trace", default=None,
+)
+
+
+@contextmanager
+def node_execution_trace_scope(workflow_id: Optional[str], node_id: str) -> Iterator[str]:
+    identity = {
+        "node_execution_id": str(uuid.uuid4()),
+        "workflow_node_id": node_id,
+    }
+    if workflow_id is not None:
+        identity["declared_workflow_id"] = workflow_id
+    parent = _ACTIVE_NODE_EXECUTION.get()
+    if parent is not None:
+        identity["parent_node_execution_id"] = parent["node_execution_id"]
+    token = _ACTIVE_NODE_EXECUTION.set(identity)
+    try:
+        yield identity["node_execution_id"]
+    finally:
+        _ACTIVE_NODE_EXECUTION.reset(token)
+
+
+@contextmanager
+def capability_call_trace_scope() -> Iterator[None]:
+    identity = {"capability_call_id": str(uuid.uuid4())}
+    parent = _ACTIVE_CAPABILITY_CALL.get()
+    if parent is not None:
+        identity["parent_capability_call_id"] = parent["capability_call_id"]
+    token = _ACTIVE_CAPABILITY_CALL.set(identity)
+    try:
+        yield
+    finally:
+        _ACTIVE_CAPABILITY_CALL.reset(token)
+
+
+def current_execution_trace_metadata() -> dict[str, str]:
+    """Return a detached scalar identity projection, never execution authority."""
+
+    return {**(_ACTIVE_NODE_EXECUTION.get() or {}), **(_ACTIVE_CAPABILITY_CALL.get() or {})}

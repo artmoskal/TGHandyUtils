@@ -457,6 +457,7 @@ from ai_workflow_engine import (
     DurableWaitPolicy,
     HydratedObservationDetail,
     InMemoryWaitCoordinator,
+    JsonlCheckpointStore,
     ObservationConfig,
     ObservationDetail,
     ObservationJsonBody,
@@ -490,6 +491,7 @@ from ai_workflow_tools.testing.openai_compatible import (
 from ai_workflow_viewer import (
     FileEventSource,
     JsonlObservationViewer,
+    build_observation_graph,
     export_observation_group,
     observation_group_to_html,
     serve_viewer,
@@ -610,7 +612,7 @@ async def main():
     ordinary_root = root / "ordinary"
     ordinary_builder = WorkflowEngineBuilder().with_observation(
         ObservationConfig(enabled=True, bundle_dir=str(ordinary_root))
-    )
+    ).with_checkpoint_store(JsonlCheckpointStore(root / "ordinary-progress.jsonl"))
     ordinary_builder.register_capability(
         "double", lambda _context, payload: {"value": payload["value"] * 2},
         kind="deterministic",
@@ -629,7 +631,18 @@ async def main():
     )
     assert ordinary.status == "completed"
     assert ordinary.output == {"value": 42}
-    assert FileEventSource(ordinary_root).read_group("installed-ordinary").status == "completed"
+    ordinary_group = FileEventSource(ordinary_root).read_group("installed-ordinary")
+    assert ordinary_group.status == "completed"
+    starts = [event for event in ordinary_group.trace_events if event.phase == "node:execution:start"]
+    ends = [event for event in ordinary_group.trace_events if event.phase == "node:execution:end"]
+    progress = [event for event in ordinary_group.trace_events if event.phase == "node:progress:end"]
+    assert len(starts) == len(ends) == 1 and progress
+    assert starts[0].metadata["span_id"] == ends[0].metadata["span_id"]
+    assert ends[0].metadata["elapsed_ns"] >= sum(event.metadata["elapsed_ns"] for event in progress)
+    calls = [event for event in ordinary_group.trace_events if event.phase in {"tool:request", "tool:result"}]
+    assert len(calls) == 2 and calls[0].metadata["capability_call_id"] == calls[1].metadata["capability_call_id"]
+    graph = build_observation_graph(ordinary_group.definition, ordinary_group.trace_events)
+    assert graph.nodes["double"].elapsed_ms == ends[0].metadata["elapsed_ns"] // 1_000_000
 
     # v4 viewer qualification from installed wheels: the initial page remains envelope-only,
     # while preview, exact download, and static export cross the engine-owned integrity door.
