@@ -2000,7 +2000,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     binding_depth = 0
     discarded_validation_snapshots = []
     progress_restorations = []
-    original_binding_check = CompiledProgressJournal.validate_loaded_snapshot
+    original_binding_check = CompiledProgressJournal._validate_bindings
     original_snapshot_check = CompiledProgressJournal.validate_snapshot
     original_progress_restore = CompiledProgressJournal.restore_progress
 
@@ -2023,7 +2023,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
         progress_restorations.append(True)
         return result
 
-    monkeypatch.setattr(CompiledProgressJournal, "validate_loaded_snapshot", measured_binding_check)
+    monkeypatch.setattr(CompiledProgressJournal, "_validate_bindings", measured_binding_check)
     monkeypatch.setattr(CompiledProgressJournal, "validate_snapshot", measured_snapshot_check)
     monkeypatch.setattr(CompiledProgressJournal, "restore_progress", measured_progress_restore)
 
@@ -2253,7 +2253,8 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     }[cost]
     # Two waits each cross capture, pre-claim preflight, post-claim recovery and
     # executor restoration. Keep all raw reads/bytes above, bound those eight
-    # required fresh-revision reads
+    # required fresh-revision reads at their shared binding owner. Slot-based
+    # registration/recovery no longer passes through validate_loaded_snapshot.
     # separately, and retain the old construction/write budget unchanged. This
     # cannot hide a repeated read inside validation: either extra or missing
     # checks fail the exact freshness count.

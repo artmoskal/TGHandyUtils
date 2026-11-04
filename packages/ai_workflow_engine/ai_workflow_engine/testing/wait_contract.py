@@ -23,6 +23,7 @@ from ai_workflow_engine.waits import DurableWaitPolicy, WaitRecord
 __all__ = [
     "run_wait_registration_conformance",  # name kept: it covers the FULL lifecycle
     "run_wait_integrity_conformance",  # v0.11.5: adapter-specific corruption reporting
+    "run_wait_recovery_policy_conformance",  # opt-in explicit unbounded policy
 ]
 
 
@@ -64,6 +65,81 @@ def _definition_json() -> str:
         .build()
         .model_dump_json()
     )
+
+
+async def run_wait_recovery_policy_conformance(
+    make_coordinator: Callable[[], Any], *, reconnect: Callable[[], Any],
+    clock: Callable[[], datetime] | None = None,
+) -> None:
+    """Opt-in amendment AND unbounded-claim contract; no automatic retry worker.
+
+    The injected clock must remain fixed during this bounded conformance call.
+    Claims expiring at that clock exercise crash reclaim without sleeping.
+    """
+    from ai_workflow_engine.waits import WaitEvent, WaitHandle, WaitRecoveryPolicyAmendment
+
+    now = (clock or (lambda: datetime.now(timezone.utc)))()
+    coordinator = make_coordinator()
+    record = _record(now, "policy-conformance")
+    receipt = await coordinator.register(record, _snapshot_json(), _definition_json())
+    handle = WaitHandle(wait_id=record.wait_id, run_id=record.run_id, workflow_id=record.workflow_id,
+                        suspended_node=record.suspended_node, deadline_at=record.deadline_at,
+                        registration_id=receipt.registration_id)
+    event = WaitEvent(kind="signal", event_id="policy-event", payload={"accepted": True})
+    for attempt in (1, 2):
+        old = await coordinator.claim_event(record.wait_id, event,
+                                            registration_id=receipt.registration_id, lease_until=now)
+        assert old.kind == "claimed" and old.record.resume_attempts == attempt, "claims must count monotonically"
+    command = WaitRecoveryPolicyAmendment(command_id="policy-unbounded", expected_version=old.record.version,
+        expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit policy choice")
+
+    async def refused(target, proposed, digest):
+        before = await coordinator.get(record.wait_id)
+        try:
+            await coordinator.amend_recovery_policy(target, proposed, current_digest=digest)
+        except ValueError:
+            assert await coordinator.get(record.wait_id) == before, "policy refusal must not mutate the record"
+        else:
+            raise AssertionError("policy mismatch must refuse")
+
+    for field, value in (("registration_id", "foreign"), ("run_id", "foreign"),
+                          ("workflow_id", "foreign"), ("suspended_node", "foreign"),
+                          ("deadline_at", now + timedelta(days=1))):
+        await refused(handle.model_copy(update={field: value}), command, record.definition_digest)
+    await refused(handle, command, "changed-definition")
+    await refused(handle, command.model_copy(update={"expected_version": 1}), record.definition_digest)
+    await refused(handle, command.model_copy(update={"expected_max_resume_attempts": 4}), record.definition_digest)
+    amended = await coordinator.amend_recovery_policy(handle, command, current_digest=record.definition_digest)
+    assert amended.resume_attempts == 2 and amended.version == old.record.version + 1
+    assert amended.policy.max_resume_attempts is None and len(amended.recovery_policy_changes) == 1
+    expected = old.record.model_dump(exclude={"policy", "version", "recovery_policy_changes"})
+    assert amended.model_dump(exclude={"policy", "version", "recovery_policy_changes"}) == expected, "amendment must preserve lifecycle facts"
+    assert await coordinator.load_receipt(record.wait_id) == receipt, "amendment must preserve the accepted receipt"
+    assert await coordinator.load_snapshot(record.wait_id) == _snapshot_json(), "amendment must preserve exact entry text"
+    assert await coordinator.load_definition(record.wait_id) == _definition_json(), "amendment must preserve the definition"
+    other = reconnect()
+    assert other is not coordinator, "policy conformance needs a distinct same-store reconnect"
+    assert await other.amend_recovery_policy(handle, command, current_digest=record.definition_digest) == amended, "cold duplicate must not append or increment"
+    await refused(handle, command.model_copy(update={"reason": "changed command"}), record.definition_digest)
+    amended.policy.max_resume_attempts = 1
+    assert (await other.get(record.wait_id)).policy.max_resume_attempts is None, "returned policy must be defensive"
+    for finish in (coordinator.complete, coordinator.fail):
+        before = await coordinator.get(record.wait_id)
+        try:
+            kwargs = {"resolution_kind": "signal"} if finish.__name__ == "complete" else {"error": "old claimant"}
+            await finish(record.wait_id, old.claim, **kwargs)
+        except ValueError:
+            assert await coordinator.get(record.wait_id) == before, "old claim refusal must preserve the amended registration"
+        else:
+            raise AssertionError("amendment must fence the old claim before terminalization")
+    for attempt in range(3, 8):
+        claimed = await other.claim_event(record.wait_id, event,
+                                          registration_id=receipt.registration_id, lease_until=now)
+        assert claimed.kind == "claimed" and claimed.record.resume_attempts == attempt, "None must allow claims beyond three without resetting attempts"
+    terminal = await other.complete(record.wait_id, claimed.claim, resolution_kind="signal")
+    assert await other.amend_recovery_policy(handle, command, current_digest=record.definition_digest) == terminal, "exact duplicate after terminal must only report current state"
+    fresh = command.model_copy(update={"command_id": "late", "expected_version": terminal.version})
+    await refused(handle, fresh, record.definition_digest)
 
 
 async def run_wait_registration_conformance(

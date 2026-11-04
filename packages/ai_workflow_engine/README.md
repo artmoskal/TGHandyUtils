@@ -5,14 +5,28 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.17` is the release candidate.**
-> `engine-v0.12.16` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.12.18` is the release candidate.**
+> `engine-v0.12.17` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.12.18 native memory correction.** Durable registration uses the committed state
+> without building a discarded live snapshot. It validates and serializes one stored value
+> at a time while preserving the exact registered text. Preflight releases that text before
+> loading newer recovery state; a fresh wait verifies its stored values without constructing
+> a second full machine. Registered results carry their full handle directly. Claim, revision,
+> accounting, byte-safety and independent mutable-value checks remain in force. The complete
+> wire, its assembly buffers, the largest value and full result still need memory. Producer
+> measurements do not establish the fit of a particular retained audit or authorize its claim.
+>
+> **Explicit recovery policy.** The default remains three attempts; `max_resume_attempts=None`
+> declares unbounded recovery without resetting counts or granting time, spend or consent.
+> `amend_wait_recovery_policy` can widen an existing eligible registration through its full
+> handle or exact existing time-recovery command. See [policy, adapter and upgrade semantics](docs/operations.md#explicit-recovery-attempt-policy).
 >
 > **v0.12.17 declared-node wall timing.** Paired compact trace intervals measure each
 > declared node through before/after progress and its handler; separate progress intervals
@@ -96,8 +110,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.17`, tools `0.7.16`, viewer `0.4.16`; tools changes are release
-> identity only; the viewer adds timing projection. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.12.18`, tools `0.7.17`, viewer `0.4.17`; companion changes are
+> release identity only. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh

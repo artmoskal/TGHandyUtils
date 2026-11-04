@@ -898,11 +898,12 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         advances companion identity only to 0.7.12; native isolation-proof
         correction advances companion identity only to 0.7.14; measured native
         recovery lifetime correction advances identity only to 0.7.15; whole-node
-        tracing advances companion identity only to 0.7.16."""
+        tracing advances companion identity only to 0.7.16; native memory
+        correction advances companion identity only to 0.7.17."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.16", (
+    assert ai_workflow_tools.__version__ == "0.7.17", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )

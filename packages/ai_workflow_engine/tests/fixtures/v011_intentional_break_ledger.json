@@ -2983,6 +2983,158 @@
   "manifest_row": "NODE-TIMING-C2-69efb7de",
   "status": "spent",
   "consumed_by_seal": "2026-10-24 node timing C2: 123 exact observational paths, predecessor 28-scenario projection EQUAL; public unchanged"
+ },
+ {
+  "path_prefix": "public.exports.WaitRecoveryPolicyAmendment",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.WaitRecoveryPolicyChange",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.DurableWaitPolicy.properties.max_resume_attempts.anyOf",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.DurableWaitPolicy.properties.max_resume_attempts.minimum",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.DurableWaitPolicy.properties.max_resume_attempts.type",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.DurableWaitPolicy.properties.max_resume_attempts.anyOf",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.DurableWaitPolicy.properties.max_resume_attempts.minimum",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.DurableWaitPolicy.properties.max_resume_attempts.type",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.WaitRecoveryPolicyAmendment",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.$defs.WaitRecoveryPolicyChange",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecord.properties.recovery_policy_changes",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecoveryPolicyAmendment",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRecoveryPolicyChange",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.DurableWaitPolicy.properties.max_resume_attempts.anyOf",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.DurableWaitPolicy.properties.max_resume_attempts.minimum",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.DurableWaitPolicy.properties.max_resume_attempts.type",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.WaitRecord.properties.recovery_policy_changes",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.WaitRecoveryPolicyAmendment",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WaitRegistrationAbortOutcome.$defs.WaitRecoveryPolicyChange",
+  "match": "exact",
+  "reason": "USER D1228 explicit unbounded recovery and BOTH P1 c37c74ae/P2 0ebbabfa: nullable strict attempt ceiling, closed amendment/change DTOs and retained policy history; default3 and invocation behavior unchanged.",
+  "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
  }
  ]
 }

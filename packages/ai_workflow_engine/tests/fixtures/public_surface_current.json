@@ -148,6 +148,8 @@
     "WaitHealth": "export",
     "WaitReceipt": "export",
     "WaitRecord": "export",
+    "WaitRecoveryPolicyAmendment": "export",
+    "WaitRecoveryPolicyChange": "export",
     "WaitRegistrationAbortOutcome": "export",
     "WaitRegistrationSettlementError": "export",
     "WindowedMemory": "export",
@@ -2613,10 +2615,17 @@
       "description": "Registered durable wait: finite timeout + declared timeout route are MANDATORY.",
       "properties": {
         "max_resume_attempts": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "default": 3,
-          "minimum": 1,
-          "title": "Max Resume Attempts",
-          "type": "integer"
+          "title": "Max Resume Attempts"
         },
         "mode": {
           "const": "durable",
@@ -9622,10 +9631,17 @@
           "description": "Registered durable wait: finite timeout + declared timeout route are MANDATORY.",
           "properties": {
             "max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "default": 3,
-              "minimum": 1,
-              "title": "Max Resume Attempts",
-              "type": "integer"
+              "title": "Max Resume Attempts"
             },
             "mode": {
               "const": "durable",
@@ -9758,6 +9774,87 @@
           ],
           "title": "TimeExhaustionRecovery",
           "type": "object"
+        },
+        "WaitRecoveryPolicyAmendment": {
+          "additionalProperties": false,
+          "description": "Explicit widening of one registration's recovery policy, never a retry command.",
+          "properties": {
+            "command_id": {
+              "minLength": 1,
+              "title": "Command Id",
+              "type": "string"
+            },
+            "expected_max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Max Resume Attempts"
+            },
+            "expected_version": {
+              "minimum": 1,
+              "title": "Expected Version",
+              "type": "integer"
+            },
+            "new_max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "New Max Resume Attempts"
+            },
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command_id",
+            "expected_version",
+            "expected_max_resume_attempts",
+            "new_max_resume_attempts",
+            "reason"
+          ],
+          "title": "WaitRecoveryPolicyAmendment",
+          "type": "object"
+        },
+        "WaitRecoveryPolicyChange": {
+          "additionalProperties": false,
+          "description": "Accepted policy command and its retained application facts.",
+          "properties": {
+            "amendment": {
+              "$ref": "#/$defs/WaitRecoveryPolicyAmendment"
+            },
+            "applied_at": {
+              "format": "date-time",
+              "title": "Applied At",
+              "type": "string"
+            },
+            "resume_attempts_at_change": {
+              "minimum": 0,
+              "title": "Resume Attempts At Change",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "amendment",
+            "applied_at",
+            "resume_attempts_at_change"
+          ],
+          "title": "WaitRecoveryPolicyChange",
+          "type": "object"
         }
       },
       "additionalProperties": false,
@@ -9841,6 +9938,13 @@
           "const": "wait-v2",
           "title": "Record Schema Version",
           "type": "string"
+        },
+        "recovery_policy_changes": {
+          "items": {
+            "$ref": "#/$defs/WaitRecoveryPolicyChange"
+          },
+          "title": "Recovery Policy Changes",
+          "type": "array"
         },
         "registration_attempt_id": {
           "title": "Registration Attempt Id",
@@ -9928,6 +10032,144 @@
       "title": "WaitRecord",
       "type": "object"
     },
+    "WaitRecoveryPolicyAmendment": {
+      "additionalProperties": false,
+      "description": "Explicit widening of one registration's recovery policy, never a retry command.",
+      "properties": {
+        "command_id": {
+          "minLength": 1,
+          "title": "Command Id",
+          "type": "string"
+        },
+        "expected_max_resume_attempts": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Expected Max Resume Attempts"
+        },
+        "expected_version": {
+          "minimum": 1,
+          "title": "Expected Version",
+          "type": "integer"
+        },
+        "new_max_resume_attempts": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "New Max Resume Attempts"
+        },
+        "reason": {
+          "maxLength": 500,
+          "minLength": 1,
+          "title": "Reason",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command_id",
+        "expected_version",
+        "expected_max_resume_attempts",
+        "new_max_resume_attempts",
+        "reason"
+      ],
+      "title": "WaitRecoveryPolicyAmendment",
+      "type": "object"
+    },
+    "WaitRecoveryPolicyChange": {
+      "$defs": {
+        "WaitRecoveryPolicyAmendment": {
+          "additionalProperties": false,
+          "description": "Explicit widening of one registration's recovery policy, never a retry command.",
+          "properties": {
+            "command_id": {
+              "minLength": 1,
+              "title": "Command Id",
+              "type": "string"
+            },
+            "expected_max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Max Resume Attempts"
+            },
+            "expected_version": {
+              "minimum": 1,
+              "title": "Expected Version",
+              "type": "integer"
+            },
+            "new_max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "New Max Resume Attempts"
+            },
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command_id",
+            "expected_version",
+            "expected_max_resume_attempts",
+            "new_max_resume_attempts",
+            "reason"
+          ],
+          "title": "WaitRecoveryPolicyAmendment",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Accepted policy command and its retained application facts.",
+      "properties": {
+        "amendment": {
+          "$ref": "#/$defs/WaitRecoveryPolicyAmendment"
+        },
+        "applied_at": {
+          "format": "date-time",
+          "title": "Applied At",
+          "type": "string"
+        },
+        "resume_attempts_at_change": {
+          "minimum": 0,
+          "title": "Resume Attempts At Change",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "amendment",
+        "applied_at",
+        "resume_attempts_at_change"
+      ],
+      "title": "WaitRecoveryPolicyChange",
+      "type": "object"
+    },
     "WaitRegistrationAbortOutcome": {
       "$defs": {
         "DurableWaitPolicy": {
@@ -9935,10 +10177,17 @@
           "description": "Registered durable wait: finite timeout + declared timeout route are MANDATORY.",
           "properties": {
             "max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "default": 3,
-              "minimum": 1,
-              "title": "Max Resume Attempts",
-              "type": "integer"
+              "title": "Max Resume Attempts"
             },
             "mode": {
               "const": "durable",
@@ -10155,6 +10404,13 @@
               "title": "Record Schema Version",
               "type": "string"
             },
+            "recovery_policy_changes": {
+              "items": {
+                "$ref": "#/$defs/WaitRecoveryPolicyChange"
+              },
+              "title": "Recovery Policy Changes",
+              "type": "array"
+            },
             "registration_attempt_id": {
               "title": "Registration Attempt Id",
               "type": "string"
@@ -10239,6 +10495,87 @@
             "registration_attempt_id"
           ],
           "title": "WaitRecord",
+          "type": "object"
+        },
+        "WaitRecoveryPolicyAmendment": {
+          "additionalProperties": false,
+          "description": "Explicit widening of one registration's recovery policy, never a retry command.",
+          "properties": {
+            "command_id": {
+              "minLength": 1,
+              "title": "Command Id",
+              "type": "string"
+            },
+            "expected_max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Expected Max Resume Attempts"
+            },
+            "expected_version": {
+              "minimum": 1,
+              "title": "Expected Version",
+              "type": "integer"
+            },
+            "new_max_resume_attempts": {
+              "anyOf": [
+                {
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "New Max Resume Attempts"
+            },
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            }
+          },
+          "required": [
+            "command_id",
+            "expected_version",
+            "expected_max_resume_attempts",
+            "new_max_resume_attempts",
+            "reason"
+          ],
+          "title": "WaitRecoveryPolicyAmendment",
+          "type": "object"
+        },
+        "WaitRecoveryPolicyChange": {
+          "additionalProperties": false,
+          "description": "Accepted policy command and its retained application facts.",
+          "properties": {
+            "amendment": {
+              "$ref": "#/$defs/WaitRecoveryPolicyAmendment"
+            },
+            "applied_at": {
+              "format": "date-time",
+              "title": "Applied At",
+              "type": "string"
+            },
+            "resume_attempts_at_change": {
+              "minimum": 0,
+              "title": "Resume Attempts At Change",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "amendment",
+            "applied_at",
+            "resume_attempts_at_change"
+          ],
+          "title": "WaitRecoveryPolicyChange",
           "type": "object"
         }
       },

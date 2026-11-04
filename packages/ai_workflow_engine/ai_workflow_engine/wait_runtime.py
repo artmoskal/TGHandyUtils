@@ -14,7 +14,7 @@ import asyncio
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Literal, Optional, Protocol, runtime_checkable
+from typing import Any, Awaitable, Callable, Literal, Optional, Protocol, runtime_checkable
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
@@ -268,7 +268,7 @@ class DurableWaitRuntime:
         *,
         current_digest: Optional[str],
         lease_seconds: float = 300.0,
-        preflight: Optional[Callable[[str, Any], None]] = None,
+        preflight: Optional[Callable[[Any], Awaitable[None]]] = None,
         acknowledge_uncertainty: Any = None,
     ) -> WaitDeliveryOutcome:
         """W3.2/W3.3: the ONE delivery path — atomic claim, digest check, snapshot load,
@@ -318,17 +318,20 @@ class DurableWaitRuntime:
             from ai_workflow_engine.engine.checkpoints import NativeProgressError
 
             try:
-                snapshot_json = await self.coordinator.load_snapshot(wait_id)
-                await self.coordinator.load_definition(wait_id)
-                if snapshot_json and preflight is not None:
-                    preflight(snapshot_json, {
+                if preflight is not None:
+                    await preflight({
                         "wait_id": wait_id, "event_id": event.event_id,
                         "registration_id": receipt.registration_id,
                         "wait_version": record.version + 1,
                         **({"time_recovery": record.time_recovery.model_dump(mode="json")}
                            if record.time_recovery is not None else {}),
                     })
-                del snapshot_json  # No obsolete preflight wire survives claim/reload.
+                else:
+                    # Ordinary durable waits still authenticate both bodies before
+                    # claim. Empty wires keep their existing post-claim failure.
+                    snapshot_json = await self.coordinator.load_snapshot(wait_id)
+                    await self.coordinator.load_definition(wait_id)
+                    del snapshot_json
             except NativeProgressError as error:
                 return WaitDeliveryOutcome(
                     kind="rejected", wait_id=wait_id, wait_status=record.status,
@@ -499,6 +502,10 @@ class DurableWaitRuntime:
         )
 
     async def register_suspension(self, request: WaitRegistrationRequest) -> WaitRegistrationOutcome:
+        if request.policy.max_resume_attempts is None:
+            from ai_workflow_engine.waits import _require_recovery_policy_support
+
+            _require_recovery_policy_support(self.coordinator)
         wait_id = self.wait_id_for(request.run_id, request.suspended_node, request.occurrence)
         registration_attempt_id = "attempt-" + uuid.uuid4().hex
         # W3R.3a integrity seal: the persisted definition bytes must BE the machine the
@@ -573,13 +580,22 @@ class DurableWaitRuntime:
                 )
             stored_snapshot = await self.coordinator.load_snapshot(wait_id)
             stored_definition = await self.coordinator.load_definition(wait_id)
+            from ai_workflow_engine.waits import _stored_model_data
+
+            existing = WaitRecord.model_validate(_stored_model_data(existing))
+            declared_policy = existing.policy
+            if existing.recovery_policy_changes:
+                declared_policy = DurableWaitPolicy.model_validate({
+                    **existing.policy.model_dump(),
+                    "max_resume_attempts": existing.recovery_policy_changes[0].amendment.expected_max_resume_attempts,
+                })
             mismatches = [
                 name
                 for name, stored, current in (
                     ("run_id", existing.run_id, request.run_id),
                     ("workflow_id", existing.workflow_id, request.workflow_id),
                     ("suspended_node", existing.suspended_node, request.suspended_node),
-                    ("policy", existing.policy, request.policy),
+                    ("policy", declared_policy, request.policy),
                     ("definition_digest", existing.definition_digest, request.definition_digest),
                     ("snapshot", stored_snapshot, request.snapshot_json),
                     ("definition", stored_definition, request.definition_json),

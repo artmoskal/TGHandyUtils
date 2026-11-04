@@ -23,7 +23,367 @@ from ai_workflow_engine.waits import WAIT_STATUSES, wait_policy_from
 pytestmark = pytest.mark.unit
 
 
+def test_recovery_policy_explicit_unbounded_declaration():
+    policy = DurableWaitPolicy(timeout_s=60, max_resume_attempts=None)
+    assert policy.max_resume_attempts is None
+    assert DurableWaitPolicy.model_validate_json(policy.model_dump_json()) == policy
+
+
+async def test_recovery_policy_public_amendment_keeps_attempts_and_fences_old_claim():
+    from datetime import timedelta
+
+    now = [_clock()()]
+    engine, coordinator = _delivery_engine(clock=lambda: now[0])
+    first = await engine.run("durable_flow", {})
+    handle = first.wait_handle
+    event = WaitEvent(kind="signal", event_id="same-accepted-event", payload="approved")
+    for attempt in (1, 2):
+        claimed = await coordinator.claim_event(
+            handle.wait_id, event, registration_id=handle.registration_id,
+            lease_until=now[0] + timedelta(seconds=60))
+        assert claimed.kind == "claimed" and claimed.record.resume_attempts == attempt
+        now[0] += timedelta(seconds=61)
+
+    before = await coordinator.get(handle.wait_id)
+    command = dict(command_id="unrestrict-recovery", expected_version=before.version,
+                   expected_max_resume_attempts=3, new_max_resume_attempts=None,
+                   reason="Explicitly remove the recovery ceiling")
+    amended = await engine.amend_wait_recovery_policy(handle, amendment=command)
+    assert amended.resume_attempts == 2 and amended.policy.max_resume_attempts is None
+    assert amended.version == before.version + 1 and len(amended.recovery_policy_changes) == 1
+    assert amended.status == before.status and amended.deadline_at == before.deadline_at
+    assert await engine.amend_wait_recovery_policy(handle, amendment=command) == amended
+    with pytest.raises(ValueError, match="stale claimant"):
+        await coordinator.complete(handle.wait_id, claimed.claim, resolution_kind="signal")
+    for attempt in range(3, 8):
+        claimed = await coordinator.claim_event(
+            handle.wait_id, event, registration_id=handle.registration_id,
+            lease_until=now[0] + timedelta(seconds=60))
+        assert claimed.kind == "claimed" and claimed.record.resume_attempts == attempt
+        now[0] += timedelta(seconds=61)
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_recovery_policy_opt_in_adapter_conformance(tmp_path, adapter):
+    from ai_workflow_engine import FileWaitCoordinator, InMemoryWaitCoordinator
+    from ai_workflow_engine.testing import run_wait_recovery_policy_conformance
+
+    clock, state = _clock(), {}
+    def make():
+        return (FileWaitCoordinator(tmp_path, clock=clock) if adapter == "file"
+                else InMemoryWaitCoordinator(clock=clock, shared_state=state))
+    await run_wait_recovery_policy_conformance(make, reconnect=make, clock=clock)
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_recovery_policy_explicit_unbounded_public_delivery(tmp_path, adapter):
+    from ai_workflow_engine import FileWaitCoordinator, InMemoryWaitCoordinator
+    coordinator = FileWaitCoordinator(tmp_path, clock=_clock()) if adapter == "file" else InMemoryWaitCoordinator(clock=_clock())
+    engine, _ = _delivery_engine(coordinator=coordinator, policy=DurableWaitPolicy(timeout_s=60, max_resume_attempts=None))
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    record = await coordinator.get(handle.wait_id)
+    assert record.policy.max_resume_attempts is None and record.recovery_policy_changes == []
+    result = await engine.deliver_wait_event(handle, WaitEvent(kind="signal", event_id="unbounded", payload="yes"))
+    assert result.kind == "executed" and result.run_result.status == "completed"
+
+
+@pytest.mark.parametrize("value", [True, "3", 3.0, 0, -1])
+def test_recovery_policy_limits_are_strict(value):
+    from ai_workflow_engine import WaitRecoveryPolicyAmendment
+
+    with pytest.raises(ValueError):
+        DurableWaitPolicy(timeout_s=60, max_resume_attempts=value)
+    for field in ("expected_max_resume_attempts", "new_max_resume_attempts"):
+        command = dict(command_id="strict", expected_version=1,
+                       expected_max_resume_attempts=3, new_max_resume_attempts=4, reason="explicit")
+        command[field] = value
+        with pytest.raises(ValueError):
+            WaitRecoveryPolicyAmendment(**command)
+
+
+@pytest.mark.parametrize("old,new", [(3, 3), (3, 2), (None, 4), (None, None)])
+def test_recovery_policy_command_only_widens(old, new):
+    from ai_workflow_engine import WaitRecoveryPolicyAmendment
+
+    with pytest.raises(ValueError, match="widen"):
+        WaitRecoveryPolicyAmendment(command_id="invalid", expected_version=1,
+            expected_max_resume_attempts=old, new_max_resume_attempts=new, reason="explicit")
+
+
 # ------------------------------------------------------------------ W1.1 model contract
+
+
+async def test_recovery_policy_unsupported_adapter_refuses_before_register_or_abort():
+    from ai_workflow_engine import InMemoryWaitCoordinator
+
+    class FiniteAdapter(InMemoryWaitCoordinator):
+        amend_recovery_policy = None
+        registered = aborted = 0
+
+        async def register(self, *args, **kwargs):
+            self.registered += 1
+            return await super().register(*args, **kwargs)
+
+        async def abort_registration(self, *args, **kwargs):
+            self.aborted += 1
+            return await super().abort_registration(*args, **kwargs)
+
+    coordinator = FiniteAdapter(clock=_clock())
+    engine, _ = _delivery_engine(coordinator=coordinator,
+                                policy=DurableWaitPolicy(timeout_s=60, max_resume_attempts=None))
+    refused = await engine.run("durable_flow", {})
+    assert refused.status == "failed" and "amend_recovery_policy" in refused.error
+    assert refused.wait_handle is None and refused.snapshot is None
+    assert coordinator.registered == coordinator.aborted == 0
+    finite, _ = _delivery_engine(coordinator=coordinator)
+    waiting = await finite.run("durable_flow", {})
+    result = await finite.deliver_wait_event(waiting.wait_handle,
+        WaitEvent(kind="signal", event_id="finite-still-works", payload="yes"))
+    assert result.kind == "executed" and result.run_result.status == "completed"
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_recovery_policy_pending_registration_reuse_preserves_original_declaration(tmp_path, adapter):
+    from ai_workflow_engine import FileWaitCoordinator, InMemoryWaitCoordinator, WorkflowGoal
+
+    clock = _clock()
+    coordinator = FileWaitCoordinator(tmp_path, clock=clock) if adapter == "file" else InMemoryWaitCoordinator(clock=clock)
+    engine, _ = _delivery_engine(coordinator=coordinator, clock=clock)
+    goal = WorkflowGoal(workflow_type="durable_flow", objective="same original run",
+                        goal_id="policy-goal", metadata={"run_id": "policy-reuse-run"})
+    first = await engine.run("durable_flow", {}, goal=goal)
+    handle = first.wait_handle
+    before = await coordinator.get(handle.wait_id)
+    wire = await coordinator.load_snapshot(handle.wait_id)
+    definition = await coordinator.load_definition(handle.wait_id)
+    amended = await engine.amend_wait_recovery_policy(handle, amendment=dict(
+        command_id="pending-widen", expected_version=before.version,
+        expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit"))
+    retry = await engine.run("durable_flow", {}, goal=goal)
+    assert retry.wait_handle == handle
+    assert await coordinator.get(handle.wait_id) == amended
+    assert await coordinator.load_snapshot(handle.wait_id) == wire
+    assert await coordinator.load_definition(handle.wait_id) == definition
+
+
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_recovery_policy_competing_changes_have_one_winner(tmp_path, adapter):
+    import asyncio
+    from ai_workflow_engine import FileWaitCoordinator, InMemoryWaitCoordinator
+
+    clock, state = _clock(), {}
+    def make():
+        return FileWaitCoordinator(tmp_path, clock=clock) if adapter == "file" else InMemoryWaitCoordinator(clock=clock, shared_state=state)
+    first = make()
+    engine, _ = _delivery_engine(coordinator=first, clock=clock)
+    waiting = await engine.run("durable_flow", {})
+    handle = waiting.wait_handle
+    record = await first.get(handle.wait_id)
+    commands = [dict(command_id=f"race-{n}", expected_version=record.version,
+        expected_max_resume_attempts=3, new_max_resume_attempts=limit, reason="explicit")
+        for n, limit in enumerate((5, None))]
+    async def amend(command):
+        other, _ = _delivery_engine(coordinator=make(), clock=clock)
+        return await other.amend_wait_recovery_policy(handle, amendment=command)
+    results = await asyncio.gather(*(amend(c) for c in commands), return_exceptions=True)
+    assert sum(isinstance(x, WaitRecord) for x in results) == 1
+    assert sum(isinstance(x, ValueError) for x in results) == 1
+    current = await first.get(handle.wait_id)
+    assert current.version == record.version + 1 and current.resume_attempts == 0
+    assert len(current.recovery_policy_changes) == 1
+
+
+@pytest.mark.parametrize("state", ["live", "missing-lease", "completed", "failed", "cancelled"])
+async def test_recovery_policy_ineligible_wait_is_unchanged(state):
+    from datetime import timedelta
+
+    backing = {}
+    engine, coordinator = _delivery_engine(backing)
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    claimed = await coordinator.claim_event(handle.wait_id, WaitEvent(kind="signal", event_id="e"),
+        registration_id=handle.registration_id, lease_until=_clock()() + timedelta(seconds=60))
+    if state == "missing-lease":
+        backing["leases"].pop(handle.wait_id)
+    elif state == "completed":
+        await coordinator.complete(handle.wait_id, claimed.claim, resolution_kind="signal")
+    elif state == "failed":
+        await coordinator.fail(handle.wait_id, claimed.claim, error="preserved failure")
+    elif state == "cancelled":
+        backing["leases"][handle.wait_id] = _clock()()
+        await coordinator.cancel(handle.wait_id, reason="explicit cancellation")
+    import copy
+    before = copy.deepcopy(backing)
+    record = await coordinator.get(handle.wait_id)
+    with pytest.raises(ValueError):
+        await engine.amend_wait_recovery_policy(handle, amendment=dict(command_id="refused",
+            expected_version=record.version, expected_max_resume_attempts=3,
+            new_max_resume_attempts=None, reason="explicit"))
+    assert backing == before
+
+
+async def test_recovery_policy_file_atomic_publication_and_progress_fence(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from ai_workflow_engine import FileWaitCoordinator, JsonlCheckpointStore, WorkflowCheckpoint
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+    import ai_workflow_engine.file_waits as file_waits
+
+    clock = _clock()
+    coordinator = FileWaitCoordinator(tmp_path, clock=clock)
+    engine, _ = _delivery_engine(coordinator=coordinator, clock=clock)
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    claimed = await coordinator.claim_event(handle.wait_id, WaitEvent(kind="signal", event_id="e"),
+        registration_id=handle.registration_id, lease_until=clock() - timedelta(seconds=1))
+    command = dict(command_id="atomic", expected_version=claimed.record.version,
+        expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit")
+    control_path = tmp_path / "coordinator.json"
+    before = control_path.read_bytes()
+    real_replace = file_waits.os.replace
+    with monkeypatch.context() as patch:
+        patch.setattr(file_waits.os, "replace", lambda *a: (_ for _ in ()).throw(OSError("before rename")))
+        with pytest.raises(OSError, match="before rename"):
+            await engine.amend_wait_recovery_policy(handle, amendment=command)
+    assert control_path.read_bytes() == before
+    with monkeypatch.context() as patch:
+        def committed_then_lost(*args):
+            real_replace(*args)
+            raise OSError("after rename")
+        patch.setattr(file_waits.os, "replace", committed_then_lost)
+        with pytest.raises(OSError, match="after rename"):
+            await engine.amend_wait_recovery_policy(handle, amendment=command)
+    cold = FileWaitCoordinator(tmp_path, clock=clock)
+    engine, _ = _delivery_engine(coordinator=cold, clock=clock)
+    saved = control_path.read_bytes()
+    current = await engine.amend_wait_recovery_policy(handle, amendment=command)
+    assert control_path.read_bytes() == saved and len(current.recovery_policy_changes) == 1
+    assert current.resume_attempts == 1 and current.policy.max_resume_attempts is None
+    raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    stale = WorkflowCheckpoint(workflow_id=handle.run_id, workflow_type=handle.workflow_id,
+        session_id="stale-policy-owner", step_index=0, status="running", data={"delivery": dict(wait_id=handle.wait_id,
+            event_id="e", wait_version=claimed.claim.wait_version)})
+    with pytest.raises(NativeProgressError, match="stale claimant"):
+        cold.checkpoint_store(raw).save(stale)
+    assert raw.latest(handle.run_id) is None
+
+
+async def test_recovery_policy_cold_claims_keep_counts_beyond_old_ceiling(tmp_path):
+    from pathlib import Path
+    import subprocess
+    import sys
+    from ai_workflow_engine import FileWaitCoordinator
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=_clock())
+    engine, _ = _delivery_engine(coordinator=coordinator, clock=_clock())
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    await engine.amend_wait_recovery_policy(handle, amendment=dict(command_id="cold-unbounded",
+        expected_version=1, expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit"))
+    script = '''import asyncio,json,sys
+from datetime import datetime,timezone
+from ai_workflow_engine import FileWaitCoordinator,WaitEvent,WaitHandle
+async def main():
+ now=datetime(2026,7,11,12,tzinfo=timezone.utc)
+ h=WaitHandle.model_validate_json(sys.argv[2]); c=FileWaitCoordinator(sys.argv[1],clock=lambda:now)
+ r=await c.claim_event(h.wait_id,WaitEvent(kind="signal",event_id="cold-event"),registration_id=h.registration_id,lease_until=now)
+ print(json.dumps({"kind":r.kind,"attempts":r.record.resume_attempts,"history":len(r.record.recovery_policy_changes)}))
+asyncio.run(main())
+'''
+    for attempt in range(1, 8):
+        child = subprocess.run([sys.executable, "-c", script, str(tmp_path), handle.model_dump_json()],
+                               capture_output=True, text=True, timeout=30)
+        assert child.returncode == 0, child.stdout + child.stderr
+        assert _json.loads(child.stdout) == {"kind": "claimed", "attempts": attempt, "history": 1}
+    assert (await FileWaitCoordinator(tmp_path, clock=_clock()).get(handle.wait_id)).resume_attempts == 7
+
+
+async def test_recovery_policy_file_distinct_process_amendments_have_one_winner(tmp_path):
+    import subprocess
+    import sys
+    from ai_workflow_engine import FileWaitCoordinator
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=_clock())
+    engine, _ = _delivery_engine(coordinator=coordinator, clock=_clock())
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    digest = engine.workflows[handle.workflow_id].definition_digest()
+    script = '''import asyncio,json,sys
+from datetime import datetime,timezone
+from ai_workflow_engine import FileWaitCoordinator,WaitHandle,WaitRecoveryPolicyAmendment
+async def main():
+ c=FileWaitCoordinator(sys.argv[1],clock=lambda:datetime(2026,7,11,12,tzinfo=timezone.utc))
+ h=WaitHandle.model_validate_json(sys.argv[2])
+ a=WaitRecoveryPolicyAmendment(command_id=sys.argv[4],expected_version=1,expected_max_resume_attempts=3,new_max_resume_attempts=None,reason="explicit")
+ try:r=await c.amend_recovery_policy(h,a,current_digest=sys.argv[3])
+ except ValueError:print("refused")
+ else:assert r.version==2 and r.resume_attempts==0; print("applied")
+asyncio.run(main())
+'''
+    children = [subprocess.Popen([sys.executable, "-c", script, str(tmp_path), handle.model_dump_json(), digest, f"race-{i}"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for i in range(2)]
+    outcomes = []
+    for child in children:
+        output, error = child.communicate(timeout=30)
+        assert child.returncode == 0, output + error
+        outcomes.append(output.strip())
+    assert sorted(outcomes) == ["applied", "refused"]
+    record = await coordinator.get(handle.wait_id)
+    assert len(record.recovery_policy_changes) == 1 and record.resume_attempts == 0
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "version", "limit", "attempts", "extra"])
+async def test_recovery_policy_history_revalidates_raw_storage(fault):
+    engine, coordinator = _delivery_engine()
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    first = await engine.amend_wait_recovery_policy(handle, amendment=dict(command_id="first",
+        expected_version=1, expected_max_resume_attempts=3, new_max_resume_attempts=5, reason="explicit"))
+    second = await engine.amend_wait_recovery_policy(handle, amendment=dict(command_id="second",
+        expected_version=first.version, expected_max_resume_attempts=5, new_max_resume_attempts=None, reason="explicit"))
+    raw = second.model_dump()
+    changes = raw["recovery_policy_changes"]
+    if fault == "duplicate": changes[1]["amendment"]["command_id"] = "first"
+    if fault == "version": changes[1]["amendment"]["expected_version"] = second.version
+    if fault == "limit": changes[1]["amendment"]["expected_max_resume_attempts"] = 4
+    if fault == "attempts": changes[0]["resume_attempts_at_change"] = 1
+    if fault == "extra": changes[0]["hidden"] = True
+    with pytest.raises(ValueError):
+        WaitRecord.model_validate(raw)
+
+
+async def test_recovery_policy_actual_v01217_unamended_reads_and_amended_refuses(tmp_path):
+    from pathlib import Path
+    import subprocess
+    import sys
+    from ai_workflow_engine import FileWaitCoordinator
+
+    wheel = Path(__file__).resolve().parents[3] / "infra/test-results/durable-continuation-20261016/release-published-v01217/ai_workflow_engine-0.12.17-py3-none-any.whl"
+    if not wheel.exists():
+        pytest.skip("actual immutable0.12.17 wheel unavailable")
+    import hashlib
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "c24f8b575b18baad2d4a565f16586a9565ca891c8b60db23b01e70092dc54345"
+    coordinator = FileWaitCoordinator(tmp_path, clock=_clock())
+    engine, _ = _delivery_engine(coordinator=coordinator, clock=_clock())
+    handle = (await engine.run("durable_flow", {})).wait_handle
+    script = '''import asyncio,sys
+sys.path.insert(0,sys.argv[1])
+import ai_workflow_engine
+from datetime import datetime,timezone
+from ai_workflow_engine import FileWaitCoordinator
+assert ai_workflow_engine.__version__ == "0.12.17"
+async def main():
+ c=FileWaitCoordinator(sys.argv[2],clock=lambda:datetime(2026,7,11,12,tzinfo=timezone.utc))
+ try:r=await c.get(sys.argv[3])
+ except ValueError:
+  assert sys.argv[4]=="refuse"; print("OLD_REFUSED")
+ else:
+  assert sys.argv[4]=="read" and r.policy.max_resume_attempts==3; print("OLD_READ")
+asyncio.run(main())
+'''
+    for state in ("read", "refuse"):
+        if state == "refuse":
+            await engine.amend_wait_recovery_policy(handle, amendment=dict(command_id="upgrade",
+                expected_version=1, expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit"))
+        before = (tmp_path / "coordinator.json").read_bytes()
+        child = subprocess.run([sys.executable, "-c", script, str(wheel), str(tmp_path), handle.wait_id, state],
+                               capture_output=True, text=True, timeout=30)
+        assert child.returncode == 0, child.stdout + child.stderr
+        assert (tmp_path / "coordinator.json").read_bytes() == before
 
 
 def test_wait_models_are_strict_and_round_trip():
@@ -1410,7 +1770,7 @@ async def test_duplicate_receipt_is_a_defensive_result():
 # ================================================== W3: delivery, leases, crash recovery
 
 
-def _delivery_engine(shared=None, *, clock=None, bundle_dir=None, gates=("gate",)):
+def _delivery_engine(shared=None, *, clock=None, bundle_dir=None, gates=("gate",), coordinator=None, policy=None):
     """Durable flow with a REAL post-wait step so deliveries continue the machine.
     ``bundle_dir`` turns on config-first observation (W4 segment tests); ``gates`` chains
     several durable human nodes so repeated waits inside ONE logical run are exercised."""
@@ -1420,7 +1780,7 @@ def _delivery_engine(shared=None, *, clock=None, bundle_dir=None, gates=("gate",
     from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
 
     clock = clock or _clock()
-    coordinator = InMemoryWaitCoordinator(clock=clock, shared_state=shared if shared is not None else {})
+    coordinator = coordinator if coordinator is not None else InMemoryWaitCoordinator(clock=clock, shared_state=shared if shared is not None else {})
 
     class Gate(_BM):
         status: str
@@ -1453,7 +1813,7 @@ def _delivery_engine(shared=None, *, clock=None, bundle_dir=None, gates=("gate",
     flow = WorkflowBuilder("durable_flow")
     for gate_node in gates:
         flow = flow.human(
-            gate_node, wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate"
+            gate_node, wait_policy=policy if policy is not None else DurableWaitPolicy(timeout_s=60), timeout_to="escalate"
         )
     builder.register_workflow(flow.step("finish").step("escalate").build())
     return builder.build(), coordinator

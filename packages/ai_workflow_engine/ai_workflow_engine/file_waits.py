@@ -25,6 +25,7 @@ from ai_workflow_engine.waits import (
     InMemoryWaitCoordinator, WaitClaim, WaitClaimOutcome, WaitEvent, WaitHealth,
     WaitReceipt, WaitRecord, WaitRegistrationAbortOutcome, WaitDeliveryCommit,
     WaitTerminalOutcome,
+    WaitHandle, WaitRecoveryPolicyAmendment,
     _validated_recovery_parent,
 )
 
@@ -167,7 +168,9 @@ class FileWaitCoordinator:
         # or identical registration may carry only its own exact strings here.
         state = {**state, "schema_version": "file-waits-v3"}
         state["records"] = {
-            key: record.model_dump(exclude={"time_recovery"} if record.time_recovery is None else set())
+            key: record.model_dump(exclude=(
+                ({"time_recovery"} if record.time_recovery is None else set())
+                | ({"recovery_policy_changes"} if not record.recovery_policy_changes else set())))
             for key, record in state["records"].items()
         }
         for table in ("snapshots", "definitions", "outcomes"):
@@ -220,8 +223,11 @@ class FileWaitCoordinator:
                     state["outcomes"][wait_id] = self._body(state, "outcomes", wait_id)
             reference = _FileWaitTransitions(self._values, clock=self._clock, shared_state=state)
             reference.adapter_id = self.adapter_id
+            prior_version = (state["records"][args[0].wait_id].version
+                             if operation == "amend_recovery_policy" and args[0].wait_id in state["records"] else None)
             result = await getattr(reference, operation)(*args, **kwargs)
             if (operation in {"register", "abort_registration", "complete", "fail", "cancel"} or recovery_created
+                    or operation == "amend_recovery_policy" and result.version != prior_version
                     or operation == "claim_event" and result.kind in {"claimed", "attempts_exhausted"}):
                 self._commit(reference._state)
             return result
@@ -269,6 +275,14 @@ class FileWaitCoordinator:
 
     async def claim_event(self, wait_id: str, event: WaitEvent, *, registration_id: str, lease_until: datetime) -> WaitClaimOutcome:
         return await self._call("claim_event", wait_id, event, registration_id=registration_id, lease_until=lease_until)
+
+    async def amend_recovery_policy(self, handle: WaitHandle, amendment: WaitRecoveryPolicyAmendment,
+                                    *, current_digest: str) -> WaitRecord:
+        from ai_workflow_engine.waits import _stored_model_data
+
+        handle = WaitHandle.model_validate(_stored_model_data(handle))
+        amendment = WaitRecoveryPolicyAmendment.model_validate(_stored_model_data(amendment))
+        return await self._call("amend_recovery_policy", handle, amendment, current_digest=current_digest)
 
     async def abort_registration(self, wait_id: str, *, expected_registration_id: str,
                                  expected_registration_attempt_id: str, expected_definition_digest: str,
@@ -320,6 +334,7 @@ class _ClaimFencedCheckpointStore:
                 claim = state["claims"].get(wait_id)
                 if (record is None or record.run_id != checkpoint.workflow_id
                         or record.status != "claimed" or claim is None
+                        or claim.wait_version != record.version
                         or claim.event_id != delivery.get("event_id")
                         or claim.wait_version != delivery.get("wait_version")):
                     raise NativeProgressError("stale claimant cannot commit native progress", reason="stale_claim")

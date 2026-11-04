@@ -304,9 +304,13 @@ class WorkflowEngine:
             current = self._resolve(current)
         current_digest = current.definition_digest() if current is not None else None
 
-        def preflight(snapshot_json, delivery):
+        async def preflight(delivery):
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
+            snapshot_json = await runtime.coordinator.load_snapshot(handle.wait_id)
+            await runtime.coordinator.load_definition(handle.wait_id)
+            if not snapshot_json:
+                return  # Preserve the claimed snapshot_missing terminal path.
             journal = CompiledProgressJournal(self.checkpoint_store)
             journal.preflight_accounting(
                 current, handle.run_id, delivery,
@@ -314,6 +318,7 @@ class WorkflowEngine:
                 acknowledgement=acknowledge_uncertainty,
             )
             snapshot = MachineSnapshot.model_validate_json(snapshot_json)
+            del snapshot_json  # The callback owns the wire, including its lifetime.
             limits = self._run_context_for(current, goal=snapshot.goal).limits
             proof = journal.prepare_recovery(current, snapshot, delivery)
             if proof is not None:
@@ -392,6 +397,42 @@ class WorkflowEngine:
 
         return await continue_time_exhausted(self, workflow_id, payload, goal=goal, execution=execution,
                                              amendment=amendment, acknowledge_uncertainty=acknowledge_uncertainty)
+
+    async def amend_wait_recovery_policy(self, target: Any, *, amendment: Any,
+                                          workflow_id: Optional[str] = None) -> Any:
+        """Widen a registered wait's attempt limit without claiming or executing it.
+
+        Target a full WaitHandle, or an exact TimeExhaustionAmendment plus its
+        workflow_id for an already-existing internal successor. Only call when
+        no claimant process is live: an expired lease is not proof of death.
+        Private coordinator ownership remains the caller-access boundary.
+        """
+        from pydantic import TypeAdapter
+        from ai_workflow_engine.wait_contract import WaitHandle, TimeExhaustionAmendment
+        from ai_workflow_engine.waits import (
+            WaitRecoveryPolicyAmendment, _stored_model_data, _require_recovery_policy_support,
+        )
+
+        target = TypeAdapter(WaitHandle | TimeExhaustionAmendment).validate_python(_stored_model_data(target))
+        amendment = WaitRecoveryPolicyAmendment.model_validate(_stored_model_data(amendment))
+        coordinator = self.wait_coordinator
+        operation = _require_recovery_policy_support(coordinator)
+        if isinstance(target, TimeExhaustionAmendment):
+            if not isinstance(workflow_id, str) or not workflow_id.strip():
+                raise ValueError("time-recovery policy target requires its registered workflow_id")
+            from ai_workflow_engine.time_recovery import _policy_target_handle
+
+            handle = await _policy_target_handle(coordinator, workflow_id, target)
+        else:
+            handle = target
+            if workflow_id is not None and workflow_id != handle.workflow_id:
+                raise ValueError("recovery policy target workflow differs")
+            workflow_id = handle.workflow_id
+        try:
+            definition = self._resolve(workflow_id)
+        except KeyError as error:
+            raise ValueError("recovery policy target requires its registered definition") from error
+        return await operation(handle, amendment, current_digest=definition.definition_digest())
 
     async def cancel_wait(self, wait_id: str, *, reason: str) -> Any:
         """R2/F9: product-driven terminal escape hatch for a pending or STALLED wait

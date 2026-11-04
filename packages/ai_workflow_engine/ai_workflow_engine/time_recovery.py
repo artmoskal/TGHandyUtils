@@ -16,7 +16,53 @@ from pydantic import TypeAdapter
 from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
 from ai_workflow_engine.models import WorkflowGoal, WorkflowUsageSummary
 from ai_workflow_engine.wait_contract import AccountingUncertainty, TerminalUsageUncertainty, TimeExhaustionAmendment, TimeExhaustionRecovery, WaitDeliveryOutcome, WaitHandle
-from ai_workflow_engine.waits import WAIT_RECORD_SCHEMA_VERSION, WaitEvent, WaitRecord, _stored_model_data, time_recovery_wait_id
+from ai_workflow_engine.waits import WAIT_RECORD_SCHEMA_VERSION, WaitEvent, WaitRecord, WaitReceipt, _stored_model_data, time_recovery_wait_id, _require_recovery_policy_support
+
+
+async def _existing_recovery_target(coordinator, source, command):
+    """Compact lookup shared by execution admission and policy-only amendment.
+
+    Execution's original request binding remains before this lookup.
+    """
+    source = WaitRecord.model_validate(_stored_model_data(source))
+    receipt = await coordinator.load_receipt(source.wait_id)
+    if receipt is None or source.status != "failed" or source.failure_kind != "resume_failed":
+        raise NativeProgressError("only proven terminal time exhaustion is recoverable", reason="ineligible_recovery")
+    receipt = WaitReceipt.model_validate(_stored_model_data(receipt))
+    if (receipt.wait_id != source.wait_id or receipt.accepted_deadline != source.deadline_at
+            or receipt.wait_version > source.version):
+        raise NativeProgressError("recovery source receipt binding changed", reason="ineligible_recovery")
+    target_id = time_recovery_wait_id(source.wait_id, receipt.registration_id, source.version)
+    child = await coordinator.get(target_id)
+    if child is not None:
+        child = WaitRecord.model_validate(_stored_model_data(child))
+        link = child.time_recovery
+        if (link is None or link.amendment != command
+                or link.source_registration_id != receipt.registration_id
+                or link.source_wait_version != source.version
+                or child.wait_id != target_id or child.run_id != source.run_id
+                or child.workflow_id != source.workflow_id or child.definition_digest != source.definition_digest):
+            raise NativeProgressError("source already has a different recovery command or lineage", reason="ineligible_recovery")
+    return receipt, target_id, child
+
+
+async def _policy_target_handle(coordinator, workflow_id, command):
+    source = await coordinator.get(command.source_wait_id)
+    if source is None:
+        raise NativeProgressError("unknown terminal source wait", reason="ineligible_recovery")
+    source = WaitRecord.model_validate(_stored_model_data(source))
+    if source.workflow_id != workflow_id:
+        raise NativeProgressError("recovery policy target workflow differs", reason="ineligible_recovery")
+    _source_receipt, _target_id, child = await _existing_recovery_target(coordinator, source, command)
+    if child is None:
+        raise NativeProgressError("recovery policy target child does not exist", reason="ineligible_recovery")
+    receipt = WaitReceipt.model_validate(_stored_model_data(await coordinator.load_receipt(child.wait_id)))
+    if (receipt.wait_id != child.wait_id or receipt.accepted_deadline != child.deadline_at
+            or receipt.wait_version > child.version):
+        raise NativeProgressError("recovery child receipt binding changed", reason="ineligible_recovery")
+    return WaitHandle(wait_id=child.wait_id, run_id=child.run_id, workflow_id=child.workflow_id,
+                      suspended_node=child.suspended_node, deadline_at=child.deadline_at,
+                      registration_id=receipt.registration_id, status=child.status)
 
 
 def _request_binding(journal, definition, source, payload, goal):
@@ -172,15 +218,11 @@ async def continue_time_exhausted(engine, workflow_id, payload, *, goal, executi
                                           explicit_bundle_run_id=source.run_id)
         journal = CompiledProgressJournal(engine.checkpoint_store)
         saved = _request_binding(journal, definition, source, payload, goal)
-        receipt = await runtime.coordinator.load_receipt(source.wait_id)
-        if receipt is None or source.status != "failed" or source.failure_kind != "resume_failed":
-            raise NativeProgressError("only proven terminal time exhaustion is recoverable", reason="ineligible_recovery")
-        target_id = time_recovery_wait_id(source.wait_id, receipt.registration_id, source.version)
-        child = await runtime.coordinator.get(target_id)
+        receipt, target_id, child = await _existing_recovery_target(runtime.coordinator, source, command)
+        if source.policy.max_resume_attempts is None:
+            _require_recovery_policy_support(runtime.coordinator)
         if child is not None:
             link = child.time_recovery
-            if link is None or link.amendment != command:
-                raise NativeProgressError("source already has a different recovery command", reason="ineligible_recovery")
         else:
             timeout = saved.data["limits"].get("timeout_s")
             elapsed = saved.data["machine"]["active_elapsed_s"]
@@ -227,6 +269,8 @@ async def continue_time_exhausted(engine, workflow_id, payload, *, goal, executi
             ) if total is not None)
             if exhausted:
                 raise NativeProgressError("original known spend/call ceiling exhausted", reason="ineligible_recovery")
+        if child.policy.max_resume_attempts is None:
+            _require_recovery_policy_support(runtime.coordinator)
         receipt = await runtime.coordinator.register_recovery(child, checkpoint_store=engine.checkpoint_store)
         # An identical concurrent command may have won with its own creation
         # timestamp/deadline. Deliver the ACCEPTED record, not our losing proposal.

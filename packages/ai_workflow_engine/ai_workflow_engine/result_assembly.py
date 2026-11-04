@@ -36,6 +36,7 @@ class RunResultAssembler:
         session: Optional[WorkflowRunSession] = None,
         *,
         child_trace: Optional[List[WorkflowTraceEvent]] = None,
+        durable_handle: Any = None,
     ) -> Any:
         node_results = list(final_state.get("node_results", []))
         status = derive_workflow_result_status(final_state)
@@ -58,7 +59,7 @@ class RunResultAssembler:
         else:
             error = None
         snapshot = None
-        if status == "requires_user_input":
+        if status == "requires_user_input" and durable_handle is None:
             suspended = next(
                 (
                     result.node_id
@@ -89,6 +90,7 @@ class RunResultAssembler:
                 else list(child_trace or [])
             ),
             snapshot=snapshot,
+            wait_handle=durable_handle,
         )
 
     def failed(self, definition: WorkflowDefinition, error: str) -> Any:

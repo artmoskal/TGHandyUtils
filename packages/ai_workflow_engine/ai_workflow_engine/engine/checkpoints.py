@@ -43,6 +43,18 @@ def _value_json(value: Any) -> bytes:
     return json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")
 
 
+def _value_chunks(value: Any) -> Iterator[str]:
+    # A registered wire is itself a JSON string. iterencode emits that entire
+    # escaped string at once; the same ASCII escaper is composable per code point.
+    if type(value) is str:
+        yield '"'
+        for offset in range(0, len(value), 64 * 1024):
+            yield json.encoder.encode_basestring_ascii(value[offset:offset + 64 * 1024])[1:-1]
+        yield '"'
+    else:
+        yield from _iter_strict_json_chunks(value)
+
+
 def _private_directory(path: Path) -> None:
     for component in reversed((path.absolute(), *path.absolute().parents)):
         if component.is_symlink():
@@ -94,7 +106,7 @@ class _ImmutableValues:
             with os.fdopen(fd, "wb") as output:
                 # Written chunks ARE the hashed chunks: no aggregate text/bytes
                 # buffer and no second encoding pass. Keep the existing wire.
-                for text in _iter_strict_json_chunks(value):
+                for text in _value_chunks(value):
                     encoded = text.encode("utf-8")
                     if output.write(encoded) != len(encoded):
                         raise OSError("short immutable value write; no manifest accepted")
@@ -107,13 +119,13 @@ class _ImmutableValues:
             if (namespace, digest) in self._written:
                 return digest  # Actual reads still verify every published byte.
             if path.exists() or path.is_symlink():
-                self.get(namespace, digest)  # Never silently repair an existing/corrupt value.
+                self._verify(namespace, digest)  # Never repair an existing/corrupt value.
                 self._written.add((namespace, digest))
                 return digest
             try:
                 os.link(temporary, path)  # Publish once, never replace another writer.
             except FileExistsError:
-                self.get(namespace, digest)
+                self._verify(namespace, digest)
             directory_fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 os.fsync(directory_fd)
@@ -123,6 +135,20 @@ class _ImmutableValues:
             os.unlink(temporary)
         self._written.add((namespace, digest))
         return digest
+
+    def _verify(self, namespace: str, digest: str) -> None:
+        # The newly encoded value already establishes valid JSON for this digest.
+        # Authenticate the existing bytes without decoding an unused second body.
+        path = self._path(namespace, digest)
+        if path.is_symlink():
+            raise ValueError("private native value refuses symlink")
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        hasher = hashlib.sha256()
+        with os.fdopen(fd, "rb") as source:
+            while chunk := source.read(64 * 1024):
+                hasher.update(chunk)
+        if hasher.hexdigest() != digest:
+            raise ValueError("immutable native value integrity mismatch")
 
     def get(self, namespace: str, digest: str) -> Any:
         path = self._path(namespace, digest)
@@ -568,6 +594,152 @@ class CompiledProgressJournal:
         self.validate_loaded_snapshot(definition, snapshot, saved)
         return saved, committed
 
+    def _visit_committed_slots(self, definition: Any, saved: WorkflowCheckpoint, *, wire: bool):
+        """Validate the existing packed layout one decoded body at a time.
+
+        The compact envelope runs the real snapshot validators. Every body then
+        passes through that same model with only its own slot populated. JSON
+        fragments come from Pydantic, including its coercion, Unicode and float
+        spelling; only the native container punctuation is assembled here.
+        """
+        from pydantic import TypeAdapter
+        from ai_workflow_engine.snapshot import MachineSnapshot
+
+        run_id = saved.workflow_id
+        packed = saved.data["machine"]
+        header = deepcopy(packed)
+        for field in ("payload", "goal", "run_context", "plan_artifact"):
+            reference = header.pop(field + "_ref")
+            header[field] = self._get(run_id, reference) if field in {"goal", "run_context"} else None
+        for field in ("node_inputs", "node_outputs"):
+            header[field] = {}
+        for field in ("node_results", "artifacts"):
+            header[field] = []
+        header["usage"] = dict(packed["usage"])
+        header["usage"].pop("event_refs")
+        header["usage"]["events"] = []
+        compact = MachineSnapshot.model_validate(header)
+        if compact.run_context.workflow_id != run_id:
+            raise ValueError("native progress run/input/definition/goal binding changed")
+        bindings = {
+            "definition_digest": definition.definition_digest(),
+            "goal_id": compact.goal.goal_id,
+            "goal_digest": self._digest(compact.goal.model_dump(mode="json")),
+        }
+        if wire and not _plain_native_state(compact):
+            assert_byte_safe(compact.model_dump(), mode="persist", path="durable_wait.snapshot")
+
+        def slot(field: str, value: Any) -> str | None:
+            model = MachineSnapshot.model_validate({**header, field: value})
+            input_slot = True
+            if (field == "payload" and "__input__" not in packed["node_outputs"]):
+                initial = model.payload
+            elif field == "node_outputs" and "__input__" in model.node_outputs:
+                initial = model.node_outputs["__input__"]
+            else:
+                input_slot = False
+            if input_slot:
+                bindings["input_digest"] = self._digest(json.loads(TypeAdapter(Any).dump_json(initial)))
+            if not wire:
+                return None
+            if not _plain_native_state(getattr(model, field)):
+                assert_byte_safe(model.model_dump(include={field}), mode="persist", path="durable_wait.snapshot")
+            # Include only a schema field, never a user key such as __all__.
+            text = model.model_dump_json(include={field})
+            return text[len(field) + 4:-1]  # {"<field>":<value>}
+
+        pieces = ["{"] if wire else None
+        for field in MachineSnapshot.model_fields:
+            if wire:
+                if len(pieces) > 1:
+                    pieces.append(",")
+                pieces.append('"' + field + '":')
+            if field in {"payload", "plan_artifact"}:
+                value = self._get(run_id, packed[field + "_ref"])
+                text = slot(field, value)
+                del value
+                if wire:
+                    pieces.append(text)
+            elif field in {"node_inputs", "node_outputs", "node_results", "artifacts"}:
+                mapping = field in {"node_inputs", "node_outputs"}
+                if wire:
+                    pieces.append("{" if mapping else "[")
+                entries = packed[field].items() if mapping else enumerate(packed[field])
+                first = True
+                for name, reference in entries:
+                    value = (self._unpack_result(run_id, reference) if field == "node_results"
+                             else self._get(run_id, reference))
+                    text = slot(field, {name: value} if mapping else [value])
+                    del value
+                    if wire:
+                        if not first:
+                            pieces.append(",")
+                        pieces.append(text[1:-1])
+                    del text
+                    first = False
+                if wire:
+                    pieces.append("}" if mapping else "]")
+            elif field == "usage":
+                if wire:
+                    pieces.append("{")
+                for index, (key, metadata) in enumerate(compact.usage.items()):
+                    if wire and index:
+                        pieces.append(",")
+                    if key != "events":
+                        text = slot(field, {key: metadata})
+                        if wire:
+                            pieces.append(text[1:-1])
+                        continue
+                    if wire:
+                        pieces.append('"events":[')
+                    for event_index, reference in enumerate(packed["usage"]["event_refs"]):
+                        value = self._get(run_id, reference)
+                        text = slot(field, {"events": [value]})
+                        del value
+                        if wire:
+                            if event_index:
+                                pieces.append(",")
+                            pieces.append(text[len('{"events":['):-2])
+                        del text
+                    if wire:
+                        pieces.append("]")
+                if wire:
+                    pieces.append("}")
+            elif wire:
+                text = compact.model_dump_json(include={field})
+                pieces.append(text[len(field) + 4:-1])
+        # The old loader also authenticated all accepted fanout bodies, even
+        # when the caller discarded the reconstructed progress. Retain that fence.
+        for entry in saved.data["fanout_progress"].values():
+            for value in entry["accepted"].values():
+                self._unpack_result(run_id, value)
+        if wire:
+            pieces.append("}")
+            result = "".join(pieces)
+            del pieces  # No fragment accumulator survives registration.
+        else:
+            result = None
+        return compact, bindings, result
+
+    def registration_wire(self, definition: Any, run_id: str, initial: Any, goal: Any):
+        """The exact committed wire, without constructing a discarded live machine."""
+        from pydantic import TypeAdapter
+        from ai_workflow_engine.models import WorkflowGoal
+
+        saved = self._manifest(run_id)
+        if saved is None:
+            raise ValueError("native progress record missing; refusing continuation")
+        goal = WorkflowGoal.model_validate(goal)
+        expected = {
+            "definition_digest": definition.definition_digest(),
+            "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
+            "goal_id": goal.goal_id,
+            "goal_digest": self._digest(goal.model_dump(mode="json")),
+        }
+        compact, committed, wire = self._visit_committed_slots(definition, saved, wire=True)
+        self._validate_bindings(definition, saved, [expected, committed])
+        return saved, compact, wire
+
     def validate_loaded_snapshot(self, definition: Any, snapshot: Any, saved: WorkflowCheckpoint,
                                  *, additional_snapshots: tuple[Any, ...] = ()) -> None:
         """Recheck fresh compact authority, never rematerialize the same bodies."""
@@ -783,14 +955,19 @@ class CompiledProgressJournal:
             # Typed callers own their entry. Builder releases a native-selected
             # entry via the split proof path; fresh registered-source callers
             # need just this one load/selection, not another preparation read.
-            loaded = self.load_snapshot(snapshot.run_context.workflow_id)
-            if loaded is None:
+            saved = self._manifest(snapshot.run_context.workflow_id)
+            if saved is None:
                 raise ValueError("native progress record missing; refusing continuation")
-            saved, recovered = loaded
-            self.validate_loaded_snapshot(definition, snapshot, saved, additional_snapshots=(recovered,))
             selected, link = self._native_selection(saved, delivery)
             if not selected:
+                _compact, committed, _wire = self._visit_committed_slots(definition, saved, wire=False)
+                if snapshot.run_context.workflow_id != saved.workflow_id:
+                    raise ValueError("native progress run/input/definition/goal binding changed")
+                self._validate_bindings(definition, saved, [self._snapshot_bindings(definition, snapshot), committed])
                 return self._validate_accounting(snapshot, limits, saved, delivery, acknowledgement)
+            loaded, recovered = self.load_snapshot(snapshot.run_context.workflow_id)
+            self._same_revision(saved, loaded)
+            self.validate_loaded_snapshot(definition, snapshot, loaded, additional_snapshots=(recovered,))
             return self._finish_recovery(saved, recovered, delivery, link, snapshot.durable_wait_id,
                                          limits, acknowledgement)
         except NativeProgressError:

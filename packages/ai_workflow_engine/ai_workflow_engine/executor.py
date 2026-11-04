@@ -460,12 +460,8 @@ class WorkflowExecutor:
             # The run raised: the bundle must still close, truthfully, as failed.
             session.close("failed")
             raise
-        envelope = self._results.envelope(definition, final_state, session=session)
-        if durable_handle is not None:
-            # handle-only public result for registered waits (C1): validated model_copy
-            envelope = envelope.model_copy(
-                update={"snapshot": None, "wait_handle": durable_handle}
-            )
+        envelope = self._results.envelope(
+            definition, final_state, session=session, durable_handle=durable_handle)
         if terminal_status is not None:
             envelope = await self._results.project_terminal_status(
                 session,
@@ -708,11 +704,8 @@ class WorkflowExecutor:
             # F8/R0: a raising resume must still finalize its bundle truthfully (run() parity).
             session.close("failed")
             raise
-        envelope = self._results.envelope(definition, final_state, session=session)
-        if durable_handle is not None:
-            envelope = envelope.model_copy(
-                update={"snapshot": None, "wait_handle": durable_handle}
-            )
+        envelope = self._results.envelope(
+            definition, final_state, session=session, durable_handle=durable_handle)
         return self._finalize_result(session, envelope)
 
     def _bind_or_validate_event_loop(self) -> None:

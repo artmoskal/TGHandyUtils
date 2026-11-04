@@ -22,7 +22,7 @@ import json
 import uuid
 from collections import deque
 from datetime import datetime, timezone
-from typing import Any, Dict, Literal, Optional, Protocol, Union, runtime_checkable
+from typing import Annotated, Any, Dict, Literal, Optional, Protocol, Union, runtime_checkable
 
 from pydantic import model_validator, AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
@@ -41,6 +41,8 @@ __all__ = [
     "WaitPolicy",
     "WaitEvent",
     "WaitRecord",
+    "WaitRecoveryPolicyAmendment",
+    "WaitRecoveryPolicyChange",
     "WaitReceipt",
     "WaitClaim",
     "WaitHandle",
@@ -94,6 +96,9 @@ class LocalWaitPolicy(BaseModel):
     mode: Literal["local"] = "local"
 
 
+_AttemptLimit = Annotated[int, Field(strict=True, ge=1)] | None
+
+
 class DurableWaitPolicy(BaseModel):
     """Registered durable wait: finite timeout + declared timeout route are MANDATORY."""
 
@@ -101,7 +106,7 @@ class DurableWaitPolicy(BaseModel):
 
     mode: Literal["durable"] = "durable"
     timeout_s: float
-    max_resume_attempts: int = Field(default=3, ge=1)
+    max_resume_attempts: _AttemptLimit = 3
     # correlation keys the product's signal ingress must echo (values are product-owned)
     signal_correlation: Dict[str, str] = Field(default_factory=dict)
 
@@ -113,6 +118,51 @@ class DurableWaitPolicy(BaseModel):
         if not math.isfinite(value) or value <= 0:
             raise ValueError(f"durable wait timeout_s must be a finite positive number, got {value}")
         return value
+
+
+class WaitRecoveryPolicyAmendment(BaseModel):
+    """Explicit widening of one registration's recovery policy, never a retry command."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    command_id: str = Field(min_length=1)
+    expected_version: int = Field(strict=True, ge=1)
+    expected_max_resume_attempts: _AttemptLimit
+    new_max_resume_attempts: _AttemptLimit
+    reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("command_id", "reason")
+    @classmethod
+    def _nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("policy amendment command_id/reason must not be blank")
+        return value
+
+    @model_validator(mode="after")
+    def _widens_only(self):
+        old, new = self.expected_max_resume_attempts, self.new_max_resume_attempts
+        if old is None or new is not None and new <= old:
+            raise ValueError("recovery policy amendment must widen a finite attempt limit")
+        return self
+
+
+class WaitRecoveryPolicyChange(BaseModel):
+    """Accepted policy command and its retained application facts."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    amendment: WaitRecoveryPolicyAmendment
+    applied_at: AwareDatetime
+    resume_attempts_at_change: int = Field(strict=True, ge=0)
+
+
+def _require_recovery_policy_support(coordinator: Any) -> Any:
+    import inspect
+
+    method = getattr(coordinator, "amend_recovery_policy", None)
+    if method is None or not inspect.iscoroutinefunction(inspect.unwrap(method)):
+        raise TypeError("unbounded recovery requires async coordinator.amend_recovery_policy")
+    return method
 
 
 WaitPolicy = Union[LocalWaitPolicy, DurableWaitPolicy]
@@ -211,6 +261,7 @@ class WaitRecord(BaseModel):
     # Non-null ONLY on an explicit terminal-time successor. Historical readers
     # fail closed rather than silently resuming the original entry snapshot.
     time_recovery: Optional[TimeExhaustionRecovery] = None
+    recovery_policy_changes: list[WaitRecoveryPolicyChange] = Field(default_factory=list)
 
     @field_validator("definition_digest", "registration_attempt_id")
     @classmethod
@@ -245,6 +296,27 @@ class WaitRecord(BaseModel):
         from ai_workflow_engine.correlation import validate_optional_correlation
 
         return validate_optional_correlation(value)
+
+    @model_validator(mode="after")
+    def _policy_history(self):
+        commands = set()
+        previous = None
+        for change in self.recovery_policy_changes:
+            command = change.amendment
+            if (command.command_id in commands or command.expected_version >= self.version
+                    or change.resume_attempts_at_change > self.resume_attempts):
+                raise ValueError("recovery policy history identity/version/attempts mismatch")
+            if previous is not None and (
+                command.expected_version <= previous.amendment.expected_version
+                or command.expected_max_resume_attempts != previous.amendment.new_max_resume_attempts
+                or change.resume_attempts_at_change < previous.resume_attempts_at_change
+            ):
+                raise ValueError("recovery policy history is not a monotonic contiguous limit chain")
+            commands.add(command.command_id)
+            previous = change
+        if previous is not None and previous.amendment.new_max_resume_attempts != self.policy.max_resume_attempts:
+            raise ValueError("recovery policy history differs from the effective limit")
+        return self
 
 
 class WaitReceipt(BaseModel):
@@ -688,6 +760,54 @@ class InMemoryWaitCoordinator:
             self._registration_attempts[record.wait_id] = {record.registration_attempt_id}
             return child_receipt.model_copy(deep=True)
 
+    async def amend_recovery_policy(
+        self, handle: WaitHandle, amendment: WaitRecoveryPolicyAmendment, *, current_digest: str
+    ) -> WaitRecord:
+        """Amend only a settled claimant's policy; expiry alone does not prove process death."""
+        handle = WaitHandle.model_validate(_stored_model_data(handle))
+        amendment = WaitRecoveryPolicyAmendment.model_validate(_stored_model_data(amendment))
+        async with self._lock:
+            stored = self._records.get(handle.wait_id)
+            if stored is None:
+                raise ValueError("unknown recovery policy target")
+            record = WaitRecord.model_validate(_stored_model_data(stored))
+            receipt = WaitReceipt.model_validate(_stored_model_data(self._receipts.get(handle.wait_id)))
+            if (receipt.wait_id != record.wait_id or receipt.registration_id != handle.registration_id
+                    or receipt.accepted_deadline != record.deadline_at
+                    or receipt.wait_version > record.version
+                    or any(getattr(handle, key) != getattr(record, key)
+                           for key in ("wait_id", "run_id", "workflow_id", "suspended_node", "deadline_at"))
+                    or current_digest != record.definition_digest):
+                raise ValueError("recovery policy target registration/definition binding mismatch")
+            if record.time_recovery is not None:
+                _validated_recovery_parent(self._state, record)
+            for change in record.recovery_policy_changes:
+                if change.amendment.command_id == amendment.command_id:
+                    if change.amendment != amendment:
+                        raise ValueError("recovery policy command id reused with different content")
+                    return record.model_copy(deep=True)
+            if record.status not in {"pending", "claimed"}:
+                raise ValueError("terminal recovery policy cannot be amended")
+            if record.status == "claimed":
+                lease = self._leases.get(record.wait_id)
+                if lease is None or lease > self._clock():
+                    raise ValueError("recovery policy requires a known expired lease and no live claimant process")
+            if (record.version != amendment.expected_version
+                    or record.policy.max_resume_attempts != amendment.expected_max_resume_attempts):
+                raise ValueError("recovery policy expected version/limit changed")
+            candidate = WaitRecord.model_validate({
+                **_stored_model_data(record),
+                "version": record.version + 1,
+                "policy": {**record.policy.model_dump(), "max_resume_attempts": amendment.new_max_resume_attempts},
+                "recovery_policy_changes": [
+                    *[_stored_model_data(item) for item in record.recovery_policy_changes],
+                    dict(amendment=_stored_model_data(amendment), applied_at=self._clock(),
+                         resume_attempts_at_change=record.resume_attempts),
+                ],
+            })
+            self._records[record.wait_id] = candidate
+            return candidate.model_copy(deep=True)
+
     async def claim_event(
         self, wait_id: str, event: WaitEvent, *, registration_id: str, lease_until: Any
     ) -> WaitClaimOutcome:
@@ -753,7 +873,8 @@ class InMemoryWaitCoordinator:
                 if accepted is not None and accepted != event.event_id:
                     return WaitClaimOutcome(kind="not_accepted", record=record.model_copy(deep=True))
                 # lease expired, same accepted event: reclaim (crash recovery) — bounded below
-            if record.resume_attempts >= record.policy.max_resume_attempts:
+            if (record.policy.max_resume_attempts is not None
+                    and record.resume_attempts >= record.policy.max_resume_attempts):
                 failed = WaitRecord.model_validate(
                     {
                         **_stored_model_data(record),
@@ -937,6 +1058,7 @@ class InMemoryWaitCoordinator:
                 or stored_claim is None
                 or stored_claim.event_id != claim.event_id
                 or stored_claim.wait_version != claim.wait_version
+                or stored_claim.wait_version != record.version
             ):
                 raise ValueError(
                     f"stale claimant: claim token does not own wait {wait_id!r} (CAS "

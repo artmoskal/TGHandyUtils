@@ -14,6 +14,7 @@ Public surface (documented in the consumer handoffs as
 from ai_workflow_engine.testing.wait_contract import (
     run_wait_integrity_conformance,
     run_wait_registration_conformance,
+    run_wait_recovery_policy_conformance,
 )
 
-__all__ = ["run_wait_integrity_conformance", "run_wait_registration_conformance"]
+__all__ = ["run_wait_integrity_conformance", "run_wait_registration_conformance", "run_wait_recovery_policy_conformance"]

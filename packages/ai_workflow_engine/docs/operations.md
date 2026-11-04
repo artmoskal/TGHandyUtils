@@ -120,11 +120,67 @@ engine suspension
   than report clean cancellation/failure.
 - Seal the durable snapshot against direct `resume` bypass.
 - Deduplicate accepted event identity and enforce one active lease claimant.
-- Bound recovery attempts and validate the stored machine digest.
+- Enforce the declared finite or explicitly unbounded recovery policy and validate the stored machine digest.
 - Atomically record the full public delivery result with the terminal transition; recover it and repair observation markers on redelivery.
 
 The guarantee is deduplicated acceptance plus one active claimant plus at-least-once recovery. It is
 not exactly-once business execution.
+
+### Explicit recovery-attempt policy
+
+`DurableWaitPolicy(timeout_s=600)` keeps the default three attempts. Declare
+`max_resume_attempts=None` to permit an unbounded number of explicit recovery claims;
+this does not start retries, extend time/spend limits or acknowledge unknown usage.
+Finite limits and command versions are strict positive integers: booleans, numeric
+strings and floats now refuse. Attempt counts continue increasing under either policy.
+
+An existing pending wait, or a claimed wait with a known expired lease, can have its
+finite limit raised or removed through the public engine door. First establish that
+the old claimant process has settled: lease expiry alone is not process-death proof.
+Use the actual saved full handle and current public coordinator status:
+
+```python
+from ai_workflow_engine import WaitRecoveryPolicyAmendment
+
+record = await coordinator.get(saved_handle.wait_id)
+changed = await engine.amend_wait_recovery_policy(
+    saved_handle,
+    amendment=WaitRecoveryPolicyAmendment(
+        command_id="operator-policy-change-1", expected_version=record.version,
+        expected_max_resume_attempts=record.policy.max_resume_attempts,
+        new_max_resume_attempts=None, reason="Explicitly remove the attempt ceiling",
+    ),
+)
+```
+
+For an internal time-recovery child whose handle was never exposed, pass the exact
+original `TimeExhaustionAmendment` as the target plus `workflow_id`. Find its current
+version/limit through `coordinator.stalled(now)`, matching that exact time command and
+run/workflow. Never construct a child handle, calculate its private ID or read/edit
+coordinator JSON. The policy door requires an existing child; it does not create,
+claim, restore or run one. An exposed chained wait uses its real full handle.
+
+The atomic operation authenticates registration and current definition, compares
+version/old limit, records the exact command/reason and increments version once.
+Counts, accepted event, lease, history, bodies, accounting and time limits stay intact.
+An identical command is idempotent even after completion; reuse with different content
+refuses. New amendments to terminal waits refuse. Old claims cannot publish progress
+or complete after amendment. An old uncertainty acknowledgement is also stale: obtain
+the fresh exact scope before separately consenting; refusal spends no attempt.
+A later time-recovery child inherits the parent's effective limit with its own empty
+policy-change history. Ordinary new wait declarations retain their own policy.
+
+Both built-in coordinators implement the optional async `amend_recovery_policy` port.
+Custom adapters opt in explicitly and run `run_wait_recovery_policy_conformance` in
+addition to ordinary conformance, including separate-process transaction tests.
+Without that port, an explicit `None` declaration refuses before registration or
+abort; finite waits still work. The base coordinator protocol is unchanged.
+
+Upgrade all readers/writers of the bound profile before amendment. File storage omits
+empty policy history, but engine0.12.17 refuses a history-bearing shared coordinator,
+including unrelated waits. Custom adapters persisting an empty history field can make
+old readers refuse even before amendment. There is no old-binary compatibility shim or
+manual reset. Qualify on an independent COPY namespace before changing a saved original.
 
 ### Explicit recovery after terminal run-time exhaustion
 
@@ -195,11 +251,26 @@ before materializing accepted-state graphs. Registered snapshot text and saved d
 integrity are still checked first. A strict refusal is not permission to execute: every
 passing request still validates the complete registered snapshot, its run/input/goal/
 definition bindings and a fresh current revision, both before and after claim. The typed
-registered entry is released before latest-state restoration; claimed delivery also releases
-its old wire text, and executor recovery restores only required progress bodies. Independent
-mutable slots and full public results are unchanged. Preflight retains one wire string;
-latest state, accepted fanout outputs and caller-owned input still consume memory. Synthetic
-producer measurements do not prove a particular retained application's memory fit.
+registered entry and its old wire text are released before latest-state restoration in both
+preflight and claimed delivery. A fresh wait authenticates and validates committed values one
+at a time instead of constructing a second complete machine to discard. Executor recovery
+restores only required progress bodies. Independent mutable slots and full public results
+are unchanged; these checks do not cache execution authority across claim.
+
+Durable registration uses the exact committed ordered text, including its captured active
+duration. It does not construct a discarded live snapshot or a second result snapshot after
+registration succeeds. Stored values cross the existing snapshot validators and Pydantic
+serializer one slot at a time; every referenced body, including accepted fanout outputs, is
+still authenticated. The file adapter writes a registered string in bounded escaped chunks
+and verifies an existing identical value by its bytes, without decoding an unused body.
+
+This removes avoidable overlaps, not the full-state memory requirement. The assembled wire
+and its fragments briefly coexist; Python string width depends on its widest character.
+The largest value, latest state, accepted fanout outputs, caller input and complete result
+normalization still consume memory. Re-registering an existing wait can also hold several
+copies of its text for exact comparison. Synthetic producer measurements do not prove a
+particular retained application's memory fit; qualify its complete recovery, result save,
+cold readback and next Continue on the intended installed release and execution envelope.
 
 **Rollout: upgrade every reader/writer of a shared profile before the first recovery request.**
 The descriptor-bearing registration is intentionally refused by engine 0.12.14. That old file

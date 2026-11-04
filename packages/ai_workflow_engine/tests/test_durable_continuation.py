@@ -48,8 +48,639 @@ pytestmark = pytest.mark.unit
 _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
 
 
+@pytest.mark.asyncio
+async def test_memory_correction_registration_and_envelope_do_not_build_discarded_snapshots(tmp_path, monkeypatch):
+    from ai_workflow_engine.suspension import SuspensionCoordinator
+
+    discarded = []
+    original = SuspensionCoordinator.build_snapshot
+
+    def observed(owner, *args, **kwargs):
+        # Read the caller's code, never f_locals (which can retain its bodies).
+        caller = sys._getframe(1).f_code.co_name
+        if caller in {"_register_durable_wait", "envelope"}:
+            discarded.append(caller)
+        return original(owner, *args, **kwargs)
+
+    monkeypatch.setattr(SuspensionCoordinator, "build_snapshot", observed)
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True)
+    delivered = await case.build().continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert delivered.kind == "executed" and delivered.run_result.status == "requires_user_input"
+    assert delivered.run_result.snapshot is None
+    assert delivered.run_result.wait_handle.suspended_node == "followup"
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    assert discarded == [], "native registration/durable envelope built snapshots that are discarded"
+
+
+@pytest.mark.asyncio
+async def test_memory_correction_fresh_wait_does_not_materialize_a_discarded_native_machine(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True)
+    paused = await case.build().continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert paused.run_result.status == "requires_user_input"
+    loads = []
+    load = CompiledProgressJournal.load_snapshot
+
+    def observed(journal, run_id):
+        loads.append(run_id)
+        return load(journal, run_id)
+
+    monkeypatch.setattr(CompiledProgressJournal, "load_snapshot", observed)
+    result = await case.build().deliver_wait_event(paused.run_result.wait_handle,
+        WaitEvent(kind="signal", event_id="next-wait", payload={"continue": True}))
+    assert result.kind == "executed" and result.run_result.status == "completed", result
+    assert result.run_result.output == {"units": [
+        {"id": item, "run_id": case.handle.run_id} for item in ("a", "b", "c")], "complete": True}
+    assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    assert loads == [], "fresh registered entry decoded a second whole machine only to discard it"
+
+
+def test_memory_correction_large_registered_string_has_bounded_write_chunks(tmp_path, monkeypatch):
+    from ai_workflow_engine.engine import checkpoints
+
+    value = ("plain\\\"\n" * 200_000) + "\u0100\U0001f642"
+    expected = checkpoints._value_json(value)
+    sizes = []
+    original = checkpoints.os.fdopen
+
+    class ObservedFile:
+        def __init__(self, wrapped):
+            self.wrapped = wrapped
+
+        def __enter__(self):
+            self.wrapped.__enter__()
+            return self
+
+        def __exit__(self, *args):
+            return self.wrapped.__exit__(*args)
+
+        def __getattr__(self, key):
+            return getattr(self.wrapped, key)
+
+        def write(self, data):
+            sizes.append(len(data))
+            return self.wrapped.write(data)
+
+    monkeypatch.setattr(checkpoints.os, "fdopen", lambda fd, mode, *a, **kw:
+        ObservedFile(original(fd, mode, *a, **kw)) if mode == "wb" else original(fd, mode, *a, **kw))
+    store = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    digest = store.put_value("string-run", value)
+    assert store._values._path("string-run", digest).read_bytes() == expected
+    assert store.load_value("string-run", digest) == value
+    assert sizes and max(sizes) <= 64 * 1024 * 12, "publication encoded a whole registered wire chunk"
+
+
+def test_memory_correction_cold_identical_put_verifies_without_decoding_unused_body(tmp_path, monkeypatch):
+    from ai_workflow_engine.engine import checkpoints
+
+    path = tmp_path / "progress.jsonl"
+    value = {"full": ["same-value"] * 30}
+    digest = JsonlCheckpointStore(path).put_value("reput-run", value)
+    cold = JsonlCheckpointStore(path)
+    reads = []
+    get = checkpoints._ImmutableValues.get
+
+    def observed(values, *args):
+        reads.append(args)
+        return get(values, *args)
+
+    monkeypatch.setattr(checkpoints._ImmutableValues, "get", observed)
+    assert cold.put_value("reput-run", value) == digest
+    assert reads == [], "idempotent publication decoded an existing body it discarded"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [
+    {}, {"ordered": ["ascii", "\"\\\n\u0000", "\u0100", "\U0001f642", -0.0, 1e-7, 1e20]},
+    {"tuple": (1, 2), "nan": float("nan")}, {"unpaired": "\ud800"},
+])
+async def test_memory_correction_committed_wire_is_exact_old_loader_text(tmp_path, monkeypatch, value):
+    from ai_workflow_engine.snapshot import MachineSnapshot
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    definition = case.engine._resolve("time-exhausted")
+    snapshot = case.snapshot.model_copy(update={
+        "payload": value, "plan_artifact": value, "artifacts": [value],
+        "node_inputs": {"first": value, "__all__": value, "last": {}},
+        "node_outputs": {**case.snapshot.node_outputs, "__all__": value},
+        # Real typed envelope order differs from the old loader's output-last order.
+        "node_results": [item.model_dump() for item in case.failed.run_result.node_results],
+        "usage": case.failed.run_result.usage.model_dump(),
+    })
+    store_path = tmp_path / "wire-oracle.jsonl"
+    journal = CompiledProgressJournal(JsonlCheckpointStore(store_path))
+    journal.record(definition, snapshot, position="after", fanout_progress=case.saved.data["fanout_progress"])
+    cold = CompiledProgressJournal(JsonlCheckpointStore(store_path))
+    saved, old = cold.load_snapshot(case.handle.run_id)
+    assert list(old.node_results[0])[-1] == "output"
+    assert list(old.usage)[-1] == "events"
+    try:
+        expected = old.model_dump_json()
+    except Exception as error:
+        with pytest.raises(type(error)):
+            cold.registration_wire(definition, case.handle.run_id, case.payload, case.goal)
+    else:
+        actual_saved, compact, actual = cold.registration_wire(
+            definition, case.handle.run_id, case.payload, case.goal)
+        assert actual == expected
+        assert actual_saved.metadata == saved.metadata
+        assert compact.node_outputs == {} and compact.node_results == []
+        restored = MachineSnapshot.model_validate_json(actual)
+        assert restored.model_dump() == old.model_dump()
+        assert list(restored.node_inputs) == ["first", "__all__", "last"]
+        restored.node_inputs["first"]["mutation"] = True
+        assert "mutation" not in restored.node_inputs["__all__"]
+        assert "mutation" not in cold.load_snapshot(case.handle.run_id)[1].node_inputs["first"]
+
+
+@pytest.mark.asyncio
+async def test_memory_correction_preflight_wire_is_dead_before_native_materialization(tmp_path, monkeypatch):
+    import tracemalloc
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch, state_bytes=256 * 1024)
+    load = FileWaitCoordinator.load_snapshot
+    materialize = CompiledProgressJournal.materialize_recovery
+    live_wire_bytes = []
+
+    async def observed_wire(coordinator, wait_id):
+        wire = await load(coordinator, wait_id)
+        return wire.encode("utf-8").decode("utf-8") if wire is not None else None
+
+    # A uniquely attributed real str allocation, not a weakrefable replacement,
+    # f_locals inspection or forced collection that could change the lifetime.
+    allocation_line = observed_wire.__code__.co_firstlineno + 2
+
+    def observed_materialization(journal, *args, **kwargs):
+        retained = sum(stat.size for stat in tracemalloc.take_snapshot().statistics("lineno")
+                       if stat.traceback[0].filename == __file__
+                       and stat.traceback[0].lineno == allocation_line)
+        live_wire_bytes.append(retained)
+        return materialize(journal, *args, **kwargs)
+
+    monkeypatch.setattr(FileWaitCoordinator, "load_snapshot", observed_wire)
+    monkeypatch.setattr(CompiledProgressJournal, "materialize_recovery", observed_materialization)
+    tracemalloc.start()
+    try:
+        result = await case.build().continue_time_exhausted(
+            "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    finally:
+        tracemalloc.stop()
+    assert result.kind == "executed" and result.run_result.status == "completed", result
+    assert len(live_wire_bytes) == 2
+    assert live_wire_bytes == [0, 0], "registered wire survived into latest-machine materialization"
+
+
+@pytest.mark.asyncio
+async def test_memory_correction_committed_slots_release_each_decoded_body(tmp_path, monkeypatch):
+    import weakref
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    definition = case.engine._resolve("time-exhausted")
+    value = {"memory_slot": True, "full": ["retained content"] * 20}
+    snapshot = case.snapshot.model_copy(update={
+        "payload": value, "plan_artifact": value, "artifacts": [value, value],
+        "node_inputs": {"one": value, "two": value},
+        "node_outputs": {**case.snapshot.node_outputs, "one": value, "two": value},
+    })
+    path = tmp_path / "slot-lifetimes.jsonl"
+    CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot, position="after")
+    references, prior_live = [], []
+    get = CompiledProgressJournal._get
+
+    class ObservedBody(dict):
+        pass
+
+    def observed(journal, *args):
+        value = get(journal, *args)
+        if isinstance(value, dict) and value.get("memory_slot") is True:
+            prior_live.append(sum(reference() is not None for reference in references))
+            value = ObservedBody(value)
+            references.append(weakref.ref(value))
+        return value
+
+    monkeypatch.setattr(CompiledProgressJournal, "_get", observed)
+    journal = CompiledProgressJournal(JsonlCheckpointStore(path))
+    _, compact, wire = journal.registration_wire(definition, case.handle.run_id, case.payload, case.goal)
+    assert len(references) == 8 and prior_live == [0] * 8
+    assert all(reference() is None for reference in references)
+    assert compact.payload is None
+    decoded = json.loads(wire)
+    assert decoded["node_inputs"]["one"] == decoded["node_outputs"]["two"] == value
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("native", [False, True])
+@pytest.mark.parametrize("fault", ["definition", "empty-wire"])
+async def test_memory_correction_preclaim_body_order_and_empty_wire_terminal_path(tmp_path, monkeypatch, native, fault):
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+    if native:
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+    builder.register_capability("gate", lambda context, payload: _Gate(status="pending", data=payload), kind="deterministic")
+    builder.register_capability("finish", lambda context, payload: payload, kind="deterministic")
+    builder.register_capability("expired", lambda context, payload: payload, kind="deterministic")
+    builder.register_workflow(WorkflowBuilder("body-order").wait(
+        "gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="expired",
+    ).step("finish").step("expired").build())
+    engine = builder.build()
+    first = await engine.run("body-order", {"full": "input"})
+    assert first.status == "requires_user_input", first
+    calls = []
+    load, definition, claim = coordinator.load_snapshot, coordinator.load_definition, coordinator.claim_event
+
+    async def snapshot_body(*args, **kwargs):
+        calls.append("snapshot")
+        return "" if fault == "empty-wire" else await load(*args, **kwargs)
+
+    async def definition_body(*args, **kwargs):
+        calls.append("definition")
+        if fault == "definition":
+            raise NativeProgressError("fixture definition read failed")
+        return await definition(*args, **kwargs)
+
+    async def claim_body(*args, **kwargs):
+        calls.append("claim")
+        return await claim(*args, **kwargs)
+
+    monkeypatch.setattr(coordinator, "load_snapshot", snapshot_body)
+    monkeypatch.setattr(coordinator, "load_definition", definition_body)
+    monkeypatch.setattr(coordinator, "claim_event", claim_body)
+    result = await engine.deliver_wait_event(first.wait_handle, WaitEvent(kind="signal", event_id="delivery"))
+    after = await coordinator.get(first.wait_handle.wait_id)
+    if fault == "definition":
+        assert calls == ["snapshot", "definition"]
+        assert result.retryable and after.status == "pending" and after.resume_attempts == 0
+    else:
+        assert calls == ["snapshot", "definition", "claim", "snapshot"]
+        assert after.status == "failed" and after.failure_kind == "snapshot_missing" and after.resume_attempts == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["fanout-only-body", "unknown-header", "revision-during-slots"])
+async def test_memory_correction_fresh_wait_slot_validation_refuses_before_claim(tmp_path, monkeypatch, fault):
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True)
+    paused = await case.build().continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    handle = paused.run_result.wait_handle
+    assert handle.suspended_node == "followup"
+    raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    journal = CompiledProgressJournal(raw)
+
+    def advance(mutator):
+        saved = raw.latest(handle.run_id)
+        data = saved.data
+        mutator(data)
+        raw.save(saved.model_copy(update={"step_index": saved.step_index + 1,
+            "metadata": {"previous_content_sha256": saved.metadata["content_sha256"],
+                         "content_sha256": journal._digest(data)}}))
+
+    if fault == "fanout-only-body":
+        reference = raw.put_value(handle.run_id, {"only_in_fanout": "authenticated separately"})
+        advance(lambda data: data["fanout_progress"]["units"]["accepted"]["0"].update(output_ref=reference))
+        raw._values._path(handle.run_id, reference).write_bytes(b"corrupt accepted body")
+    elif fault == "unknown-header":
+        advance(lambda data: data["machine"].update(unknown_snapshot_field=True))
+    else:
+        visit = CompiledProgressJournal._visit_committed_slots
+        changed = []
+
+        def racing(owner, *args, **kwargs):
+            result = visit(owner, *args, **kwargs)
+            if not changed:
+                changed.append(True)
+                advance(lambda data: data.update(race_marker="after-slots"))
+            return result
+
+        monkeypatch.setattr(CompiledProgressJournal, "_visit_committed_slots", racing)
+    control_before = (tmp_path / "coordinator.json").read_bytes()
+    calls_before = dict(case.calls)
+    result = await case.build().deliver_wait_event(handle,
+        WaitEvent(kind="signal", event_id="must-refuse-before-claim", payload={"continue": True}))
+    assert result.kind == "rejected" and result.refusal_reason == "progress_unavailable"
+    assert result.retryable and result.attempt == 0
+    assert (tmp_path / "coordinator.json").read_bytes() == control_before
+    assert case.calls == calls_before
+
+
+_MEMORY_COST_SAMPLER = r'''
+import json, pathlib, resource, sys, time
+resource.setrlimit(resource.RLIMIT_AS, (128*1024**2, 128*1024**2))
+root, pid = pathlib.Path(sys.argv[1]), sys.argv[2]
+cg = pathlib.Path('/sys/fs/cgroup')
+with (root/'samples.jsonl').open('w') as output:
+    for _ in range(2401):
+        phase = (root/'phase').read_text()
+        memory = dict(line.split() for line in (cg/'memory.stat').read_text().splitlines())
+        proc = {}
+        for line in pathlib.Path('/proc', pid, 'status').read_text().splitlines():
+            if line.startswith(('VmRSS:', 'VmHWM:', 'RssAnon:')):
+                key, value, _ = line.split(); proc[key[:-1]] = int(value)*1024
+        row = {'at':time.monotonic(), 'phase':phase, **proc,
+            'current':int((cg/'memory.current').read_text()),
+            'peak':int((cg/'memory.peak').read_text()),
+            'swap':int((cg/'memory.swap.current').read_text()),
+            'anon':int(memory['anon']), 'file':int(memory['file']),
+            'events':dict(line.split() for line in (cg/'memory.events').read_text().splitlines()),
+            'cpu':dict(line.split() for line in (cg/'cpu.stat').read_text().splitlines()),
+            'io':(cg/'io.stat').read_text()}
+        output.write(json.dumps(row)+'\n'); output.flush()
+        if phase == 'stop': break
+        time.sleep(.25)
+'''
+
+
+async def _measure_memory_publication_peak(tmp_path, state_mib, width):
+    """Instrument the real final join separately from untraced lifecycle cost."""
+    import tracemalloc
+
+    # The isolated child has no coverage tracer to displace. The parent remains
+    # under the canonical runner's normal coverage instrumentation.
+    with pytest.MonkeyPatch.context() as patch:
+        case = await _time_exhausted_case(tmp_path, patch)
+    definition = case.engine._resolve("time-exhausted")
+    value = {"body": "x" * (state_mib * 1024**2) + ("\U0001f642" if width == "astral" else "")}
+    snapshot = case.snapshot.model_copy(update={
+        "payload": value, "plan_artifact": value, "artifacts": [value],
+        "node_inputs": {"one": value, "two": value},
+        "node_outputs": {**case.snapshot.node_outputs, "one": value, "two": value},
+    })
+    journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "publication.jsonl"))
+    journal.record(definition, snapshot, position="after")
+    del snapshot, value
+    method = CompiledProgressJournal._visit_committed_slots
+    lines, first = inspect.getsourcelines(method)
+    join_line = first + next(i for i, line in enumerate(lines) if 'result = "".join(pieces)' in line)
+    drop_line = first + next(i for i, line in enumerate(lines) if "del pieces" in line)
+    return_line = first + next(i for i, line in enumerate(lines) if "return compact, bindings, result" in line)
+    measured = {}
+
+    def trace(frame, event, arg):
+        if frame.f_code is not method.__code__:
+            return None
+        if event == "line" and frame.f_lineno in {join_line, drop_line, return_line}:
+            # No frame locals or body references are captured. The readings
+            # distinguish the live accumulator, coexistence and its release.
+            measured[frame.f_lineno] = tracemalloc.get_traced_memory()
+            if frame.f_lineno == join_line:
+                tracemalloc.reset_peak()
+        return trace
+
+    assert sys.gettrace() is None and not tracemalloc.is_tracing()
+    tracemalloc.start()
+    sys.settrace(trace)
+    try:
+        _, _, wire = journal.registration_wire(definition, case.handle.run_id, case.payload, case.goal)
+    finally:
+        sys.settrace(None)
+        tracemalloc.stop()
+    assert set(measured) == {join_line, drop_line, return_line}
+    before, during, after = (measured[line] for line in (join_line, drop_line, return_line))
+    wire_bytes = sys.getsizeof(wire)
+    assert during[0] - before[0] >= wire_bytes
+    assert during[0] - after[0] >= state_mib * 1024**2
+    assert wire == journal.load_snapshot(case.handle.run_id)[1].model_dump_json()
+    report = {"state_mib": state_mib, "width": width, "instrumented": True,
+              "wire_python_bytes": wire_bytes, "wire_utf8_bytes": len(wire.encode()),
+              "before_join_current_peak": before, "accumulator_and_wire_current_peak": during,
+              "after_accumulator_release_current_peak": after}
+    return report
+
+
+@pytest.mark.parametrize("state_mib", [1, 4])
+@pytest.mark.parametrize("width", ["ascii", "astral"])
+def test_memory_correction_publication_peak(tmp_path, request, state_mib, width):
+    if not any("test_memory_correction_publication_peak" in str(arg)
+               for arg in request.config.invocation_params.args):
+        pytest.skip("select this allocation measurement through ./test.sh")
+    script = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(sys.argv[4], sys.argv[1])
+fixture = importlib.util.module_from_spec(spec); sys.modules[spec.name] = fixture; spec.loader.exec_module(fixture)
+print('PUBLICATION=' + json.dumps(asyncio.run(fixture._measure_memory_publication_peak(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[5]))))
+'''
+    run = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve()),
+        str(tmp_path), str(state_mib), __name__, width], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-8000:]
+    report = json.loads(next(line[12:] for line in run.stdout.splitlines() if line.startswith("PUBLICATION=")))
+    repo = Path(__file__).resolve().parents[3]
+    destination = repo / "infra/test-results/memory-correction-publication"
+    destination.mkdir(parents=True, exist_ok=True)
+    import tempfile
+    with tempfile.NamedTemporaryFile(mode="w", prefix=f"{width}-{state_mib}-", suffix=".json",
+                                     dir=destination, delete=False) as output:
+        json.dump(report, output, indent=2)
+
+
+async def _memory_composed_cost(root, state_mib, width, mode):
+    """One fresh process, real public File path, content-free scalar evidence."""
+    from contextlib import contextmanager
+    import time
+    from ai_workflow_engine.engine.capabilities import CapabilityRuntime
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+    from ai_workflow_engine.wait_runtime import DurableWaitRuntime
+
+    patch = pytest.MonkeyPatch()
+    telemetry = root / ("telemetry-" + mode)
+    telemetry.mkdir()
+    phase_file = telemetry / "phase"
+    phase_file.write_text("setup")
+    sampler = subprocess.Popen([sys.executable, "-c", _MEMORY_COST_SAMPLER, str(telemetry), str(os.getpid())],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    report, operations, wires = {}, Counter(), []
+    put, get = _ImmutableValues.put, _ImmutableValues.get
+    verify = getattr(_ImmutableValues, "_verify", None)
+    register = DurableWaitRuntime.register_suspension
+
+    def observed_put(owner, namespace, value):
+        digest = put(owner, namespace, value)
+        operations["puts"] += 1
+        # put writes the complete encoded body even on an identical cold re-put.
+        operations["put_bytes"] += owner._path(namespace, digest).stat().st_size
+        return digest
+
+    def observed_get(owner, namespace, digest):
+        operations["reads"] += 1
+        operations["decoded_reads"] += 1
+        operations["read_bytes"] += owner._path(namespace, digest).stat().st_size
+        return get(owner, namespace, digest)
+
+    def observed_verify(owner, namespace, digest):
+        operations["reads"] += 1
+        operations["verify_reads"] += 1
+        operations["read_bytes"] += owner._path(namespace, digest).stat().st_size
+        return verify(owner, namespace, digest)
+
+    async def observed_registration(runtime, request):
+        wire = request.snapshot_json
+        wires.append({"chars": len(wire), "python_bytes": sys.getsizeof(wire),
+                      "utf8_bytes": sum(len(wire[i:i + 65536].encode("utf-8"))
+                                        for i in range(0, len(wire), 65536))})
+        return await register(runtime, request)
+
+    def disk_bytes():
+        return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
+
+    @contextmanager
+    def phase(name):
+        temporary = telemetry / "phase-next"
+        temporary.write_text(name)
+        temporary.replace(phase_file)
+        before = dict(operations)
+        wall, cpu, disk = time.monotonic(), time.process_time(), disk_bytes()
+        try:
+            yield
+        finally:
+            report[name] = {"wall_s": time.monotonic() - wall, "cpu_s": time.process_time() - cpu,
+                            "disk_before": disk, "disk_after": disk_bytes(),
+                            "operations": {key: value - before.get(key, 0) for key, value in operations.items()}}
+
+    patch.setattr(_ImmutableValues, "put", observed_put)
+    patch.setattr(_ImmutableValues, "get", observed_get)
+    if verify is not None:
+        patch.setattr(_ImmutableValues, "_verify", observed_verify)
+    patch.setattr(DurableWaitRuntime, "register_suspension", observed_registration)
+    try:
+        with phase("setup"):
+            case = await _time_exhausted_case(root, patch, prepared=mode == "execute", later_wait=True,
+                state_bytes=state_mib * 1024**2, state_tail="\U0001f642" if width == "astral" else "",
+                timed_cost_fixture=True)
+            if mode == "execute":
+                report["source_worker_calls"] = case.failed.run_result.usage.worker_call_count
+                del case.snapshot, case.saved, case.failed
+        if mode == "execute":
+            with phase("strict-refusal"):
+                refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+                    "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+                assert refused.refusal_reason == "accounting_unknown" and refused.attempt == 0
+                assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1})
+            with phase("recovery-repause-full-return"):
+                result = await case.build().continue_time_exhausted(
+                    "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+                assert result.kind == "executed" and result.run_result.status == "requires_user_input", result
+                assert result.run_result.snapshot is None
+                assert result.run_result.wait_handle.suspended_node == "followup"
+                assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+            with phase("full-result-equality-proof"):
+                full = result.run_result.model_dump_json()
+                evidence = {"sha256": hashlib.sha256(full.encode()).hexdigest(), "chars": len(full),
+                    "next_handle": result.run_result.wait_handle.model_dump(mode="json"),
+                    "node_results": len(result.run_result.node_results),
+                    "usage": result.run_result.usage.model_dump(mode="json"),
+                    "artifacts": len(result.run_result.artifacts), "trace_events": len(result.run_result.trace)}
+                (root / "full-result-proof.json").write_text(json.dumps(evidence))
+                del full, result
+        else:
+            evidence = json.loads((root / "full-result-proof.json").read_text())
+            with phase("cold-duplicate-full-readback"):
+                duplicate = await case.build().continue_time_exhausted(
+                    "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+                assert duplicate.kind == "duplicate" and duplicate.run_result.status == "requires_user_input"
+            with phase("cold-equality-proof"):
+                assert hashlib.sha256(duplicate.run_result.model_dump_json().encode()).hexdigest() == evidence["sha256"]
+                assert duplicate.run_result.usage.model_dump(mode="json") == evidence["usage"]
+                assert duplicate.run_result.wait_handle.model_dump(mode="json") == evidence["next_handle"]
+                assert len(duplicate.run_result.node_results) == evidence["node_results"]
+                assert len(duplicate.run_result.trace) == evidence["trace_events"]
+                del duplicate
+            invoked = []
+            invoke = CapabilityRuntime.invoke
+
+            async def before_pending_work(runtime, name, *args, **kwargs):
+                invoked.append(name)
+                assert name not in {"prepare", "collect", "done"}, "accepted work was replayed"
+                if name == "finish":
+                    raise RuntimeError("fixture: stopped before pending deterministic work")
+                return await invoke(runtime, name, *args, **kwargs)
+
+            patch.setattr(CapabilityRuntime, "invoke", before_pending_work)
+            with phase("fresh-wait-continue-to-dispatch-guard"):
+                with pytest.raises(RuntimeError, match="fixture: stopped before pending deterministic work"):
+                    await case.build().deliver_wait_event(WaitHandle.model_validate(evidence["next_handle"]),
+                        WaitEvent(kind="signal", event_id="memory-next-continue", payload={"continue": True}))
+                assert invoked.count("finish") == 1 and case.calls == Counter()
+        report["wire_sizes"] = wires
+        report["full_result"] = {key: evidence[key] for key in ("chars", "node_results", "trace_events", "artifacts")}
+        report["disk_bytes"] = disk_bytes()
+    finally:
+        patch.undo()
+        phase_file.write_text("stop")
+        try:
+            _, stderr = sampler.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            sampler.terminate()
+            _, stderr = sampler.communicate(timeout=5)
+            raise AssertionError("owned scalar sampler did not settle")
+        assert sampler.returncode == 0, stderr.decode()
+    rows = [json.loads(line) for line in (telemetry / "samples.jsonl").read_text().splitlines()]
+    assert len(rows) >= 2
+    max_gap = max(right["at"] - left["at"] for left, right in zip(rows, rows[1:]))
+    assert max_gap <= 1.0, max_gap
+    report["sampling"] = {"count": len(rows), "max_gap_s": max_gap,
+        "cgroup_peak_is_shared_monotonic": True,
+        "process_peak_rss": max(row["VmHWM"] for row in rows),
+        "peak_current": max(row["current"] for row in rows),
+        "peak_anon": max(row["anon"] for row in rows), "peak_swap": max(row["swap"] for row in rows)}
+    (telemetry / "result.json").write_text(json.dumps(report, indent=2))
+    return report
+
+
+@pytest.mark.parametrize("state_mib", [0, 8, 32])
+@pytest.mark.parametrize("width", ["ascii", "astral"])
+def test_memory_correction_composed_cost(tmp_path, request, state_mib, width):
+    import shutil
+
+    selected = any("test_memory_correction_composed_cost" in str(arg) for arg in request.config.invocation_params.args)
+    if not selected:
+        pytest.skip("select this bounded composed memory measurement through ./test.sh")
+    repo = Path(__file__).resolve().parents[3]
+    wheel = repo / "infra/test-results/durable-continuation-20261016/release-published-v01217/ai_workflow_engine-0.12.17-py3-none-any.whl"
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "c24f8b575b18baad2d4a565f16586a9565ca891c8b60db23b01e70092dc54345"
+    script = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+if sys.argv[1]: sys.path.insert(0, sys.argv[1])
+import ai_workflow_engine
+assert bool(sys.argv[1]) == ai_workflow_engine.__file__.startswith(sys.argv[1] or 'not-a-wheel')
+spec = importlib.util.spec_from_file_location(sys.argv[7], sys.argv[2])
+fixture = importlib.util.module_from_spec(spec); sys.modules[spec.name] = fixture; spec.loader.exec_module(fixture)
+print('MEMORY=' + json.dumps(asyncio.run(fixture._memory_composed_cost(Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6]))))
+'''
+    reports = {}
+    destination = repo / "infra/test-results/memory-correction-composed" / f"{width}-{state_mib}"
+    # Each gate retains its own evidence, including failed fixture controls.
+    import tempfile
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix=destination.name + "-", dir=destination.parent))
+    for name, archive in (("v01217", str(wheel)), ("candidate", "")):
+        root = tmp_path / name
+        root.mkdir()
+        reports[name] = {}
+        for mode in ("execute", "readback"):
+            run = subprocess.run([sys.executable, "-c", script, archive, str(Path(__file__).resolve()),
+                str(root), str(state_mib), width, mode, __name__], capture_output=True, text=True, timeout=480)
+            (destination / f"{name}-{mode}.log").write_text(run.stdout + run.stderr)
+            if (root / ("telemetry-" + mode)).exists():
+                shutil.copytree(root / ("telemetry-" + mode), destination / f"{name}-{mode}")
+            assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-8000:]
+            reports[name][mode] = json.loads(next(line[7:] for line in run.stdout.splitlines() if line.startswith("MEMORY=")))
+        # Generated bodies are disposable only AFTER both full lifecycle checks.
+        # Scalar evidence, logs and exact result digest remain in the gate output.
+        shutil.copy2(root / "full-result-proof.json", destination / (name + "-full-result-proof.json"))
+        shutil.rmtree(root)
+    (destination / "comparison.json").write_text(json.dumps(reports, indent=2))
+    for name in reports:
+        assert reports[name]["execute"]["full_result"] == reports[name]["readback"]["full_result"]
+    if state_mib:
+        assert reports["candidate"]["execute"]["sampling"]["process_peak_rss"] < reports["v01217"]["execute"]["sampling"]["process_peak_rss"], reports
+
+
 async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
-                               crash=None, observation=False, state_bytes=0):
+                               crash=None, observation=False, state_bytes=0, state_tail="",
+                               timed_cost_fixture=False, amend_initial_policy=False):
     """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
 
     The injected session clock consumes the total after the second acceptance.
@@ -60,9 +691,13 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     from ai_workflow_engine.run_session import WorkflowRunSession
     from types import SimpleNamespace
 
-    ticks = [0.0 if prepared else 2.0]
+    # Cost fixtures must reach the same committed cursor before the real wall
+    # failsafe fires. Large Unicode serialization can consume the ordinary 2s
+    # test budget even though the synthetic execution clock has not advanced.
+    initial_timeout = 30.0 if timed_cost_fixture else 2.0
+    ticks = [0.0 if prepared else initial_timeout]
     stopping = [prepared]
-    stop_index, clock_advance = [1], [2.0]
+    stop_index, clock_advance = [1], [initial_timeout]
     stop_node = ["units"]
     calls = Counter()
     work_keys = {}
@@ -128,6 +763,12 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
         return payload
 
     class InterruptedRegistration(FileWaitCoordinator):
+        async def claim_event(self, *args, **kwargs):
+            result = await super().claim_event(*args, **kwargs)
+            if crash == "claim" and result.kind == "claimed":
+                os._exit(63)
+            return result
+
         async def register_recovery(self, record, **kwargs):
             receipt = await super().register_recovery(record, **kwargs)
             if crash == "registration":
@@ -141,7 +782,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
                     and checkpoint.data["cursor"] == {"node_id": "units", "position": "after"}):
                 os._exit(62)
 
-    def build(*, timeout=2.0, max_worker_calls=8, max_estimated_usd=None, revision="v1",
+    def build(*, timeout=initial_timeout, max_worker_calls=8, max_estimated_usd=None, revision="v1",
               provider="deterministic-fixture", model="fixture-v1", effort="max"):
         coordinator = InterruptedRegistration(tmp_path, clock=lambda: _clock(tmp_path))
         builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _clock(tmp_path))
@@ -176,7 +817,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
                         goal_id="time-exhausted-goal", metadata={"run_id": "same-time-exhausted-run"})
     payload = {"units": ["a", "b", "c"]}
     if state_bytes:
-        payload["synthetic_state"] = "x" * state_bytes
+        payload["synthetic_state"] = "x" * state_bytes + state_tail
     engine = build()
     if not prepared:
         persisted = json.loads((tmp_path / "time-case.json").read_text())
@@ -184,6 +825,11 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
                                amendment=persisted["amendment"], calls=calls, stopping=stopping)
     first = await engine.run("time-exhausted", payload, goal=goal)
     handle = first.wait_handle
+    if amend_initial_policy:
+        await engine.amend_wait_recovery_policy(handle, amendment=dict(
+            command_id="initial-unbounded", expected_version=1,
+            expected_max_resume_attempts=3, new_max_resume_attempts=None,
+            reason="Explicitly permit recovery without an attempt ceiling"))
     event = WaitEvent(kind="signal", event_id="original-continue", payload={"continue": True})
     failed = await engine.deliver_wait_event(handle, event)
     assert failed.run_result.status == "failed", failed
@@ -200,18 +846,95 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     assert saved.data["cursor"] == {"node_id": "units", "position": "after"}
     assert saved.data["fanout_progress"]["units"]["phase"] == "rejected"
     assert set(saved.data["fanout_progress"]["units"]["accepted"]) == {"0", "1"}
-    assert snapshot.active_elapsed_s == snapshot.run_timeout_s == 2.0
+    assert snapshot.active_elapsed_s == snapshot.run_timeout_s == initial_timeout
     keys_before = dict(work_keys)
     stopping[0] = False
     amendment = {"event_id": "explicit-time-amendment", "source_wait_id": handle.wait_id,
-                 "source_event_id": event.event_id, "expected_timeout_s": 2.0,
-                 "new_total_timeout_s": 10.0, "reason": "Finish only the remaining unit"}
+                 "source_event_id": event.event_id, "expected_timeout_s": initial_timeout,
+                 "new_total_timeout_s": 120.0 if timed_cost_fixture else 10.0,
+                 "reason": "Finish only the remaining unit"}
     (tmp_path / "time-case.json").write_text(json.dumps({"amendment": amendment}))
     return SimpleNamespace(build=build, engine=engine, goal=goal, payload=payload, amendment=amendment,
                            calls=calls, work_keys=work_keys, keys_before=keys_before, handle=handle,
                            stopping=stopping, stop_index=stop_index, clock_advance=clock_advance,
                            stop_node=stop_node,
                            event=event, failed=failed, record_before=record_before, saved=saved, snapshot=snapshot)
+
+
+@pytest.mark.asyncio
+async def test_recovery_policy_time_child_inherits_effective_limit_with_own_history(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch, amend_initial_policy=True)
+    parent = case.record_before
+    assert parent.policy.max_resume_attempts is None and len(parent.recovery_policy_changes) == 1
+    refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert refused.refusal_reason == "accounting_unknown" and refused.attempt == 0
+    child = await case.engine.wait_coordinator.get(refused.wait_id)
+    assert child.policy.max_resume_attempts is None and child.recovery_policy_changes == []
+    assert child.time_recovery.amendment.source_wait_id == parent.wait_id
+    assert await case.engine.wait_coordinator.get(parent.wait_id) == parent
+
+
+@pytest.mark.asyncio
+async def test_recovery_policy_existing_time_child_without_any_exposed_handle(tmp_path, monkeypatch):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    for attempt in (1, 2):
+        lost = subprocess.run(_time_recovery_child(tmp_path, crash="claim"),
+                              capture_output=True, text=True, timeout=30)
+        assert lost.returncode == 63, lost.stdout + lost.stderr
+        (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=301 * attempt)).isoformat())
+    # Application state contains only its exact time command, not an internal handle.
+    engine = case.build()
+    stalled = await engine.wait_coordinator.stalled(_clock(tmp_path))
+    matches = [r for r in stalled if r.time_recovery is not None
+               and r.time_recovery.amendment.model_dump(mode="json") == case.amendment]
+    assert len(matches) == 1
+    before = matches[0]
+    assert before.resume_attempts == 2 and before.policy.max_resume_attempts == 3
+    command = dict(command_id="unrestrict-existing-child", expected_version=before.version,
+                   expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit unbounded recovery")
+    controls = (tmp_path / "coordinator.json").read_bytes()
+    bodies = {str(p.relative_to(tmp_path)): hashlib.sha256(p.read_bytes()).hexdigest()
+              for p in (tmp_path / "wait-values").rglob("*.json")}
+    with monkeypatch.context() as patch:
+        patch.setattr(engine.wait_coordinator._values, "get",
+                      lambda *a: pytest.fail("policy-only amendment must not hydrate an entry/outcome"))
+        amended = await engine.amend_wait_recovery_policy(case.amendment, workflow_id="time-exhausted", amendment=command)
+    assert amended.resume_attempts == 2 and amended.policy.max_resume_attempts is None
+    assert amended.version == before.version + 1 and amended.time_recovery == before.time_recovery
+    assert controls != (tmp_path / "coordinator.json").read_bytes()
+    assert bodies == {str(p.relative_to(tmp_path)): hashlib.sha256(p.read_bytes()).hexdigest()
+                      for p in (tmp_path / "wait-values").rglob("*.json")}
+    assert await engine.amend_wait_recovery_policy(case.amendment, workflow_id="time-exhausted", amendment=command) == amended
+    resumed = await engine.continue_time_exhausted("time-exhausted", case.payload,
+        goal=case.goal, amendment=case.amendment)
+    assert resumed.kind == "executed" and resumed.run_result.status == "completed", resumed
+    assert resumed.attempt == 3
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    assert await engine.wait_coordinator.get(case.handle.wait_id) == case.record_before
+    duplicate = await case.build().continue_time_exhausted("time-exhausted", case.payload,
+        goal=case.goal, amendment=case.amendment)
+    assert duplicate.kind == "duplicate" and duplicate.run_result.output == resumed.run_result.output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fault", ["missing-child", "changed-command", "foreign-workflow"])
+async def test_recovery_policy_time_target_refuses_without_creating_or_claiming(tmp_path, monkeypatch, fault):
+    case = await _time_exhausted_case(tmp_path, monkeypatch)
+    if fault != "missing-child":
+        lost = subprocess.run(_time_recovery_child(tmp_path, crash="claim"), capture_output=True, text=True, timeout=30)
+        assert lost.returncode == 63, lost.stdout + lost.stderr
+        (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=301)).isoformat())
+    before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    target = dict(case.amendment)
+    if fault == "changed-command":
+        target["reason"] = "different command"
+    with pytest.raises(ValueError):
+        await case.build().amend_wait_recovery_policy(target,
+            workflow_id="foreign" if fault == "foreign-workflow" else "time-exhausted",
+            amendment=dict(command_id="must-refuse", expected_version=2,
+                expected_max_resume_attempts=3, new_max_resume_attempts=None, reason="explicit"))
+    assert before == {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
 
 
 @pytest.mark.asyncio
@@ -668,6 +1391,7 @@ async def test_compact_refusal_equals_actual_v01215_wheel(tmp_path, monkeypatch,
 async def _measure_preflight_lifetime(root, state_mib):
     """Synthetic public File path; no retained application bodies or GC forcing."""
     import time
+    import tracemalloc
     import weakref
     from ai_workflow_engine import MachineSnapshot
 
@@ -679,6 +1403,13 @@ async def _measure_preflight_lifetime(root, state_mib):
         del case.snapshot, case.saved, case.failed
         entries, phases, parses = [], [], []
         parse, load = MachineSnapshot.model_validate_json, CompiledProgressJournal.load_snapshot
+        read_wire = FileWaitCoordinator.load_snapshot
+
+        async def attributed_wire(coordinator, wait_id):
+            wire = await read_wire(coordinator, wait_id)
+            return wire.encode("utf-8").decode("utf-8") if wire is not None else None
+
+        allocation_line = attributed_wire.__code__.co_firstlineno + 2
 
         def metrics():
             status = {}
@@ -688,6 +1419,9 @@ async def _measure_preflight_lifetime(root, state_mib):
                     status[key.rstrip(":")] = int(value) * 1024
             status["cgroup_current"] = int(Path("/sys/fs/cgroup/memory.current").read_text())
             status["typed_entries_alive"] = sum(entry() is not None for entry in entries)
+            status["runtime_wire_bytes"] = sum(
+                item.size for item in tracemalloc.take_snapshot().statistics("lineno")
+                if item.traceback[0].filename == __file__ and item.traceback[0].lineno == allocation_line)
             frame = inspect.currentframe().f_back
             preflight = False
             try:
@@ -695,18 +1429,7 @@ async def _measure_preflight_lifetime(root, state_mib):
                     if frame.f_code.co_name == "preflight" and frame.f_code.co_filename.endswith("/builder.py"):
                         preflight = True
                     if frame.f_code.co_name == "deliver" and frame.f_code.co_filename.endswith("/wait_runtime.py"):
-                        if preflight:
-                            # Reading f_locals here would create an observer-owned
-                            # reference to the wire that can survive fast-local
-                            # deletion. The preflight callback's wire length was
-                            # already measured at its actual parse boundary.
-                            status["runtime_wire_chars"] = parses[-1]
-                            status["delivery_phase"] = "pending"
-                        else:
-                            local = frame.f_locals
-                            status["runtime_wire_chars"] = len(local.get("snapshot_json", ""))
-                            status["delivery_phase"] = local["record"].status
-                            del local
+                        status["delivery_phase"] = "pending" if preflight else "claimed"
                         break
                     frame = frame.f_back
             finally:
@@ -727,6 +1450,8 @@ async def _measure_preflight_lifetime(root, state_mib):
 
         patch.setattr(MachineSnapshot, "model_validate_json", classmethod(parsed))
         patch.setattr(CompiledProgressJournal, "load_snapshot", loaded)
+        patch.setattr(FileWaitCoordinator, "load_snapshot", attributed_wire)
+        tracemalloc.start()
         started, cpu = time.perf_counter(), time.process_time()
         refused = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
             "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
@@ -742,11 +1467,12 @@ async def _measure_preflight_lifetime(root, state_mib):
             "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
         assert result.kind == "executed" and result.run_result.status == "completed", result
         assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
-        return {"state_mib": state_mib, "strict": strict,
+        return {"state_mib": state_mib, "strict": strict, "allocation_attribution_instrumented": True,
                 "positive": {"parses": len(parses), "latest_loads": len(phases) // 2,
                     "cpu_s": time.process_time() - cpu, "wall_s": time.perf_counter() - started,
                     "phases": phases, "output": result.run_result.output}}
     finally:
+        tracemalloc.stop()
         patch.undo()
 
 
@@ -790,11 +1516,8 @@ print("COST=" + json.dumps(asyncio.run(fixture._measure_preflight_lifetime(root,
     for phase in new["positive"]["phases"]:
         if phase["edge"] == "before":
             assert phase["typed_entries_alive"] == 0, phase
-            if phase["delivery_phase"] == "claimed":
-                assert phase["runtime_wire_chars"] == 0, phase
-            else:
-                assert phase["runtime_wire_chars"] > 0, "preflight wire residual must be disclosed"
-    assert any(p["runtime_wire_chars"] > 0 and p["delivery_phase"] == "claimed"
+            assert phase["runtime_wire_bytes"] == 0, phase
+    assert any(p["runtime_wire_bytes"] > 0 and p["delivery_phase"] == "claimed"
                for p in old["positive"]["phases"])
     destination = ((Path("infra/test-results/durable-continuation-20261016/measured-preflight")
                     if selected else tmp_path) / f"lifetime-cost-{state_mib}.json")
@@ -2705,6 +3428,30 @@ async def test_uncertainty_acknowledgement_revalidates_typed_instances_and_hidde
             await engine.deliver_wait_event(handle, WaitEvent(kind="signal", event_id="explicit-continue"),
                                            acknowledge_uncertainty=forged)
         assert (tmp_path / "coordinator.json").read_bytes() == before
+
+
+async def test_recovery_policy_version_invalidates_old_accounting_ack_without_attempt(tmp_path):
+    old = _lost_capped_run(tmp_path)
+    engine = _engine(tmp_path, "continue-ack")
+    handle = json.loads((tmp_path / "handle.json").read_text())
+    prior = await engine.wait_coordinator.get(handle["wait_id"])
+    amended = await engine.amend_wait_recovery_policy(handle, amendment=dict(
+        command_id="accounted-unbounded", expected_version=prior.version,
+        expected_max_resume_attempts=prior.policy.max_resume_attempts,
+        new_max_resume_attempts=None, reason="Explicit recovery policy change"))
+    before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
+    event = WaitEvent(kind="signal", event_id="explicit-continue", payload={"continue": True})
+    refused = await engine.deliver_wait_event(handle, event, acknowledge_uncertainty=old)
+    assert refused.refusal_reason == "accounting_unknown" and refused.retryable
+    assert refused.attempt == amended.resume_attempts
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+    fresh = refused.accounting_uncertainty
+    assert fresh.claim_version > old["claim_version"]
+    assert fresh.unknown_event_ids == tuple(old["unknown_event_ids"])
+    accepted = await engine.deliver_wait_event(handle, event, acknowledge_uncertainty=fresh)
+    assert accepted.kind == "executed" and accepted.run_result.status == "completed"
+    assert accepted.run_result.usage.accounting_acknowledgements == [fresh]
+    assert (await engine.wait_coordinator.get(handle["wait_id"])).resume_attempts == amended.resume_attempts + 1
 
 
 async def test_uncertainty_acknowledgement_has_one_concurrent_owner_and_duplicate_is_inert(tmp_path):

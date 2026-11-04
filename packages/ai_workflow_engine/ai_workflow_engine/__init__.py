@@ -7,7 +7,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.12.17"
+__version__ = "0.12.18"
 
 
 # F-C1 (typed public surface): the SAME export map, statically visible. Type checkers
@@ -27,6 +27,8 @@ if TYPE_CHECKING:
         WaitHealth,
         WaitReceipt,
         WaitRecord,
+        WaitRecoveryPolicyAmendment,
+        WaitRecoveryPolicyChange,
         WaitRegistrationAbortOutcome,
         WaitRegistrationSettlementError,
     )
@@ -432,6 +434,8 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "WaitRegistrationAbortOutcome": ("ai_workflow_engine.waits", "WaitRegistrationAbortOutcome"),
     "WaitRegistrationSettlementError": ("ai_workflow_engine.waits", "WaitRegistrationSettlementError"),
     "WaitRecord": ("ai_workflow_engine.waits", "WaitRecord"),
+    "WaitRecoveryPolicyAmendment": ("ai_workflow_engine.waits", "WaitRecoveryPolicyAmendment"),
+    "WaitRecoveryPolicyChange": ("ai_workflow_engine.waits", "WaitRecoveryPolicyChange"),
     "WindowedMemory": ("ai_workflow_engine.memory", "WindowedMemory"),
     "WorkflowArtifact": ("ai_workflow_engine.models", "WorkflowArtifact"),
     "WorkflowBuilder": ("ai_workflow_engine.workflow", "WorkflowBuilder"),
@@ -523,6 +527,8 @@ __all__ = [
     "WaitRegistrationAbortOutcome",
     "WaitRegistrationSettlementError",
     "WaitRecord",
+    "WaitRecoveryPolicyAmendment",
+    "WaitRecoveryPolicyChange",
     "run_single_llm",
     "run_single_step",
     "END",

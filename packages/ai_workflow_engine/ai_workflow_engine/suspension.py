@@ -293,17 +293,31 @@ class SuspensionCoordinator:
         from ai_workflow_engine.waits import DurableWaitPolicy
 
         policy = DurableWaitPolicy.model_validate(policy_dict)
-        snapshot = self.build_snapshot(definition, suspended, final_state, session)
+        run_id = str(context.run_context.workflow_id)
         if self.checkpoint_store is not None:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
             # Register the exact committed position, including active duration.
             # A crash around registration must not regenerate a different receipt.
-            saved, snapshot = CompiledProgressJournal(self.checkpoint_store).validate_snapshot(definition, snapshot)
+            initial = final_state.get("node_outputs", {}).get("__input__", final_state.get(RUNNING_PAYLOAD))
+            state_context = final_state.get(CONTEXT)
+            goal = final_state.get("workflow_goal") or getattr(state_context, "goal", None)
+            state_run = final_state.get("workflow_context") or getattr(state_context, "run_context", None)
+            if goal is None or state_run is None:
+                raise RuntimeError(
+                    "suspension without run identity: neither state nor context carries "
+                    "workflow_goal/run_context — a v0.11 snapshot requires the capturing run's identity"
+                )
+            if state_run.workflow_id != run_id:
+                raise ValueError("native progress run/input/definition/goal binding changed")
+            saved, snapshot, snapshot_json = CompiledProgressJournal(self.checkpoint_store).registration_wire(
+                definition, run_id, initial, goal)
             if saved.data["cursor"] != {"node_id": suspended, "position": "after"}:
                 raise ValueError("durable suspension has no committed native cursor")
-        assert_byte_safe(snapshot.model_dump(), mode="persist", path="durable_wait.snapshot")
-        run_id = str(context.run_context.workflow_id)
+        else:
+            snapshot = self.build_snapshot(definition, suspended, final_state, session)
+            assert_byte_safe(snapshot.model_dump(), mode="persist", path="durable_wait.snapshot")
+            snapshot_json = snapshot.model_dump_json()
         occurrence = self.suspension_occurrence(final_state, suspended)
         expected_wait_id = self._wait_runtime.wait_id_for(run_id, suspended, occurrence)
         if snapshot.durable_wait_id != expected_wait_id:
@@ -320,7 +334,7 @@ class SuspensionCoordinator:
                 suspended_node=suspended,
                 occurrence=occurrence,
                 policy=policy,
-                snapshot_json=snapshot.model_dump_json(),
+                snapshot_json=snapshot_json,
                 definition_json=definition.model_dump_json(),
                 origin_segment_index=snapshot.segment_index,
                 correlation_id=context.run_context.correlation_id,
