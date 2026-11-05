@@ -83,6 +83,9 @@ class _BoundPlanCall:
 # ``record(aggregate=...)`` default: a node passing its selected reference through keeps the
 # selected visit's elements. An explicit ``None`` is an ORDINARY value and is never replaced.
 _INHERIT = object()
+# ``record(plan_summary=...)`` default: not supplied. A planner visit must state its summary
+# explicitly (an object, or None when it committed no valid plan) — G2/A1b.
+_NO_SUMMARY = object()
 
 
 def source_visit(rows: Any, definition: Optional[WorkflowDefinition], slot: Optional[str], *,
@@ -175,6 +178,7 @@ class NodeExecutionServices(Protocol):
         aggregate: Any = _INHERIT,
         definition: Optional[WorkflowDefinition] = None,
         payload_source: Optional[int] = None,
+        plan_summary: Any = _NO_SUMMARY,
     ) -> Dict[str, Any]: ...
 
     def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str, usage_only: bool = False) -> None: ...
@@ -646,16 +650,23 @@ class ExecutorNodeServices:
         aggregate: Any = _INHERIT,
         definition: Optional[WorkflowDefinition] = None,
         payload_source: Optional[int] = None,
+        plan_summary: Any = _NO_SUMMARY,
     ) -> Dict[str, Any]:
         """Accept one visit: publish its output ONCE (unless an engine-owned reference is
         passed through) and record the ORIGINAL selected input reference. ``aggregate`` names
         the visit's committed elements; an explicit None is an ordinary output (S2-K1). A branch
-        names the producer of the value it passes on as ``payload_source`` (S2-R1)."""
+        names the producer of the value it passes on as ``payload_source`` (S2-R1). A planner
+        visit states ``plan_summary`` explicitly — the committed plan's counts, or None (G2)."""
 
         from ai_workflow_engine.run_values import ValueRef
 
         if not isinstance(input_ref, ValueRef):
             raise TypeError(f"node '{node.id}' must record its selected input reference")
+        if node.kind == "planner" and plan_summary is _NO_SUMMARY:
+            raise TypeError(f"planner '{node.id}' must record an explicit plan_summary (or None)")
+        if node.kind != "planner" and plan_summary not in (_NO_SUMMARY, None):
+            raise TypeError(f"node '{node.id}' is not a planner and cannot record a plan_summary")
+        summary = {"plan_summary": plan_summary} if node.kind == "planner" else {}
         status = force_status or result.status
         if output_ref is None:
             output_ref = self.publish(node, result.output, slot="output")
@@ -684,6 +695,7 @@ class ExecutorNodeServices:
             artifact_ids=[artifact.artifact_id for artifact in result.artifacts],
             aggregate=aggregate,
             payload_source=payload_source,
+            **summary,
         )
         node_results = [*state.get("node_results", []), record]
         self._runtime.trace_sink.record(

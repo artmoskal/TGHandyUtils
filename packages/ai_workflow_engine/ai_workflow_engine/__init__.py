@@ -7,7 +7,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.14.0"
+__version__ = "0.15.0"
 
 
 # F-C1 (typed public surface): the SAME export map, statically visible. Type checkers
@@ -211,7 +211,8 @@ if TYPE_CHECKING:
         extract_first_json_object,
         strip_think_tags,
     )
-    from ai_workflow_engine.planning import PlanArtifact, PlanTask, render_plan
+    from ai_workflow_engine.planning import PlanArtifact, PlanProgressSummary, PlanTask, render_plan
+    from ai_workflow_engine.engine.adoption import AdoptionReceipt, AdoptionSource
     from ai_workflow_engine.prompt_capture import PromptCapturingLLMClient
     from ai_workflow_engine.prompt_loader import PromptTemplateLoader, load_prompt_template
     from ai_workflow_engine.prompt_rendering import (
@@ -392,6 +393,9 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     ),
     "NotionalRate": ("ai_workflow_engine.usage_contract", "NotionalRate"),
     "PlanArtifact": ("ai_workflow_engine.planning", "PlanArtifact"),
+    "PlanProgressSummary": ("ai_workflow_engine.planning", "PlanProgressSummary"),
+    "AdoptionReceipt": ("ai_workflow_engine.engine.adoption", "AdoptionReceipt"),
+    "AdoptionSource": ("ai_workflow_engine.engine.adoption", "AdoptionSource"),
     "PlanTask": ("ai_workflow_engine.planning", "PlanTask"),
     "PromptCapturingLLMClient": ("ai_workflow_engine.prompt_capture", "PromptCapturingLLMClient"),
     "PromptRef": ("ai_workflow_engine.prompt_rendering", "PromptRef"),
@@ -572,6 +576,9 @@ __all__ = [
     "WorkflowEngineBuilder",
     "WorkflowPack",
     "PlanArtifact",
+    "PlanProgressSummary",
+    "AdoptionReceipt",
+    "AdoptionSource",
     "PlanTask",
     "AgentCapability",
     "AgentEpisodePlanner",

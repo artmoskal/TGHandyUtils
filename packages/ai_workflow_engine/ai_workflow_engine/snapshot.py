@@ -27,8 +27,8 @@ from ai_workflow_engine.models import WorkflowGoal, WorkflowRunContext
 from ai_workflow_engine.run_values import ValueRef, ValueReferenceError
 
 
-SNAPSHOT_SCHEMA_VERSION = "v0.14"
-PORTABLE_SNAPSHOT_FORMAT = "portable-machine-snapshot-v0.14"
+SNAPSHOT_SCHEMA_VERSION = "v0.15"
+PORTABLE_SNAPSHOT_FORMAT = "portable-machine-snapshot-v0.15"
 
 
 class MachineSnapshot(BaseModel):
@@ -42,7 +42,7 @@ class MachineSnapshot(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
-    schema_version: Literal["v0.14"]
+    schema_version: Literal["v0.15"]
     workflow_id: str
     suspended_node: str
     reason: str = "requires_user_input"
@@ -191,6 +191,14 @@ class MachineSnapshot(BaseModel):
                 from ai_workflow_engine.run_values import NodeAggregate
 
                 NodeAggregate.model_validate(row["aggregate"])  # S2: a malformed carrier is refused
+            # G2/A1b: a current planner row states its summary explicitly; a corrupt summary
+            # (broken count invariant, negative count, unknown key) is refused at load.
+            if row.get("kind") == "planner" and "plan_summary" not in row:
+                raise ValueError(f"node_results[{index}] planner visit carries no explicit plan_summary")
+            if row.get("plan_summary") is not None:
+                from ai_workflow_engine.planning import PlanProgressSummary
+
+                PlanProgressSummary.model_validate(row["plan_summary"])
         return self
 
     # ---- value references ---------------------------------------------------------------

@@ -760,6 +760,93 @@ class InMemoryWaitCoordinator:
             self._registration_attempts[record.wait_id] = {record.registration_attempt_id}
             return child_receipt.model_copy(deep=True)
 
+    async def register_adoption(self, successor: WaitRecord, *, source_wait_id: str,
+                                expected_registration_id: str, expected_version: int,
+                                snapshot_json: str, definition_json: str, event_binding: Dict[str, Any],
+                                checkpoint_store: Any, legacy_head: Dict[str, Any], committed: Any,
+                                row_factory: Any) -> WaitReceipt:
+        """G1: ONE source incarnation -> ONE adopted ordinary successor, in ONE control
+        transaction: append the adoption commit (the first v3 row, carrying the successor
+        registration minted here) and retire the source with the existing cancel semantics.
+
+        ``committed`` is the already-appended adoption row when a crash separated the two
+        writes; the exact retry then completes the control write with the row's registration.
+        The checkpoint store is used RAW: this transaction already holds the control lock."""
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
+
+        successor = WaitRecord.model_validate(_stored_model_data(successor))
+        store = getattr(checkpoint_store, "store", checkpoint_store)
+        async with self._lock:
+            existing = self._records.get(successor.wait_id)
+            if existing is not None:
+                receipt = self._receipts[successor.wait_id]
+                if committed is None or committed.data["adoption"]["target"]["registration_id"] != receipt.registration_id:
+                    raise NativeProgressError("adopted successor has no matching adoption commit", reason="stale_claim")
+                return receipt.model_copy(deep=True)
+            source = self._records.get(source_wait_id)
+            source_receipt = self._receipts.get(source_wait_id)
+            if (source is None or source_receipt is None or source.run_id != successor.run_id
+                    or source_receipt.registration_id != expected_registration_id
+                    or source.version != expected_version or source.status not in {"pending", "claimed"}):
+                raise NativeProgressError("adoption source changed after its observation", reason="stale_claim")
+            lease = self._leases.get(source_wait_id)
+            if source.status == "claimed" and lease is not None and lease > self._clock():
+                raise NativeProgressError("adoption source has a LIVE claimant lease", reason="stale_claim")
+            if committed is not None:
+                registration_id = committed.data["adoption"]["target"]["registration_id"]
+            else:
+                head = store.latest(successor.run_id)
+                if (head is None or head.step_index != legacy_head["step_index"]
+                        or head.metadata.get("content_sha256") != legacy_head["content_sha256"]
+                        or head.data.get("schema_version") == CompiledProgressJournal.schema):
+                    raise NativeProgressError("adoption source head changed before commit", reason="stale_claim")
+                registration_id = str(self._registration_id_factory())
+                if not registration_id.strip():
+                    raise ValueError("registration_id_factory produced a blank registration id")
+                store.save(row_factory(registration_id))
+            self._records[source_wait_id] = source.model_copy(update={
+                "status": "cancelled", "version": source.version + 1, "failure_kind": "cancelled",
+                "failure_detail": f"adopted:{successor.wait_id}"})
+            self._leases.pop(source_wait_id, None)
+            self._claims.pop(source_wait_id, None)
+            receipt = WaitReceipt(
+                registration_id=registration_id, wait_id=successor.wait_id, wait_version=successor.version,
+                accepted_deadline=successor.deadline_at, adapter_id=self.adapter_id,
+            )
+            self._records[successor.wait_id] = successor.model_copy(deep=True)
+            self._receipts[successor.wait_id] = receipt
+            self._snapshots[successor.wait_id] = snapshot_json
+            self._definitions[successor.wait_id] = definition_json
+            self._registration_attempts[successor.wait_id] = {successor.registration_attempt_id}
+            self._accepted_events[successor.wait_id] = event_binding["event_id"]
+            self._event_bindings[successor.wait_id] = dict(event_binding)
+            return receipt.model_copy(deep=True)
+
+    async def registered_entry(self, wait_id: str) -> Dict[str, str]:
+        """G1 C1: the registered snapshot body's IMMUTABLE owner, registration and outer-string
+        digest, NEVER decoded. A recovery chain is walked through its compact links only: every
+        hop's parent lineage is validated, a child must reuse exactly its parent's body, and a
+        cycle refuses; the owner is the first non-recovery wait."""
+        from ai_workflow_engine.engine.adoption import outer_string_digest
+        from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+        async with self._lock:
+            owner, record, seen = wait_id, self._records.get(wait_id), set()
+            while record is not None and record.time_recovery is not None:
+                if owner in seen:
+                    raise NativeProgressError("recovery entry chain is cyclic", reason="ineligible_recovery")
+                seen.add(owner)
+                parent = _validated_recovery_parent(self._state, record)
+                if self._snapshots.get(owner) != self._snapshots.get(parent.wait_id):
+                    raise NativeProgressError("recovery entry body differs from its bound parent",
+                                              reason="ineligible_recovery")
+                owner, record = parent.wait_id, parent
+            body = self._snapshots.get(owner)
+            receipt = self._receipts.get(owner)
+            if record is None or not isinstance(body, str) or receipt is None:
+                raise ValueError("registered wait entry body unavailable")
+            return {"wait_id": owner, "registration_id": receipt.registration_id, "digest": outer_string_digest([body])}
+
     async def amend_recovery_policy(
         self, handle: WaitHandle, amendment: WaitRecoveryPolicyAmendment, *, current_digest: str
     ) -> WaitRecord:

@@ -46,7 +46,7 @@ def _snapshot_json() -> str:
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     return MachineSnapshot(
-        schema_version="v0.14",
+        schema_version="v0.15",
         workflow_id="wf", suspended_node="gate", node_status={"gate": "requires_user_input"},
         routes={}, node_results=[], artifacts=[],
         goal={"workflow_type": "wf", "objective": "conformance", "goal_id": "g-conf"},

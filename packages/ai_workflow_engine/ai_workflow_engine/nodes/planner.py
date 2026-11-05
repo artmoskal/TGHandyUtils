@@ -11,7 +11,7 @@ from ai_workflow_engine.models import CapabilityContext, CapabilityResult, Workf
 from ai_workflow_engine.byte_safety import assert_byte_safe
 from ai_workflow_engine.models import RuntimeLimits as _RL
 _DEFAULT_LIMITS = _RL()
-from ai_workflow_engine.planning import PlanArtifact, PlanTask
+from ai_workflow_engine.planning import PlanArtifact, PlanProgressSummary, PlanTask
 from ai_workflow_engine.workflow import WorkflowDefinition, WorkflowNode
 from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD
 
@@ -45,6 +45,7 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                     input_ref=selected.ref,
                     force_status="failed",
                     error=planner_result.error or "planner failed",
+                    plan_summary=None,  # G2: this visit committed no plan
                 )
             plan_errors: list[str] = []
             plan = _coerce_plan_artifact(planner_result.output, errors=plan_errors)
@@ -57,7 +58,8 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                     error=error,
                 )
                 return services.record(
-                    state, node, failed, attempts=attempt, input_ref=selected.ref
+                    state, node, failed, attempts=attempt, input_ref=selected.ref,
+                    plan_summary=None,  # G2: no valid plan was emitted
                 )
             prior_plan = _coerce_plan_artifact(services.resolve(state.get("plan_artifact")))
             if prior_plan is not None:
@@ -91,7 +93,8 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             compact, aggregate, _ = _compact_plan(services, node, plan, prior_refs, {})
             failed = CapabilityResult(status="failed", output=compact, error=error)
             update = services.record(
-                state, node, failed, attempts=attempt, input_ref=selected.ref, aggregate=aggregate
+                state, node, failed, attempts=attempt, input_ref=selected.ref, aggregate=aggregate,
+                plan_summary=PlanProgressSummary.of(compact),  # G2: the plan this visit committed
             )
             update["plan_artifact"] = update[RUNNING_PAYLOAD]  # the plan, already published
             return update
@@ -136,6 +139,7 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             force_status="failed" if status == "failed" else status,
             error=result.error if status == "failed" else None,
             aggregate=aggregate,
+            plan_summary=PlanProgressSummary.of(executed_plan),  # G2: counts of the committed plan
         )
         # Each task output stays individually selectable (input_key "<planner>.<task>").
         update["node_outputs"] = {**update.get("node_outputs", {}), **round_refs}

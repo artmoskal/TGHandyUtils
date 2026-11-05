@@ -5,14 +5,30 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.14.0` is the release candidate.**
-> `engine-v0.13.0` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.15.0` is the release candidate.**
+> `engine-v0.14.0` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.0 latest-planner summary (G2) and explicit saved-run adoption (G1). This is a public
+> result-contract change: a consumer adopts it only with its own migration and canaries.** Every
+> planner visit row now states `NodeResult.plan_summary`: the committed plan's total and its six
+> task-status counts (plus plan version/revision), or an explicit `None` when that visit committed
+> no valid plan. Read progress through `result.node(planner_id)` — status/error first, then the
+> summary; it is display data, never recovery authority, and reading it decodes no task body.
+> `engine.saved_run_adoption_source(...)` and `engine.adopt_saved_run(...)` adopt ONE saved
+> engine-v0.12.x time-recovery run (its saved `workflow_id`, original request/goal and exact
+> `TimeExhaustionAmendment`) into current state, idempotently; the returned receipt is the first
+> exposure of the successor's full handle, and the original `continue_time_exhausted` command
+> keeps working afterwards. A recovery child that died before committing progress is adopted too:
+> its unfinished node re-enters exactly as that child's first delivery would have, and an adopted
+> command is control, never a gate's answer (an unfinished human gate asks again). A command whose
+> source is itself a recovery child resolves its entry through the validated chain to the original
+> registration. Adoption requires that no old-engine process serves that run while it commits. Snapshot schema `v0.15` and the portable formats are current-only.
 >
 > **v0.14.0 per-element planner/fanout values (S2). This is a public result-contract change: a
 > consumer adopts it only with its own migration and canaries.** A planner's plan and a fanout's
@@ -27,7 +43,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > key_or_index)` decodes one element without its siblings, and an element count is metadata (no
 > decode). Gathering keeps compact rows once an item has crossed its gate, so completed bodies no
 > longer accumulate across a fanout. Composing a whole aggregate (a whole read, an export, a replan
-> payload) still decodes every element, by design. Snapshot schema `v0.14` and the portable formats
+> payload) still decodes every element, by design. Snapshot schema `v0.15` and the portable formats
 > are current-only: 0.13.x refuses them, and this release refuses 0.13.x machine state.
 >
 > **v0.13.0 reference-backed run state (S1). This is a public result-contract change: a consumer
@@ -132,8 +148,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > durable recovery remain unchanged. Model projections, defensive copies, cold decoding and
 > individual giant strings still scale; synthetic cost evidence is not a whole-product fit claim.
 >
-> **v0.14 is a latest-only line.** The engine supports exactly one current contract: current code,
-> current persisted schemas (snapshot `v0.14`, progress `compiled-progress-v3`, observation bundle
+> **v0.15 is a latest-only line.** The engine supports exactly one current contract: current code,
+> current persisted schemas (snapshot `v0.15`, progress `compiled-progress-v3`, observation bundle
 > meta v4, wait records `wait-v2`),
 > current docs. There are no importers, adapters, migration shims, or dual readers — data written
 > by older lines is REJECTED with an error naming the historical route: inspect it with its
@@ -157,12 +173,12 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.14.0`, tools `0.7.19`, viewer `0.4.19`; companion changes are release
-> identity only, and both companions require engine `>=0.14.0,<0.15`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.0`, tools `0.7.20`, viewer `0.4.20`; companion changes are release
+> identity only, and both companions require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
-> file-waits-v3 control metadata; native progress is `compiled-progress-v3` from 0.13.0. Use a fresh private wait namespace;
+> file-waits-v3 control metadata; native progress is `compiled-progress-v3` from 0.14.0. Use a fresh private wait namespace;
 > keep older waits on their matching release. See [the recovery contract](docs/operations.md#lost-delivery-response-or-application-save).
 > Native recovery now materializes its current revision once and passes a validated typed
 > snapshot internally, with a fresh compact revision/binding check before use. Equal-content

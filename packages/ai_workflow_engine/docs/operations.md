@@ -288,6 +288,51 @@ proof body is released before restoring accepted state; this does not promise co
 or qualify an application's real workload. Test the installed release on its retained-state
 copy and check actual resources, output and history before real work.
 
+### Saved-run adoption (G1)
+
+`engine.saved_run_adoption_source(...)` and `engine.adopt_saved_run(...)` adopt ONE saved
+time-recovery run written by `engine-v0.12.16` or `engine-v0.12.18` into current state, using its
+saved workflow id, original request, goal, definition and exact `TimeExhaustionAmendment`. Closed
+qualification and limits:
+
+- **Scope.** Only those writers' closed shapes (snapshot `v0.11`, `compiled-progress-v2`) are
+  converted; anything else, including an unfinished native plan round, refuses before any commit.
+  Supported sources: a recovery child that committed progress; one that died before committing
+  progress (its unfinished node re-enters); a command whose source is itself a recovery child
+  (the entry resolves through the validated chain to the original registration); and human gates
+  (the adopted command is control, never an answer: an unfinished gate asks again, a completed
+  gate stays completed).
+- **Caller-owned precondition.** No old-engine process may serve the run from the first call until
+  the receipt is durably saved and read back.
+- **Idempotency.** A lost reply, a lost save or a crash between the two writes is completed by the
+  SAME call with the original request, goal, definition, amendment and observed source pair, and
+  returns the same receipt. A changed request, goal or definition refuses, also after the commit;
+  each committed retry re-hashes the caller's request once (measured transient 3-4x its JSON size).
+- **Memory and time (synthetic measurements, not an admission bound).** Conversion holds about 4x
+  the largest decoded value (decode, encode and hash workspace; measured 4.0003-4.0018x) above the
+  caller's own baseline, which already holds the original request. Item BODIES are decoded one value
+  at a time, so their number does not multiply body memory; count-scaled metadata (references,
+  progress, usage and trace records) still grows with the number of items (measured +0.8 to +4.7 MiB
+  from 32 to 128 items). The first continuation in a fresh process adds about 30 MiB of high-water
+  growth for the cold graph import and compile. The registered entry is hash-streamed, never decoded
+  whole. These figures were measured on this release's conversion code BEFORE its cancellation
+  checkpoints were added; the checkpoints add no extra value-body copies and are proven
+  functionally, but their memory and the large-value cancellation latency were not re-measured.
+  Two predeclared experiment bars were missed and stay recorded as missed: the first
+  continuation exceeded a 20 MiB bar (REFUSE; about 34-36 MiB, dominated by the cold compile), and
+  the largest-value slope exceeded a 4x bar by 40-213 KB (UNPROVEN).
+- **Cancellation.** Entry validation is synchronous. Conversion observes a cancellation at the next
+  value boundary, before the commit; one value's decode/encode is not preemptible. A cancellation
+  before the commit leaves the journal and the control file exactly as they were; immutable
+  content-addressed values written before it may remain unreferenced, and the retry reuses them.
+  The commit itself is not preemptible by cancellation, but it is NOT crash-atomic across its two
+  writes (journal append, then control write): a crash between them is completed by repeating the
+  same call (see Idempotency).
+- **Before adopting real saved state.** Synthetic forecasts admit nothing. Measure your caller and
+  co-resident baseline, the reachable largest decoded value and its shape, and a fresh whole-host
+  fit; then prove adoption, the next Continue and the result readback on an authentic COPY before
+  touching the original.
+
 ### Lost delivery response or application save
 
 Persist the full original handle and event in the product outbox. If delivery completed but the
@@ -527,7 +572,7 @@ Before enabling a progress store for an existing deployment, drain saved local s
 keep them assigned to an engine without a store. Store-backed local resume requires its committed
 journal row; a pre-store local snapshot has none and is refused, not implicitly imported.
 
-Public snapshots are `v0.14`, wait records `wait-v2`; private compiled progress is
+Public snapshots are `v0.15`, wait records `wait-v2`; private compiled progress is
 `compiled-progress-v3`, checksummed and bound to the run/input/goal/definition. A missing, corrupt,
 torn or conflicting latest cursor refuses loudly; it never falls back to an older accepted prefix.
 The public local-resume door accepts a genuine committed local suspension, not an ordinary-work

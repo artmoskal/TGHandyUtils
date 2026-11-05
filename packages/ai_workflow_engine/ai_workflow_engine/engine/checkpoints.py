@@ -198,6 +198,10 @@ class InMemoryCheckpointStore:
     def list(self, workflow_id: str) -> list[WorkflowCheckpoint]:
         return list(self._items.get(workflow_id, []))
 
+    def find_reverse(self, workflow_id: str, predicate) -> WorkflowCheckpoint | None:
+        """Newest-first: the first committed revision of ``workflow_id`` the predicate accepts."""
+        return next((item for item in reversed(self._items.get(workflow_id, [])) if predicate(item)), None)
+
 
 class JsonlCheckpointStore:
     """Append-only history; latest validates the relevant suffix, list the full file."""
@@ -245,6 +249,22 @@ class JsonlCheckpointStore:
                 checkpoint = WorkflowCheckpoint.model_validate_json(line)
                 if checkpoint.workflow_id == workflow_id:
                     return checkpoint
+        return None
+
+    def find_reverse(self, workflow_id: str, predicate) -> WorkflowCheckpoint | None:
+        """G1: newest-first, ONE validated row at a time (the ``latest`` corruption semantics),
+        the first revision of ``workflow_id`` the predicate accepts. Never ``list()``: a long
+        history is scanned, not held."""
+        if self.path.is_symlink():
+            raise ValueError("private checkpoint journal refuses symlink")
+        if not self.path.exists():
+            return None
+        with self.path.open("rb") as source:
+            for line in _reverse_jsonl_lines(source):
+                checkpoint = WorkflowCheckpoint.model_validate_json(line)
+                if checkpoint.workflow_id == workflow_id and predicate(checkpoint):
+                    return checkpoint
+                del checkpoint
         return None
 
     def list(self, workflow_id: str) -> list[WorkflowCheckpoint]:
@@ -839,10 +859,24 @@ class CompiledProgressJournal:
         prior_incarnation = previous.data.get("values_incarnation") if previous is not None else None
         if prior_incarnation is not None and values_incarnation is not None and values_incarnation != prior_incarnation:
             raise ValueError("native progress run value owner incarnation changed")
+        data, status = self._manifest_data(
+            snapshot, previous, identity=identity, values_incarnation=prior_incarnation or values_incarnation,
+            position=position, fanout_progress=fanout_progress, pending_invocations=pending_invocations,
+            delivery=delivery, limits=limits, time_recovery=time_recovery)
+        self._save(run_id, definition.workflow_id, data, status=status)
+
+    def _manifest_data(self, snapshot: Any, previous: Any, *, identity: dict, values_incarnation: Any,
+                       position: str, fanout_progress: Any, pending_invocations: Any, delivery: Any,
+                       limits: Any, time_recovery: Any) -> tuple[dict, str]:
+        """ONE builder of a v3 manifest row's data (ordinary records and the G1 adoption row)."""
+        from ai_workflow_engine.byte_safety import assert_byte_safe
+        from pydantic import TypeAdapter
+
+        run_id = snapshot.run_context.workflow_id
         data = {
             "schema_version": self.schema,
             **identity,
-            "values_incarnation": prior_incarnation or values_incarnation,
+            "values_incarnation": values_incarnation,
             "cursor": {"node_id": snapshot.suspended_node, "position": position},
             "machine": self._pack_snapshot(run_id, snapshot),
         }
@@ -864,13 +898,53 @@ class CompiledProgressJournal:
                 limits = amended_limits(link, limits)
             prior_limits = {**prior_limits, "timeout_s": link.amendment.new_total_timeout_s}
         data["limits"] = self._intersect_limits(prior_limits, limits).model_dump(mode="json") if limits is not None else {}
+        # G1/A2b: every row after an adoption names that immutable adoption row (O(1) lookup).
+        if previous is not None and "adoption" in previous.data:
+            data["adoption_ref"] = {"step_index": previous.step_index,
+                                    "content_sha256": previous.metadata["content_sha256"]}
+        elif previous is not None and "adoption_ref" in previous.data:
+            data["adoption_ref"] = dict(previous.data["adoption_ref"])
         node_status = snapshot.node_status.get(snapshot.suspended_node)
         status = (
             "waiting" if node_status == "requires_user_input"
             else "failed" if node_status in {"failed", "rejected"}
             else "running"
         )
-        self._save(run_id, definition.workflow_id, data, status=status)
+        return data, status
+
+    def adoption_row(self, definition: Any, snapshot: Any, legacy_head: WorkflowCheckpoint, *,
+                     fanout_progress: Any, values_incarnation: str, adoption: dict,
+                     position: str | None = None, time_recovery: Any = None) -> WorkflowCheckpoint:
+        """G1: the FIRST v3 row of an adopted run (the adoption commit). Its predecessor is the
+        exact legacy v2 head; cursor, delivery owner, pending invocations, recovery link and
+        limits are that head's, verbatim; ``adoption`` is the closed command/target preimage.
+        A FRESH-edge head (still the parent's) instead carries what the child's first row would:
+        the re-entry ``position`` and the explicit ``time_recovery`` link with the
+        ``_manifest_data`` prior-limits rule (the bound time total replaced).
+        Returned unsaved: only the coordinator's adoption transaction appends it."""
+        run_id = snapshot.run_context.workflow_id
+        identity = {
+            "definition_digest": definition.definition_digest(),
+            "input_digest": self._input_binding(snapshot.node_outputs.get("__input__", snapshot.payload)),
+            "goal_id": snapshot.goal.goal_id,
+            "goal_digest": self._digest(snapshot.goal.model_dump(mode="json")),
+        }
+        data, status = self._manifest_data(
+            snapshot, None, identity=identity, values_incarnation=values_incarnation,
+            position=position or legacy_head.data["cursor"]["position"], fanout_progress=fanout_progress,
+            pending_invocations=legacy_head.data.get("pending_invocations") or {},
+            delivery=adoption["delivery"], limits=None,
+            time_recovery=time_recovery if time_recovery is not None else legacy_head.data.get("time_recovery"))
+        data["limits"] = dict(legacy_head.data.get("limits") or {})
+        if time_recovery is not None:
+            data["limits"]["timeout_s"] = data["time_recovery"]["amendment"]["new_total_timeout_s"]
+        data["adoption"] = {key: value for key, value in adoption.items() if key != "delivery"}
+        return WorkflowCheckpoint(
+            workflow_id=run_id, workflow_type=definition.workflow_id, session_id=run_id,
+            step_index=legacy_head.step_index + 1, status=status, data=data,
+            metadata={"content_sha256": self._digest(data),
+                      "previous_content_sha256": legacy_head.metadata["content_sha256"]},
+        )
 
     def record_result(self, run_id: str, workflow_type: str, association: dict, *, status: str) -> WorkflowCheckpoint:
         """Write ONE return-boundary revision carrying the compact result association.

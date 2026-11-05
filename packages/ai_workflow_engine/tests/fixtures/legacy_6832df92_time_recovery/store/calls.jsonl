@@ -1,0 +1,4 @@
+{"stage": "prepare", "pid": 8}
+{"stage": "a", "pid": 8, "work_id": "65edefe8e3d90692550a6f655cf4fbe650eafb298e28c256c7205ca41fba66a7", "run_id": "same-time-exhausted-run"}
+{"stage": "b", "pid": 8, "work_id": "a3ae37d37a32273a0b8ae8541511cf18ad2288584a82ca1e6fc4e8646247741e", "run_id": "same-time-exhausted-run"}
+{"stage": "c", "pid": 11, "work_id": "377ee5d1abb2815d9bec2b423ac0a2881e13e2e5e438951a5d666a09b942921e", "run_id": "same-time-exhausted-run"}

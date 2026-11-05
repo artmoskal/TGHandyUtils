@@ -1,0 +1,1 @@
+{"amendment": {"event_id": "time-only-not-an-answer", "source_wait_id": "wait-time-5d1fa15d9b55bfaaf8c53059e2b19df8", "source_event_id": "explicit-time-amendment", "expected_timeout_s": 4.0, "new_total_timeout_s": 6.0, "reason": "More time is not a domain answer"}}

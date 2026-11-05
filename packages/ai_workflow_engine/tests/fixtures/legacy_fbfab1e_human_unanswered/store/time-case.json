@@ -1,0 +1,1 @@
+{"amendment": {"event_id": "time-after-human_unanswered", "source_wait_id": "wait-0ffb6e095c7c6ce0f28a11a24d8dbe09", "source_event_id": "no-answer", "expected_timeout_s": 10.0, "new_total_timeout_s": 30.0, "reason": "More time is not a domain answer"}}

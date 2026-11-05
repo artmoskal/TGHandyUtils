@@ -61,6 +61,7 @@ from ai_workflow_engine.models import (
     WorkflowTraceEvent,
     WorkflowUsageSummary,
 )
+from ai_workflow_engine.planning import PlanProgressSummary
 from ai_workflow_engine.snapshot import MachineSnapshot
 from ai_workflow_engine.run_values import (
     NodeAggregate, RunValues, RunValuesBinding, ValueRef, ValueReferenceError, compose_aggregate,
@@ -135,6 +136,21 @@ class NodeResult(BaseModel):
     # index (in the same visit list) of the visit that produced that value, None when no visit
     # did (the run input). Every other visit's own output is the running payload after it.
     payload_source: Optional[int] = Field(default=None, ge=0)
+    # G2: a PLANNER visit's compact task-status counts of the plan it committed; an explicit
+    # None when it committed no valid plan. Display/progress data, never recovery authority.
+    plan_summary: Optional[PlanProgressSummary] = None
+
+    @model_validator(mode="after")
+    def _planner_rows_carry_their_summary(self) -> "NodeResult":
+        """G2/A1b: every current planner row states its summary explicitly (object or None), so a
+        row without the field is unsupported older data, never a silent "no plan"; other kinds
+        never carry one."""
+
+        if self.kind == "planner" and "plan_summary" not in self.model_fields_set:
+            raise ValueError(f"planner visit {self.node_id!r} must carry an explicit plan_summary")
+        if self.kind != "planner" and self.plan_summary is not None:
+            raise ValueError(f"only a planner visit carries a plan_summary (got {self.kind!r})")
+        return self
 
 
 class WorkflowRunResult(BaseModel):

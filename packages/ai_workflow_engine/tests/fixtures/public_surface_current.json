@@ -1,6 +1,8 @@
 {
   "exports": {
     "AccountingUncertainty": "export",
+    "AdoptionReceipt": "export",
+    "AdoptionSource": "export",
     "AgentCapability": "export",
     "AgentEpisodePlanner": "export",
     "AgentMemory": "export",
@@ -98,6 +100,7 @@
     "ObservationSequence": "export",
     "ObservationTextBody": "export",
     "PlanArtifact": "export",
+    "PlanProgressSummary": "export",
     "PlanTask": "export",
     "ProcessIOLimits": "export",
     "PromptCapturingLLMClient": "export",
@@ -297,6 +300,320 @@
         "unknown_cost"
       ],
       "title": "AccountingUncertainty",
+      "type": "object"
+    },
+    "AdoptionReceipt": {
+      "$defs": {
+        "AdoptionCommand": {
+          "additionalProperties": false,
+          "description": "The closed command preimage persisted in the adoption row (never self-referential).",
+          "properties": {
+            "source": {
+              "$ref": "#/$defs/AdoptionCommandSource"
+            }
+          },
+          "required": [
+            "source"
+          ],
+          "title": "AdoptionCommand",
+          "type": "object"
+        },
+        "AdoptionCommandSource": {
+          "additionalProperties": false,
+          "properties": {
+            "amendment": {
+              "$ref": "#/$defs/TimeExhaustionAmendment"
+            },
+            "definition_digest": {
+              "title": "Definition Digest",
+              "type": "string"
+            },
+            "entry": {
+              "$ref": "#/$defs/AdoptionEntry"
+            },
+            "goal_digest": {
+              "title": "Goal Digest",
+              "type": "string"
+            },
+            "input_digest": {
+              "title": "Input Digest",
+              "type": "string"
+            },
+            "journal_head": {
+              "$ref": "#/$defs/AdoptionRevision"
+            },
+            "lease_until": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Lease Until"
+            },
+            "registration_id": {
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "resume_attempts": {
+              "minimum": 0,
+              "title": "Resume Attempts",
+              "type": "integer"
+            },
+            "run_id": {
+              "title": "Run Id",
+              "type": "string"
+            },
+            "status": {
+              "title": "Status",
+              "type": "string"
+            },
+            "wait_id": {
+              "title": "Wait Id",
+              "type": "string"
+            },
+            "wait_version": {
+              "minimum": 1,
+              "title": "Wait Version",
+              "type": "integer"
+            },
+            "workflow_id": {
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "workflow_id",
+            "run_id",
+            "amendment",
+            "wait_id",
+            "registration_id",
+            "wait_version",
+            "status",
+            "resume_attempts",
+            "journal_head",
+            "entry",
+            "definition_digest",
+            "input_digest",
+            "goal_digest"
+          ],
+          "title": "AdoptionCommandSource",
+          "type": "object"
+        },
+        "AdoptionEntry": {
+          "additionalProperties": false,
+          "description": "The registered entry: the old wait, its registration and its outer-string wire digest,\nbound to the journal revision whose slots re-assemble exactly that wire.",
+          "properties": {
+            "digest": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Digest",
+              "type": "string"
+            },
+            "registration_id": {
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "registration_revision": {
+              "$ref": "#/$defs/AdoptionRevision"
+            },
+            "wait_id": {
+              "title": "Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "wait_id",
+            "registration_id",
+            "digest",
+            "registration_revision"
+          ],
+          "title": "AdoptionEntry",
+          "type": "object"
+        },
+        "AdoptionRevision": {
+          "additionalProperties": false,
+          "description": "One exact journal revision: its step and its integrity digest.",
+          "properties": {
+            "content_sha256": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "Content Sha256",
+              "type": "string"
+            },
+            "step_index": {
+              "minimum": 0,
+              "title": "Step Index",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "step_index",
+            "content_sha256"
+          ],
+          "title": "AdoptionRevision",
+          "type": "object"
+        },
+        "TimeExhaustionAmendment": {
+          "additionalProperties": false,
+          "description": "Explicit time-only command, never an accounting or caller-access grant.",
+          "properties": {
+            "event_id": {
+              "minLength": 1,
+              "title": "Event Id",
+              "type": "string"
+            },
+            "expected_timeout_s": {
+              "exclusiveMinimum": 0,
+              "title": "Expected Timeout S",
+              "type": "number"
+            },
+            "new_total_timeout_s": {
+              "exclusiveMinimum": 0,
+              "title": "New Total Timeout S",
+              "type": "number"
+            },
+            "reason": {
+              "maxLength": 500,
+              "minLength": 1,
+              "title": "Reason",
+              "type": "string"
+            },
+            "source_event_id": {
+              "minLength": 1,
+              "title": "Source Event Id",
+              "type": "string"
+            },
+            "source_wait_id": {
+              "minLength": 1,
+              "title": "Source Wait Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event_id",
+            "source_wait_id",
+            "source_event_id",
+            "expected_timeout_s",
+            "new_total_timeout_s",
+            "reason"
+          ],
+          "title": "TimeExhaustionAmendment",
+          "type": "object"
+        },
+        "WaitHandle": {
+          "additionalProperties": false,
+          "description": "What a product receives for a REGISTERED wait \u2014 never the raw snapshot (C1).\n\nv0.11.6: the handle is the continuation CAPABILITY. ``registration_id`` is the\nadapter's receipt identity for the exact accepted registration incarnation \u2014 delivery\nrequires the complete handle, and the coordinator refuses a registration id that does\nnot match its stored receipt. Persist the whole handle; a bare deterministic wait id\ncan no longer resume durable work.",
+          "properties": {
+            "deadline_at": {
+              "format": "date-time",
+              "title": "Deadline At",
+              "type": "string"
+            },
+            "registration_id": {
+              "title": "Registration Id",
+              "type": "string"
+            },
+            "run_id": {
+              "title": "Run Id",
+              "type": "string"
+            },
+            "status": {
+              "default": "pending",
+              "enum": [
+                "pending",
+                "claimed",
+                "completed",
+                "failed",
+                "cancelled"
+              ],
+              "title": "Status",
+              "type": "string"
+            },
+            "suspended_node": {
+              "title": "Suspended Node",
+              "type": "string"
+            },
+            "wait_id": {
+              "title": "Wait Id",
+              "type": "string"
+            },
+            "workflow_id": {
+              "title": "Workflow Id",
+              "type": "string"
+            }
+          },
+          "required": [
+            "wait_id",
+            "run_id",
+            "workflow_id",
+            "suspended_node",
+            "deadline_at",
+            "registration_id"
+          ],
+          "title": "WaitHandle",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Engine-issued, durable and reproducible: ``command``/``target``/``conversion_digest``\nare read back from the adoption row; ``commit`` is that row's EXTERNAL checkpoint\nmetadata. The target handle is the first exposure of the successor's full handle.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/AdoptionCommand"
+        },
+        "commit": {
+          "$ref": "#/$defs/AdoptionRevision"
+        },
+        "conversion_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Conversion Digest",
+          "type": "string"
+        },
+        "target": {
+          "$ref": "#/$defs/WaitHandle"
+        }
+      },
+      "required": [
+        "command",
+        "target",
+        "conversion_digest",
+        "commit"
+      ],
+      "title": "AdoptionReceipt",
+      "type": "object"
+    },
+    "AdoptionSource": {
+      "additionalProperties": false,
+      "description": "Read-only observation of an adoptable saved run (A2a): NOT a lease. ``adopt_saved_run``\nrechecks this exact pair under the fence and refuses a changed head; a lost-save retry\nreuses the ORIGINAL pair.",
+      "properties": {
+        "run_id": {
+          "title": "Run Id",
+          "type": "string"
+        },
+        "source_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "title": "Source Digest",
+          "type": "string"
+        },
+        "source_revision": {
+          "minimum": 0,
+          "title": "Source Revision",
+          "type": "integer"
+        },
+        "workflow_id": {
+          "title": "Workflow Id",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workflow_id",
+        "run_id",
+        "source_revision",
+        "source_digest"
+      ],
+      "title": "AdoptionSource",
       "type": "object"
     },
     "AgentRunRequest": {
@@ -4572,7 +4889,7 @@
           "title": "Run Timeout S"
         },
         "schema_version": {
-          "const": "v0.14",
+          "const": "v0.15",
           "title": "Schema Version",
           "type": "string"
         },
@@ -4841,6 +5158,68 @@
           "title": "NodeAggregate",
           "type": "object"
         },
+        "PlanProgressSummary": {
+          "additionalProperties": false,
+          "description": "G2: compact task-status counts of the plan ONE planner visit committed.\n\nDisplay/progress data only, never recovery authority (native acceptance owns reuse). It is\nderived in memory from the exact plan by :meth:`of`, which establishes\n``total == len(plan.tasks)``; a restored summary relies on its authenticated row\nassociation, never on decoding the plan to recount. An empty plan has ``total == 0``; a\nvisit that committed no valid plan carries an explicit ``None`` summary instead.",
+          "properties": {
+            "done": {
+              "minimum": 0,
+              "title": "Done",
+              "type": "integer"
+            },
+            "failed": {
+              "minimum": 0,
+              "title": "Failed",
+              "type": "integer"
+            },
+            "in_progress": {
+              "minimum": 0,
+              "title": "In Progress",
+              "type": "integer"
+            },
+            "partial": {
+              "minimum": 0,
+              "title": "Partial",
+              "type": "integer"
+            },
+            "pending": {
+              "minimum": 0,
+              "title": "Pending",
+              "type": "integer"
+            },
+            "plan_version": {
+              "title": "Plan Version",
+              "type": "integer"
+            },
+            "revision": {
+              "title": "Revision",
+              "type": "integer"
+            },
+            "skipped": {
+              "minimum": 0,
+              "title": "Skipped",
+              "type": "integer"
+            },
+            "total": {
+              "minimum": 0,
+              "title": "Total",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "plan_version",
+            "revision",
+            "total",
+            "pending",
+            "in_progress",
+            "done",
+            "partial",
+            "failed",
+            "skipped"
+          ],
+          "title": "PlanProgressSummary",
+          "type": "object"
+        },
         "ValueRef": {
           "additionalProperties": false,
           "description": "Compact reference to one immutable accepted value of a run.\n\nA ref is never authority by itself: a read also requires the run's value owner to\nhold it as a member (published by the run, or adopted from its committed record).",
@@ -4956,6 +5335,17 @@
           ],
           "default": null,
           "title": "Payload Source"
+        },
+        "plan_summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PlanProgressSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "status": {
           "title": "Status",
@@ -6269,6 +6659,68 @@
         "tasks"
       ],
       "title": "PlanArtifact",
+      "type": "object"
+    },
+    "PlanProgressSummary": {
+      "additionalProperties": false,
+      "description": "G2: compact task-status counts of the plan ONE planner visit committed.\n\nDisplay/progress data only, never recovery authority (native acceptance owns reuse). It is\nderived in memory from the exact plan by :meth:`of`, which establishes\n``total == len(plan.tasks)``; a restored summary relies on its authenticated row\nassociation, never on decoding the plan to recount. An empty plan has ``total == 0``; a\nvisit that committed no valid plan carries an explicit ``None`` summary instead.",
+      "properties": {
+        "done": {
+          "minimum": 0,
+          "title": "Done",
+          "type": "integer"
+        },
+        "failed": {
+          "minimum": 0,
+          "title": "Failed",
+          "type": "integer"
+        },
+        "in_progress": {
+          "minimum": 0,
+          "title": "In Progress",
+          "type": "integer"
+        },
+        "partial": {
+          "minimum": 0,
+          "title": "Partial",
+          "type": "integer"
+        },
+        "pending": {
+          "minimum": 0,
+          "title": "Pending",
+          "type": "integer"
+        },
+        "plan_version": {
+          "title": "Plan Version",
+          "type": "integer"
+        },
+        "revision": {
+          "title": "Revision",
+          "type": "integer"
+        },
+        "skipped": {
+          "minimum": 0,
+          "title": "Skipped",
+          "type": "integer"
+        },
+        "total": {
+          "minimum": 0,
+          "title": "Total",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "plan_version",
+        "revision",
+        "total",
+        "pending",
+        "in_progress",
+        "done",
+        "partial",
+        "failed",
+        "skipped"
+      ],
+      "title": "PlanProgressSummary",
       "type": "object"
     },
     "PlanTask": {
@@ -11704,7 +12156,7 @@
               "title": "Run Timeout S"
             },
             "schema_version": {
-              "const": "v0.14",
+              "const": "v0.15",
               "title": "Schema Version",
               "type": "string"
             },
@@ -11871,6 +12323,17 @@
               ],
               "default": null,
               "title": "Payload Source"
+            },
+            "plan_summary": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/PlanProgressSummary"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "status": {
               "title": "Status",
@@ -12098,6 +12561,68 @@
             "output_per_1m"
           ],
           "title": "NotionalRate",
+          "type": "object"
+        },
+        "PlanProgressSummary": {
+          "additionalProperties": false,
+          "description": "G2: compact task-status counts of the plan ONE planner visit committed.\n\nDisplay/progress data only, never recovery authority (native acceptance owns reuse). It is\nderived in memory from the exact plan by :meth:`of`, which establishes\n``total == len(plan.tasks)``; a restored summary relies on its authenticated row\nassociation, never on decoding the plan to recount. An empty plan has ``total == 0``; a\nvisit that committed no valid plan carries an explicit ``None`` summary instead.",
+          "properties": {
+            "done": {
+              "minimum": 0,
+              "title": "Done",
+              "type": "integer"
+            },
+            "failed": {
+              "minimum": 0,
+              "title": "Failed",
+              "type": "integer"
+            },
+            "in_progress": {
+              "minimum": 0,
+              "title": "In Progress",
+              "type": "integer"
+            },
+            "partial": {
+              "minimum": 0,
+              "title": "Partial",
+              "type": "integer"
+            },
+            "pending": {
+              "minimum": 0,
+              "title": "Pending",
+              "type": "integer"
+            },
+            "plan_version": {
+              "title": "Plan Version",
+              "type": "integer"
+            },
+            "revision": {
+              "title": "Revision",
+              "type": "integer"
+            },
+            "skipped": {
+              "minimum": 0,
+              "title": "Skipped",
+              "type": "integer"
+            },
+            "total": {
+              "minimum": 0,
+              "title": "Total",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "plan_version",
+            "revision",
+            "total",
+            "pending",
+            "in_progress",
+            "done",
+            "partial",
+            "failed",
+            "skipped"
+          ],
+          "title": "PlanProgressSummary",
           "type": "object"
         },
         "RunValuesBinding": {

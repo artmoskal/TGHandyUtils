@@ -624,7 +624,7 @@ def test_run_result_never_carries_both_public_wait_doors():
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     snapshot = MachineSnapshot(
-        schema_version="v0.14",
+        schema_version="v0.15",
         workflow_id="w", suspended_node="ask", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
@@ -707,7 +707,7 @@ def test_run_result_wait_door_matrix_is_status_dependent_and_typed():
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     snapshot = MachineSnapshot(
-        schema_version="v0.14",
+        schema_version="v0.15",
         workflow_id="w", suspended_node="ask", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
@@ -1532,7 +1532,7 @@ async def test_registration_mechanics_live_in_the_lifecycle_service():
     clock = _clock()
     runtime = DurableWaitRuntime(InMemoryWaitCoordinator(clock=clock), clock=clock)
     snapshot_json = MachineSnapshot(
-        schema_version="v0.14",
+        schema_version="v0.15",
         workflow_id="wf", suspended_node="gate", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "wf", "objective": "t", "goal_id": "g-wf"},
@@ -1564,7 +1564,7 @@ def _registration_request(**overrides):
         run_id="run-1", workflow_id="wf", definition_digest=_definition_digest(),
         suspended_node="gate", occurrence=0, policy=DurableWaitPolicy(timeout_s=60),
         snapshot_json=MachineSnapshot(
-            schema_version="v0.14",
+            schema_version="v0.15",
             workflow_id="wf", suspended_node="gate", node_status={}, routes={},
             node_results=[], artifacts=[],
             goal={"workflow_type": "wf", "objective": "t", "goal_id": "g-wf"},
@@ -6278,6 +6278,183 @@ async def test_s2_subworkflow_keeps_its_childs_own_provenance(tmp_path, child):
     cold = await _s2_child_engine(JsonlCheckpointStore(path), child=child).bind_result(result.model_dump(mode="json"))
     for bound in (result, cold):
         assert [bound.read("delegate"), bound.read("after")] == [expected, {"received": expected}]
+
+
+# ======================================================================================
+# G2 (agreed P1 53af0c6e + A1 8bb8397c): the latest planner visit's compact task-status
+# summary, carried on its committed row, read without decoding any task body.
+# ======================================================================================
+
+
+def _g2_engine(store, *, latest="invalid"):
+    """seed -> plan -> route(again: seed, bound 1 | done: finish) -> finish. The revisit goes through
+    ``seed`` so the planner's input is not a plan and its compiler really runs again.
+
+    Visit 1 executes four tasks: done, partial, failed and a compiler-``skipped`` one. Visit 2
+    (the LATEST) is ``latest``: "invalid" proposes new pending/in_progress tasks plus an
+    unregistered capability (validation fails; the merged plan carries all six statuses);
+    "failed" is a failed planner call; "non_plan" emits no plan; "empty" a valid empty plan."""
+    from ai_workflow_engine import CapabilityResult, PlanArtifact, PlanTask, WorkflowEngineBuilder
+
+    visits = {"count": 0}
+
+    def compile_plan(_context, _payload):
+        visits["count"] += 1
+        if latest == "empty":  # a truly empty committed plan needs no prior visit to merge
+            return PlanArtifact(goal="g2", tasks=[])
+        if visits["count"] == 1:
+            return PlanArtifact(goal="g2", tasks=[
+                PlanTask(task_id="t_done", description="d", capability="ok", payload="d"),
+                PlanTask(task_id="t_partial", description="p", capability="half", payload="p"),
+                PlanTask(task_id="t_failed", description="f", capability="bad", payload="f"),
+                PlanTask(task_id="t_skip", description="s", capability="ok", payload="s", status="skipped")])
+        if latest == "failed":
+            return CapabilityResult(status="failed", error="planner unavailable")
+        if latest == "non_plan":
+            return {"not": "a plan"}
+        return PlanArtifact(goal="g2", tasks=[
+            PlanTask(task_id="t_pend", description="n", capability="ok", payload="n"),
+            PlanTask(task_id="t_prog", description="i", capability="ok", payload="i", status="in_progress"),
+            PlanTask(task_id="t_missing", description="m", capability="missing", payload="m")])
+
+    builder = WorkflowEngineBuilder()
+    if store is not None:
+        builder.with_checkpoint_store(store)
+    for name, handler in (("seed", lambda _context, _payload: {"go": True}), ("compile", compile_plan),
+                          ("ok", lambda _context, task: {"task": task, "body": _s2_body(task)}),
+                          ("half", lambda _context, task: CapabilityResult(status="partial", output={"task": task}, error="half")),
+                          ("bad", lambda _context, _task: CapabilityResult(status="failed", error="bad")),
+                          ("route", lambda _context, _payload: "again"),
+                          ("finish", lambda _context, payload: payload)):
+        builder.register_capability(name, handler)
+    builder.register_workflow(WorkflowBuilder("g2").step("seed").plan("plan", capability="compile")
+                              .branch("route", {"again": "seed", "done": "finish"}, bounds={"again": 1},
+                                      exhausted={"again": "done"})
+                              .step("finish").build())
+    return builder.build()
+
+
+def _g2_counts(plan):
+    counts = {"total": len(plan["tasks"])}
+    for status in ("pending", "in_progress", "done", "partial", "failed", "skipped"):
+        counts[status] = sum(task["status"] == status for task in plan["tasks"])
+    return counts
+
+
+def _g2_summary(row):
+    return row.plan_summary.model_dump(exclude={"plan_version", "revision"})
+
+
+async def test_g2_latest_planner_summary_counts_all_six_statuses_without_body_loads(tmp_path, monkeypatch):
+    """G2 W1: the LATEST planner visit (validation-failed; its merged plan carries all six
+    statuses) and the earlier executed visit each carry their own exact summary; an explicit
+    recount of each committed plan agrees. Summary reads load ZERO values, warm and after a
+    cold bind; a selected task output loads exactly one; a whole plan read loads its compact
+    plan plus its element bodies."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    path = tmp_path / "progress.jsonl"
+    result = await _g2_engine(JsonlCheckpointStore(path)).run("g2", {})
+    visits = [row for row in result.node_results if row.node_id == "plan"]
+    assert [row.status for row in visits] == ["partial", "failed"], result.node_results
+    assert _g2_summary(result.node("plan")) == {"total": 7, "pending": 2, "in_progress": 1, "done": 1,
+                                                 "partial": 1, "failed": 1, "skipped": 1}
+    assert _g2_summary(visits[0]) == {"total": 4, "pending": 0, "in_progress": 0, "done": 1,
+                                      "partial": 1, "failed": 1, "skipped": 1}
+    for row in visits:  # control: the committed plan's own statuses, recounted explicitly
+        assert _g2_summary(row) == _g2_counts(result._visit_value(row))
+
+    loads = []
+    original = JsonlCheckpointStore.load_value
+
+    def counting(self, namespace, digest):
+        loads.append(digest)
+        return original(self, namespace, digest)
+
+    monkeypatch.setattr(JsonlCheckpointStore, "load_value", counting)
+    cold = await _g2_engine(JsonlCheckpointStore(path)).bind_result(result.model_dump(mode="json"))
+    loads.clear()
+    assert [_g2_summary(row) for row in cold.node_results if row.node_id == "plan"] == [
+        _g2_summary(row) for row in visits]
+    assert loads == []  # value loads: summary 0
+    assert cold.read_item("plan", "plan.t_done") == {"task": "d", "body": _s2_body("d")}
+    assert len(loads) == 1  # value loads: one selected task output
+    loads.clear()
+    cold.read("plan")
+    elements = len(cold.node("plan").aggregate.elements)
+    assert len(loads) == 1 + elements  # whole read: the compact plan + every element body
+
+
+@pytest.mark.parametrize("latest", ["failed", "non_plan", "empty"])
+async def test_g2_absent_latest_summary_never_falls_back(tmp_path, latest):
+    """G2 W2: a latest visit that committed no valid plan carries an explicit None (never the
+    earlier visit's counts); an empty valid plan is total 0, not absent (control)."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    result = await _g2_engine(JsonlCheckpointStore(tmp_path / "progress.jsonl"), latest=latest).run("g2", {})
+    latest_row = result.node("plan")
+    earlier = [row for row in result.node_results if row.node_id == "plan"][0]
+    assert _g2_summary(earlier)["total"] == (0 if latest == "empty" else 4)
+    if latest == "empty":
+        assert latest_row.plan_summary is not None and _g2_summary(latest_row)["total"] == 0
+    else:
+        assert latest_row.status == "failed" and latest_row.plan_summary is None
+        assert "plan_summary" in latest_row.model_fields_set  # explicit, not a defaulted absence
+
+
+async def test_g2_summary_tamper_and_corruption_refuse_with_valid_controls(tmp_path):
+    """G2 W5: a BALANCED count tamper (total still equals the sum) in a committed compact result
+    refuses at the cold bind (association integrity, not just the validator); a broken
+    invariant refuses at the model; an older row without the explicit field refuses; valid
+    controls bind."""
+    from ai_workflow_engine import JsonlCheckpointStore
+    from ai_workflow_engine.executor import NodeResult
+
+    path = tmp_path / "progress.jsonl"
+    result = await _g2_engine(JsonlCheckpointStore(path)).run("g2", {})
+    valid = result.model_dump(mode="json")
+    assert (await _g2_engine(JsonlCheckpointStore(path)).bind_result(valid)).node("plan").plan_summary is not None
+    tampered = _json.loads(_json.dumps(valid))
+    row = next(row for row in reversed(tampered["node_results"]) if row["node_id"] == "plan")
+    row["plan_summary"]["pending"] -= 1
+    row["plan_summary"]["done"] += 1  # balanced: total == sum still holds
+    with pytest.raises(ValueError, match="(?i)committed|binding|association"):
+        await _g2_engine(JsonlCheckpointStore(path)).bind_result(tampered)
+    broken = _json.loads(_json.dumps(row))
+    broken["plan_summary"]["total"] += 1
+    with pytest.raises(ValidationError):
+        NodeResult.model_validate(broken)
+    missing = {key: value for key, value in row.items() if key != "plan_summary"}
+    with pytest.raises(ValidationError):
+        NodeResult.model_validate(missing)
+
+
+async def test_g2_summary_survives_a_portable_local_pause_in_another_engine():
+    """G2 W4: a planner visit's summary travels in its committed row through a LOCAL wait's
+    portable snapshot (``to_json``) resumed in ANOTHER engine, and into the final result."""
+    from ai_workflow_engine import PlanArtifact, PlanTask, WorkflowEngineBuilder
+
+    def engine():
+        builder = WorkflowEngineBuilder()
+        for name, handler in (("compile", lambda _c, _p: PlanArtifact(goal="w4", tasks=[
+                                  PlanTask(task_id="one", description="one", capability="ok", payload="one"),
+                                  PlanTask(task_id="two", description="two", capability="ok", payload="two", status="skipped")])),
+                              ("ok", lambda _c, task: {"task": task}),
+                              ("gate", lambda context, _p: _S1Gate(status="answered" if context.metadata.get("resume_event") is not None else "pending")),
+                              ("after", lambda _c, payload: {"after": True})):
+            builder.register_capability(name, handler)
+        builder.register_workflow(WorkflowBuilder("g2_local").plan("plan", capability="compile")
+                                  .human("gate", wait_policy=LocalWaitPolicy()).step("after").build())
+        return builder.build()
+
+    pause = await engine().run("g2_local", {})
+    assert pause.status == "requires_user_input", pause
+    summary = pause.node("plan").plan_summary
+    assert summary.model_dump(exclude={"plan_version", "revision"}) == {
+        "total": 2, "pending": 0, "in_progress": 0, "done": 1, "partial": 0, "failed": 0, "skipped": 1}
+    resumed = await engine().resume(pause.snapshot.to_json(), "go")  # the portable form, another engine
+    assert resumed.status == "completed", resumed
+    assert resumed.node("plan").plan_summary == summary
 
 
 async def _s2_scale_case(root, element_kib, count, mode):

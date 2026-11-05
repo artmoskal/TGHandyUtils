@@ -90,7 +90,7 @@ class FakeNodeServices:
 
     def record(self, state, node, result, *, attempts, input_ref=None, output_ref=None,
                branch_label=None, force_status=None, error=None, fallback_reason=None,
-               aggregate=None, definition=None, payload_source=None):
+               aggregate=None, definition=None, payload_source=None, plan_summary=None):
         self.recorded.append((node.id, force_status or result.status, result.output))
         return {
             RUNNING_PAYLOAD: result.output,

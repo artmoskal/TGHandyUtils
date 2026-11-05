@@ -42,7 +42,7 @@ async def _existing_recovery_target(coordinator, source, command):
     return receipt, target_id, child
 
 
-async def _policy_target_handle(coordinator, workflow_id, command):
+async def _policy_target_handle(coordinator, workflow_id, command, checkpoint_store=None):
     source = await coordinator.get(command.source_wait_id)
     if source is None:
         raise NativeProgressError("unknown terminal source wait", reason="ineligible_recovery")
@@ -52,6 +52,15 @@ async def _policy_target_handle(coordinator, workflow_id, command):
     _source_receipt, _target_id, child = await _existing_recovery_target(coordinator, source, command)
     if child is None:
         raise NativeProgressError("recovery policy target child does not exist", reason="ineligible_recovery")
+    if child.status == "cancelled" and checkpoint_store is not None:  # G1/A2b: same authenticated mapping
+        from types import SimpleNamespace
+
+        from ai_workflow_engine.engine.adoption import adopted_successor
+
+        adopted = await adopted_successor(SimpleNamespace(checkpoint_store=checkpoint_store,
+                                                          wait_coordinator=coordinator), child, command)
+        if adopted is not None:
+            return adopted
     receipt = WaitReceipt.model_validate(_stored_model_data(await coordinator.load_receipt(child.wait_id)))
     if (receipt.wait_id != child.wait_id or receipt.accepted_deadline != child.deadline_at
             or receipt.wait_version > child.version):
@@ -221,70 +230,78 @@ async def continue_time_exhausted(engine, workflow_id, payload, *, goal, executi
         journal = CompiledProgressJournal(engine.checkpoint_store)
         saved = _request_binding(journal, definition, source, payload, goal)
         receipt, target_id, child = await _existing_recovery_target(runtime.coordinator, source, command)
-        if source.policy.max_resume_attempts is None:
-            _require_recovery_policy_support(runtime.coordinator)
-        if child is not None:
-            link = child.time_recovery
-        else:
-            timeout = saved.data["limits"].get("timeout_s")
-            elapsed = saved.data["machine"]["active_elapsed_s"]
-            if (timeout != command.expected_timeout_s or elapsed < timeout
-                    or command.new_total_timeout_s <= elapsed):
-                raise NativeProgressError("active time/expected total does not prove the requested exhaustion", reason="ineligible_recovery")
-            owner = saved.data.get("delivery") or {}
-            if owner.get("wait_id") != source.wait_id or owner.get("event_id") != command.source_event_id:
-                raise NativeProgressError("latest native cursor belongs to another delivery", reason="stale_claim")
-            if any(item["recovery"] == "never" for item in saved.data["pending_invocations"].values()):
-                raise NativeProgressError("unsettled effects have no safe retry disposition", reason="unsafe_recovery")
-            terminal = await runtime.coordinator.load_committed_outcome(source.wait_id, command.source_event_id)
-            from ai_workflow_engine.result_binding import committed_compact
+        # G1/A2b: an ADOPTED child continues as its authenticated ordinary successor through the
+        # same final delivery door below — no recovery re-registration, no null link.
+        from ai_workflow_engine.engine.adoption import adopted_successor
 
-            committed = committed_compact(terminal.commit.result)
-            if not _time_failure(committed, source.run_id):
-                raise NativeProgressError("committed outcome does not prove contained run time exhaustion", reason="ineligible_recovery")
-            usage = WorkflowUsageSummary.model_validate(committed.get("usage", {}))
-            terminal_digest, event_digest = terminal.content_digest, terminal.commit.event_digest
-            del terminal, committed  # Release the large result BEFORE accepted-state materialization.
-            usage_ref = engine.checkpoint_store.put_value(source.run_id, usage.model_dump(mode="json"))
-            link = TimeExhaustionRecovery(
-                amendment=command, source_registration_id=receipt.registration_id, source_wait_version=source.version,
-                source_event_digest=event_digest, source_outcome_digest=terminal_digest,
-                progress_revision=saved.step_index, progress_digest=saved.metadata["content_sha256"],
-                terminal_usage_ref=usage_ref, terminal_usage_unknown=usage.worker_call_count > len(usage.events),
-            )
-            now = runtime.now()
-            child = WaitRecord(
-                record_schema_version=WAIT_RECORD_SCHEMA_VERSION, wait_id=target_id, run_id=source.run_id,
-                workflow_id=source.workflow_id, suspended_node=saved.data["cursor"]["node_id"],
-                definition_digest=source.definition_digest, policy=source.policy,
-                created_at=now, deadline_at=now + timedelta(seconds=source.policy.timeout_s),
-                registration_attempt_id="time-" + command.event_id, time_recovery=link,
-                origin_segment_index=saved.data["machine"].get("segment_index"), correlation_id=source.correlation_id,
-            )
-        if child.status == "pending":
-            # Also check a previously prepared accounting-refused successor:
-            # valid consent cannot consume a now-exhausted call/spend ceiling.
-            summary = merged_usage(journal, saved, link)
-            limits = journal.remaining_limits(source.run_id, context.limits)
-            exhausted = any(limit is not None and total >= limit for limit, total in (
-                (limits.max_worker_calls, summary.worker_call_count),
-                (limits.max_text_calls, summary.text_call_count),
-                (limits.max_image_calls, summary.image_call_count),
-                (limits.max_estimated_usd, summary.metered_usd),
-            ) if total is not None)
-            if exhausted:
-                raise NativeProgressError("original known spend/call ceiling exhausted", reason="ineligible_recovery")
-        if child.policy.max_resume_attempts is None:
-            _require_recovery_policy_support(runtime.coordinator)
-        receipt = await runtime.coordinator.register_recovery(child, checkpoint_store=engine.checkpoint_store)
-        # An identical concurrent command may have won with its own creation
-        # timestamp/deadline. Deliver the ACCEPTED record, not our losing proposal.
-        child = await runtime.coordinator.get(target_id)
-        if child is None or child.time_recovery.amendment != command:
-            raise NativeProgressError("accepted recovery registration unavailable", reason="stale_claim")
-        handle = WaitHandle(wait_id=child.wait_id, run_id=child.run_id, workflow_id=child.workflow_id,
-                            suspended_node=child.suspended_node, deadline_at=child.deadline_at,
-                            registration_id=receipt.registration_id, status=child.status)
+        adopted = await adopted_successor(engine, child, command)
+        if adopted is not None:
+            handle = adopted
+        else:
+            if source.policy.max_resume_attempts is None:
+                _require_recovery_policy_support(runtime.coordinator)
+            if child is not None:
+                link = child.time_recovery
+            else:
+                timeout = saved.data["limits"].get("timeout_s")
+                elapsed = saved.data["machine"]["active_elapsed_s"]
+                if (timeout != command.expected_timeout_s or elapsed < timeout
+                        or command.new_total_timeout_s <= elapsed):
+                    raise NativeProgressError("active time/expected total does not prove the requested exhaustion", reason="ineligible_recovery")
+                owner = saved.data.get("delivery") or {}
+                if owner.get("wait_id") != source.wait_id or owner.get("event_id") != command.source_event_id:
+                    raise NativeProgressError("latest native cursor belongs to another delivery", reason="stale_claim")
+                if any(item["recovery"] == "never" for item in saved.data["pending_invocations"].values()):
+                    raise NativeProgressError("unsettled effects have no safe retry disposition", reason="unsafe_recovery")
+                terminal = await runtime.coordinator.load_committed_outcome(source.wait_id, command.source_event_id)
+                from ai_workflow_engine.result_binding import committed_compact
+
+                committed = committed_compact(terminal.commit.result)
+                if not _time_failure(committed, source.run_id):
+                    raise NativeProgressError("committed outcome does not prove contained run time exhaustion", reason="ineligible_recovery")
+                usage = WorkflowUsageSummary.model_validate(committed.get("usage", {}))
+                terminal_digest, event_digest = terminal.content_digest, terminal.commit.event_digest
+                del terminal, committed  # Release the large result BEFORE accepted-state materialization.
+                usage_ref = engine.checkpoint_store.put_value(source.run_id, usage.model_dump(mode="json"))
+                link = TimeExhaustionRecovery(
+                    amendment=command, source_registration_id=receipt.registration_id, source_wait_version=source.version,
+                    source_event_digest=event_digest, source_outcome_digest=terminal_digest,
+                    progress_revision=saved.step_index, progress_digest=saved.metadata["content_sha256"],
+                    terminal_usage_ref=usage_ref, terminal_usage_unknown=usage.worker_call_count > len(usage.events),
+                )
+                now = runtime.now()
+                child = WaitRecord(
+                    record_schema_version=WAIT_RECORD_SCHEMA_VERSION, wait_id=target_id, run_id=source.run_id,
+                    workflow_id=source.workflow_id, suspended_node=saved.data["cursor"]["node_id"],
+                    definition_digest=source.definition_digest, policy=source.policy,
+                    created_at=now, deadline_at=now + timedelta(seconds=source.policy.timeout_s),
+                    registration_attempt_id="time-" + command.event_id, time_recovery=link,
+                    origin_segment_index=saved.data["machine"].get("segment_index"), correlation_id=source.correlation_id,
+                )
+            if child.status == "pending":
+                # Also check a previously prepared accounting-refused successor:
+                # valid consent cannot consume a now-exhausted call/spend ceiling.
+                summary = merged_usage(journal, saved, link)
+                limits = journal.remaining_limits(source.run_id, context.limits)
+                exhausted = any(limit is not None and total >= limit for limit, total in (
+                    (limits.max_worker_calls, summary.worker_call_count),
+                    (limits.max_text_calls, summary.text_call_count),
+                    (limits.max_image_calls, summary.image_call_count),
+                    (limits.max_estimated_usd, summary.metered_usd),
+                ) if total is not None)
+                if exhausted:
+                    raise NativeProgressError("original known spend/call ceiling exhausted", reason="ineligible_recovery")
+            if child.policy.max_resume_attempts is None:
+                _require_recovery_policy_support(runtime.coordinator)
+            receipt = await runtime.coordinator.register_recovery(child, checkpoint_store=engine.checkpoint_store)
+            # An identical concurrent command may have won with its own creation
+            # timestamp/deadline. Deliver the ACCEPTED record, not our losing proposal.
+            child = await runtime.coordinator.get(target_id)
+            if child is None or child.time_recovery.amendment != command:
+                raise NativeProgressError("accepted recovery registration unavailable", reason="stale_claim")
+            handle = WaitHandle(wait_id=child.wait_id, run_id=child.run_id, workflow_id=child.workflow_id,
+                                suspended_node=child.suspended_node, deadline_at=child.deadline_at,
+                                registration_id=receipt.registration_id, status=child.status)
     except NativeProgressError as error:
         return WaitDeliveryOutcome(kind="rejected", wait_id=target_id, wait_status=source.status if source else "unknown",
                                    refusal_reason=error.reason, retryable=True, detail=str(error)[:500],

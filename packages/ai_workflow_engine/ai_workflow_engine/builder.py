@@ -547,6 +547,28 @@ class WorkflowEngine:
         result._values = owner
         return result
 
+    async def saved_run_adoption_source(self, workflow_id: str, payload: Any, *, goal: WorkflowGoal,
+                                        amendment: Any) -> Any:
+        """G1/A2a: read-only observation of a saved engine-v0.12.x time-recovery run's exact
+        source head (``source_revision``/``source_digest`` + run identity). Authenticates the
+        saved workflow/request/goal/amendment and lineage against one fresh compact head; loads
+        no value, outcome or entry body, claims nothing and grants no consent. NOT a lease."""
+        from ai_workflow_engine.engine.adoption import adoption_source
+
+        return await adoption_source(self, workflow_id, payload, goal=goal, amendment=amendment)
+
+    async def adopt_saved_run(self, workflow_id: str, payload: Any, *, goal: WorkflowGoal, amendment: Any,
+                              source_revision: int, source_digest: str) -> Any:
+        """G1: explicit, idempotent adoption of that saved run into the current representation.
+        Returns the engine-issued durable receipt, whose ``target`` is the FIRST exposure of the
+        successor's full handle; the same inputs after a lost reply/save return the same receipt.
+        Never a Continue/claim/policy change/consent. Caller-owned precondition: no old-engine
+        process serves this run's coordinator or journal until the receipt is saved and read back."""
+        from ai_workflow_engine.engine.adoption import adopt_saved_run
+
+        return await adopt_saved_run(self, workflow_id, payload, goal=goal, amendment=amendment,
+                                     source_revision=source_revision, source_digest=source_digest)
+
     async def continue_time_exhausted(self, workflow_id: str, payload: Any, *, goal: WorkflowGoal,
                                       amendment: Any, execution: Optional[RunExecutionRequest] = None,
                                       acknowledge_uncertainty: Optional[AccountingUncertainty] = None) -> WaitDeliveryOutcome:
@@ -584,7 +606,7 @@ class WorkflowEngine:
                 raise ValueError("time-recovery policy target requires its registered workflow_id")
             from ai_workflow_engine.time_recovery import _policy_target_handle
 
-            handle = await _policy_target_handle(coordinator, workflow_id, target)
+            handle = await _policy_target_handle(coordinator, workflow_id, target, self.checkpoint_store)
         else:
             handle = target
             if workflow_id is not None and workflow_id != handle.workflow_id:
@@ -986,6 +1008,7 @@ class WorkflowEngine:
 
         validated_acknowledgement = None
         validated_time_recovery = None
+        adopted_command = False
         time_recovery_reenter = False
         if isinstance(snapshot, str):
             # Portable form: bodies imported and digest-checked into a fresh owner. Compact
@@ -1071,6 +1094,17 @@ class WorkflowEngine:
                 if validated_time_recovery is not None:
                     resume_origin_index = delivery.get("origin_segment_index")
                     time_recovery_reenter = snapshot.reason == "time_exhaustion_reentry"
+                else:
+                    from ai_workflow_engine.engine.adoption import adopted_control
+
+                    # G1 A2b: an adopted successor's engine-issued command, authenticated
+                    # against the committed adoption row under this live claim. An adopted
+                    # delivery is always natively selected (its rows are the successor's), so
+                    # its validated latest row is THIS resume's own proof; without a proof the
+                    # delivery cannot be the adopted command and nothing more is read.
+                    adopted_command = proof is not None and adopted_control(
+                        self.checkpoint_store, snapshot.run_context.workflow_id, delivery,
+                        event_payload.get("payload"), head=proof.saved)
         elif self.checkpoint_store is not None and goal is None:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
@@ -1196,10 +1230,11 @@ class WorkflowEngine:
         from ai_workflow_engine.budget import _accounting_acknowledgement_scope
 
         with _accounting_acknowledgement_scope(validated_acknowledgement):
-            if validated_time_recovery is not None:
+            if validated_time_recovery is not None or adopted_command:
                 # The command binds admission/idempotency, NOT a domain answer.
                 # An unfinished human gate must ask again, not consume the time
-                # amendment as if the user had answered its question.
+                # amendment as if the user had answered its question — the same
+                # for an adopted successor's authenticated command (G1 A2b).
                 event_payload = {**event_payload, "payload": None}
             recovery_kwargs = ({"time_recovery": validated_time_recovery,
                                 "time_recovery_reenter": time_recovery_reenter}

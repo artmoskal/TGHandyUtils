@@ -226,7 +226,8 @@ class FileWaitCoordinator:
             prior_version = (state["records"][args[0].wait_id].version
                              if operation == "amend_recovery_policy" and args[0].wait_id in state["records"] else None)
             result = await getattr(reference, operation)(*args, **kwargs)
-            if (operation in {"register", "abort_registration", "complete", "fail", "cancel"} or recovery_created
+            if (operation in {"register", "abort_registration", "complete", "fail", "cancel", "register_adoption"}
+                    or recovery_created
                     or operation == "amend_recovery_policy" and result.version != prior_version
                     or operation == "claim_event" and result.kind in {"claimed", "attempts_exhausted"}):
                 self._commit(reference._state)
@@ -272,6 +273,39 @@ class FileWaitCoordinator:
         # _call holds this SAME flock; unwrap only the already bound store to
         # avoid recursively acquiring a second flock during the compact CAS.
         return await self._call("register_recovery", record, checkpoint_store=checkpoint_store.store)
+
+    async def registered_entry(self, wait_id: str) -> dict:
+        """G1 C1: the registered snapshot body's IMMUTABLE owner, registration and stored digest;
+        the stored bytes are verified in chunks and never decoded. A recovery chain is walked
+        through its compact links only: every hop's parent lineage is validated, a child's
+        inherited reference must equal its parent's exactly, and a cycle refuses; the owner is the
+        first non-recovery wait, whose reference must name itself and its current registration."""
+        from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+        with self._transaction():
+            state = self._load()
+            snapshots = state.get("snapshots", {})
+            owner, record, seen = wait_id, state["records"].get(wait_id), set()
+            while record is not None and record.time_recovery is not None:
+                if owner in seen:
+                    raise NativeProgressError("recovery entry chain is cyclic", reason="ineligible_recovery")
+                seen.add(owner)
+                parent = _validated_recovery_parent(state, record)
+                if snapshots.get(owner) != snapshots.get(parent.wait_id):
+                    raise NativeProgressError("recovery entry reference differs from its bound parent",
+                                              reason="ineligible_recovery")
+                owner, record = parent.wait_id, parent
+            reference, receipt = snapshots.get(owner), state["receipts"].get(owner)
+            if (record is None or receipt is None or not isinstance(reference, dict)
+                    or set(reference) != {"wait_id", "registration_id", "digest"}
+                    or reference["wait_id"] != owner or reference["registration_id"] != receipt.registration_id):
+                raise ValueError("registered wait entry reference unavailable")
+            namespace = json.dumps([reference["wait_id"], reference["registration_id"], "snapshots"])
+            self._values._verify(namespace, reference["digest"])
+            return dict(reference)
+
+    async def register_adoption(self, *args, **kwargs) -> WaitReceipt:
+        return await self._call("register_adoption", *args, **kwargs)
 
     async def claim_event(self, wait_id: str, event: WaitEvent, *, registration_id: str, lease_until: datetime) -> WaitClaimOutcome:
         return await self._call("claim_event", wait_id, event, registration_id=registration_id, lease_until=lease_until)
@@ -354,6 +388,12 @@ class _ClaimFencedCheckpointStore:
                         raise NativeProgressError("native progress predecessor integrity mismatch")
                 if checkpoint.metadata.get("previous_content_sha256") != expected_digest:
                     raise NativeProgressError("native progress predecessor changed before commit", reason="stale_claim")
+                # G1/A2b: an adopted run's rows keep naming their immutable adoption commit.
+                if previous is not None and ("adoption" in previous.data or "adoption_ref" in previous.data):
+                    expected_ref = (previous.data["adoption_ref"] if "adoption_ref" in previous.data else
+                                    {"step_index": previous.step_index, "content_sha256": expected_digest})
+                    if checkpoint.data.get("adoption_ref") != expected_ref or "adoption" in checkpoint.data:
+                        raise NativeProgressError("adopted native progress lost its adoption binding", reason="stale_claim")
                 prior_link = previous.data.get("time_recovery") if previous is not None else None
                 next_link = checkpoint.data.get("time_recovery")
                 if next_link != prior_link:
@@ -383,6 +423,10 @@ class _ClaimFencedCheckpointStore:
     def list(self, workflow_id):
         with self.coordinator._transaction():
             return self.store.list(workflow_id)
+
+    def find_reverse(self, workflow_id, predicate):
+        with self.coordinator._transaction():
+            return self.store.find_reverse(workflow_id, predicate)
 
     def put_value(self, workflow_id, value):
         # Facts alone never grant acceptance. The cursor still crosses save's

@@ -32,7 +32,7 @@ from ai_workflow_engine.run_values import (
     ValueReferenceError,
 )
 
-PORTABLE_RESULT_FORMAT = "portable-run-result-v0.14"
+PORTABLE_RESULT_FORMAT = "portable-run-result-v0.15"
 
 __all__ = [
     "PORTABLE_RESULT_FORMAT",

@@ -715,7 +715,8 @@ print('MEMORY=' + json.dumps(asyncio.run(fixture._memory_composed_cost(
 
 async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
                                crash=None, observation=False, state_bytes=0, state_tail="",
-                               timed_cost_fixture=False, amend_initial_policy=False, state_in="request"):
+                               timed_cost_fixture=False, amend_initial_policy=False, state_in="request",
+                               units=("a", "b", "c"), adapter="file", max_parallel=1):
     """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
 
     The injected session clock consumes the total after the second acceptance.
@@ -790,7 +791,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     async def done(_context, payload):
         calls["done"] += 1
         _log(tmp_path, "done")
-        assert [item["id"] for item in payload] == ["a", "b", "c"]
+        assert [item["id"] for item in payload] == list(units)
         return {"units": payload, "complete": True}
 
     async def expired(_context, payload):
@@ -800,7 +801,11 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
         _log(tmp_path, "finish")
         return payload
 
-    class InterruptedRegistration(FileWaitCoordinator):
+    from ai_workflow_engine import InMemoryWaitCoordinator
+
+    memory_state = {}  # ONE backing store shared by every engine this case builds (adapter="memory")
+
+    class InterruptedRegistration(FileWaitCoordinator if adapter == "file" else InMemoryWaitCoordinator):
         async def claim_event(self, *args, **kwargs):
             result = await super().claim_event(*args, **kwargs)
             if crash == "claim" and result.kind == "claimed":
@@ -822,10 +827,15 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
 
     def build(*, timeout=initial_timeout, max_worker_calls=8, max_estimated_usd=None, revision="v1",
               provider="deterministic-fixture", model="fixture-v1", effort="max"):
-        coordinator = InterruptedRegistration(tmp_path, clock=lambda: _clock(tmp_path))
+        progress = InterruptedProgress(tmp_path / "progress.jsonl")
+        if adapter == "file":
+            coordinator = InterruptedRegistration(tmp_path, clock=lambda: _clock(tmp_path))
+            progress = coordinator.checkpoint_store(progress)
+        else:
+            coordinator = InterruptedRegistration(clock=lambda: _clock(tmp_path), shared_state=memory_state)
         builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _clock(tmp_path))
         builder.with_model_profile(ModelProfile(name="time-selected", provider=provider, model=model, metadata={"effort": effort}))
-        builder.with_checkpoint_store(coordinator.checkpoint_store(InterruptedProgress(tmp_path / "progress.jsonl")))
+        builder.with_checkpoint_store(progress)
         builder.with_profile(WorkflowProfile(workflow_type="time-exhausted", limits=RuntimeLimits(
             timeout_s=timeout, max_worker_calls=max_worker_calls, max_estimated_usd=max_estimated_usd,
         )))
@@ -842,7 +852,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
         workflow = (WorkflowBuilder("time-exhausted")
             .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
             .step("prepare", input_key="__input__")
-            .fanout("units", capability="collect", item_gate="accept", items_key="prepare.units", max_parallel=1,
+            .fanout("units", capability="collect", item_gate="accept", items_key="prepare.units", max_parallel=max_parallel,
                     model_profile="time-selected")
             .step("done", input_key="units"))
         if later_wait:
@@ -853,7 +863,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
 
     goal = WorkflowGoal(workflow_type="time-exhausted", objective="Finish the same exact three units",
                         goal_id="time-exhausted-goal", metadata={"run_id": "same-time-exhausted-run"})
-    payload = {"units": ["a", "b", "c"]}
+    payload = {"units": list(units)}
     if state_bytes and state_in == "request":
         payload["synthetic_state"] = "x" * state_bytes + state_tail
     engine = build()
@@ -1377,7 +1387,7 @@ def _seed_combined_pending_invocation(root, run_id):
 
 def _released_preflight_refusal(root, mode, wheel):
     """The released 0.12.15 wheel's refusal for the SAME scenario, prepared by that wheel in
-    its OWN root: current state (snapshot v0.14, journal v3) is unreadable to it by design, so a
+    its OWN root: current state (snapshot v0.15, journal v3) is unreadable to it by design, so a
     shared root would compare a format refusal, not refusal semantics."""
     script = r'''
 import asyncio, importlib.util, json, sys
@@ -1774,6 +1784,1246 @@ async def test_time_exhausted_public_command_recovers_real_process_loss(tmp_path
     duplicate = json.loads(cold.stdout.splitlines()[-1])
     assert duplicate["kind"] == "duplicate" and duplicate["result_sha"] == result["result_sha"]
     assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+# ======================================================================================
+# G1 (agreed P2 9a1b84c1 + A2 3e76cc30; D0750 origin): explicit public adoption of a saved
+# engine-v0.12.x run whose time-recovery child was never exposed. Each fixture is the REAL old
+# writer's output, generated once by that writer's own fixture code (see the opt-in generator):
+# .16 is the ORIGINAL run's writer (RUN149), .18 the COPY writer (D0750).
+# ======================================================================================
+
+_G1_FIXTURES = Path(__file__).parent / "fixtures"
+# The .18 run input carries every character class the registered entry's outer-string wire
+# escapes (.16's fixture helper has no state_tail parameter).
+_G1_TAIL = '"\\é\U0001F600\x01\n'
+_G1_WRITERS = {
+    "6832df92": {"commit": "6832df92a96d693c37d05159f74f212328ec4240", "engine": "0.12.16", "tail": None},
+    "fbfab1e": {"commit": "fbfab1e048ce2eda55b6d2c392b477ca502aa53d", "engine": "0.12.18", "tail": _G1_TAIL},
+}
+# The child crash each oracle SHAPE records, per writer: ``time_recovery`` = the child committed the
+# third accepted unit (a child-owned head); ``fresh_edge`` = the child died BEFORE committing any
+# progress (the head is still the parent's terminal progress), with each writer's own crash point.
+# The ``human_*`` shapes run the generator's human flow first (``_G1_GENERATE``): the time command's
+# source is then the ``followup`` gate wait, and its fresh-edge child dies the same way.
+# ``chain_unanswered`` is the old suites' OWN two-amendment flow (the first ask exhausts inside the
+# time child's run; amendment 2's source is that failed time child), then the same crash.
+_G1_SHAPES = {
+    "time_recovery": {"6832df92": ("accepted-third", 62, "claimed"), "fbfab1e": ("accepted-third", 62, "claimed")},
+    "fresh_edge": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
+    "human_unanswered": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
+    "human_completed_after": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
+    "chain_unanswered": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
+}
+_G1_GENERATE = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+old, root, tail, crash = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
+flow = sys.argv[5] if len(sys.argv) > 5 else "edge"
+state = {"state_bytes": 8, **({} if tail is None else {"state_tail": tail}), **({} if flow == "edge" else {"later_wait": True})}
+import ai_workflow_engine
+from ai_workflow_engine import WaitEvent
+assert Path(ai_workflow_engine.__file__).resolve().is_relative_to(old.resolve()), ai_workflow_engine.__file__
+spec = importlib.util.spec_from_file_location("legacy_writer_fixture", old / "tests" / "test_durable_continuation.py")
+fixture = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = fixture
+spec.loader.exec_module(fixture)
+import pytest
+def facts():
+    head = json.loads((root / "progress.jsonl").read_text().splitlines()[-1])["data"]
+    command = json.loads((root / "time-case.json").read_text())["amendment"]
+    source = json.loads((root / "coordinator.json").read_text())["records"].get(command["source_wait_id"]) or {}
+    return {"command": command, "source": {key: source.get(key) for key in ("status", "failure_kind", "version")},
+            "cursor": head["cursor"], "owner": {key: head["delivery"].get(key) for key in ("wait_id", "event_id")},
+            "timeout_s": head["limits"].get("timeout_s"), "active_elapsed_s": head["machine"]["active_elapsed_s"],
+            "node_status": head["machine"]["node_status"].get(head["cursor"]["node_id"])}
+async def chain(case):
+    # The old suites' own two-amendment flow (test_time_exhausted_amendment_cannot_answer_an_unanswered_human_wait).
+    case.stopping[0], case.stop_index[0], case.stop_node[0], case.clock_advance[0] = True, -1, "followup", 4.0
+    first = {**case.amendment, "new_total_timeout_s": 4.0}
+    failed = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=first)
+    assert failed.run_result.status == "failed", failed
+    case.stopping[0] = False
+    return {"event_id": "time-only-not-an-answer", "source_wait_id": failed.wait_id, "source_event_id": first["event_id"],
+            "expected_timeout_s": 4.0, "new_total_timeout_s": 6.0, "reason": "More time is not a domain answer"}
+async def human(case):
+    # The fixture's followup clock hook fires only when the gate's INPUT carries ``complete``; a resumed
+    # gate's input is its own previous envelope, so that envelope carries the same flag (test double only).
+    class CompleteGate(fixture._Gate):
+        complete: bool = True
+    fixture._Gate = CompleteGate
+    first = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    assert first.run_result.status == "requires_user_input", first
+    gate = first.run_result.wait_handle
+    assert gate.suspended_node == "followup", gate
+    case.stopping[0], case.stop_index[0], case.stop_node[0], case.clock_advance[0] = True, -1, "followup", 10.0
+    answer, event_id = (None, "no-answer") if flow == "human_unanswered" else ("yes", "real-answer")
+    failed = await case.build().deliver_wait_event(gate, WaitEvent(kind="signal", event_id=event_id, payload=answer))
+    assert failed.run_result.status == "failed", failed
+    case.stopping[0] = False
+    return {"event_id": "time-after-" + flow, "source_wait_id": gate.wait_id, "source_event_id": event_id,
+            "expected_timeout_s": case.amendment["new_total_timeout_s"], "new_total_timeout_s": 30.0,
+            "reason": "More time is not a domain answer"}
+async def main():
+    patch = pytest.MonkeyPatch()
+    if crash == "prepare":
+        case = await fixture._time_exhausted_case(root, patch, **state)
+        if flow != "edge":
+            command = await (chain(case) if flow == "chain_unanswered" else human(case))
+            (root / "time-case.json").write_text(json.dumps({"amendment": command}))
+            print("G1FACTS=" + json.dumps(facts()), flush=True)
+        return
+    case = await fixture._time_exhausted_case(root, patch, prepared=False, crash=crash, **state)
+    outcome = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
+    print("G1OUTCOME=" + json.dumps({key: getattr(outcome, key, None) for key in
+                                     ("kind", "refusal_reason", "detail", "wait_id", "wait_status", "attempt")}, default=str), flush=True)
+    print("G1FACTS=" + json.dumps(facts()), flush=True)
+    sys.exit(64)  # the shape's crash point was not reached: the public outcome above says why
+asyncio.run(main())
+'''
+
+
+@pytest.mark.parametrize("shape", sorted(_G1_SHAPES))
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+def test_g1_generate_legacy_saved_child_fixture(tmp_path, request, writer, shape):
+    """G1 independent old-wire oracle per WRITER, generated ONCE (opt-in; select it explicitly
+    through ./test.sh).
+
+    The operator first extracts that writer's tree read-only from Git history into
+    ``infra/test-results/legacy-<writer>/`` (``git archive``; nothing is installed or committed
+    as source). Fresh processes whose import path holds ONLY that tree run the writer's OWN
+    fixture code: the prepared time-exhausted run, then the public ``continue_time_exhausted``
+    child that dies (exit 62) after committing the third accepted unit (``time_recovery``), or the
+    shape's own fresh-edge crash; ``human_*`` shapes first run the generator's human flow. The output
+    (store + PROVENANCE.json) becomes the static fixture; tests never run old code."""
+    import shutil
+    from importlib import metadata
+
+    selected = any("test_g1_generate_legacy_saved_child_fixture" in str(arg)
+                   for arg in request.config.invocation_params.args)
+    if not selected:
+        pytest.skip("select the G1 legacy fixture generator explicitly through ./test.sh")
+    spec = _G1_WRITERS[writer]
+    repo = Path(__file__).resolve().parents[3]
+    old = repo / f"infra/test-results/legacy-{writer}/packages/ai_workflow_engine"
+    assert (old / "ai_workflow_engine" / "__init__.py").is_file(), f"extract {writer} into infra/test-results/legacy-{writer} first"
+    crash, exit_code, child_status = _G1_SHAPES[shape][writer]
+    flow = shape if shape.startswith(("human_", "chain_")) else "edge"
+    # A changed generator never reuses an attempted output: flow shapes carry the script's own sha.
+    suffix = {"time_recovery": "", "fresh_edge": "-fresh_edge"}.get(
+        shape, f"-{shape}-g{hashlib.sha256(_G1_GENERATE.encode()).hexdigest()[:8]}")
+    out = repo / f"infra/test-results/legacy-{writer}{suffix}-out"
+    out.mkdir(parents=True, exist_ok=False)  # one generation; never overwrite a recorded oracle
+    root = out / "store"
+    root.mkdir()
+    env = {**os.environ, "PYTHONPATH": str(old)}
+    for crash, expected in (("prepare", 0), (crash, exit_code)):
+        run = subprocess.run([sys.executable, "-c", _G1_GENERATE, str(old), str(root), json.dumps(spec["tail"]), crash, flow],
+                             env=env, cwd=tmp_path, capture_output=True, text=True, timeout=120)
+        (out / f"{crash}.log").write_text(run.stdout + run.stderr)
+        assert run.returncode == expected, (crash, run.stdout[-4000:], run.stderr[-8000:])
+    (root / "now.txt").write_text((_NOW + timedelta(seconds=301)).isoformat())  # the claimant's lease has expired
+    amendment = json.loads((root / "time-case.json").read_text())["amendment"]
+    control = json.loads((root / "coordinator.json").read_text())
+    head = json.loads((root / "progress.jsonl").read_text().splitlines()[-1])
+    child = next(record for record in control["records"].values()
+                 if (record.get("time_recovery") or {}).get("amendment", {}).get("event_id") == amendment["event_id"])
+    files = {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+             for path in sorted(root.rglob("*")) if path.is_file()}
+    provenance = {
+        "writer": {"commit": spec["commit"], "engine": spec["engine"],
+                   "tests_sha256": hashlib.sha256((old / "tests/test_durable_continuation.py").read_bytes()).hexdigest(),
+                   "engine_init_sha256": hashlib.sha256((old / "ai_workflow_engine/__init__.py").read_bytes()).hexdigest(),
+                   "generator_sha256": hashlib.sha256(_G1_GENERATE.encode()).hexdigest(),
+                   "python": sys.version.split()[0], "pydantic": metadata.version("pydantic")},
+        "amendment": amendment, "tail": spec["tail"],
+        "head": {"step_index": head["step_index"], "content_sha256": head["metadata"]["content_sha256"],
+                 "schema_version": head["data"]["schema_version"], "cursor": head["data"]["cursor"],
+                 "node_status": head["data"]["machine"]["node_status"].get(head["data"]["cursor"]["node_id"])},
+        "entry": {"wait_id": amendment["source_wait_id"], **control["snapshots"][amendment["source_wait_id"]]},
+        "child": {key: child[key] for key in ("wait_id", "status", "version", "resume_attempts")},
+        "files": files,
+    }
+    (out / "PROVENANCE.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
+    assert provenance["head"]["schema_version"] == "compiled-progress-v2" and provenance["child"]["status"] == child_status
+    assert provenance["head"]["cursor"] == {"node_id": "followup" if flow != "edge" else "units", "position": "after"}
+    if flow in {"human_unanswered", "chain_unanswered"}:
+        assert provenance["head"]["node_status"] == "requires_user_input", provenance["head"]
+    elif flow == "human_completed_after":
+        assert provenance["head"]["node_status"] in {"accepted", "completed"}, provenance["head"]
+    shutil.rmtree(tmp_path, ignore_errors=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+async def test_g1_public_handleless_adoption_continues_a_real_saved_child(tmp_path, monkeypatch, writer):
+    """G1 F1, per writer (.16 original, .18 COPY): ONLY public inputs, fresh engines, the real old store (entry W0 differs from the
+    later child-owned head; recovery child W1 claimed then lost; retained unknown usage).
+
+    Head read -> adopt -> lost reply/SQL save -> same-command retry returns the SAME receipt ->
+    the cold ORIGINAL saved command refuses strictly without consent, then with fixture-only
+    exact consent executes ONE pending effect, redispatches no accepted unit, keeps accounting/
+    history, and the receipt's full handle is the duplicate-equivalent explicit door."""
+    import shutil
+
+    from ai_workflow_engine import TimeExhaustionAmendment
+
+    fixture = _G1_FIXTURES / f"legacy_{writer}_time_recovery"
+    provenance = json.loads((fixture / "PROVENANCE.json").read_text())
+    assert provenance["writer"]["commit"] == _G1_WRITERS[writer]["commit"]
+    root = tmp_path / "store"
+    shutil.copytree(fixture / "store", root)
+    assert {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(root.rglob("*")) if path.is_file()} == provenance["files"]  # the exact old bytes
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8,
+                                      state_tail=_G1_WRITERS[writer]["tail"] or "")
+    request = dict(goal=case.goal, amendment=case.amendment)
+    assert case.amendment == provenance["amendment"]
+
+    # Current-only: the unchanged saved command cannot run old state, and nothing executes.
+    old = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert old.kind == "rejected" and old.refusal_reason == "progress_unavailable", old
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+    assert pair == {"source_revision": provenance["head"]["step_index"], "source_digest": provenance["head"]["content_sha256"]}
+    receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+    # Lost reply / lost SQL save: a fresh engine, the ORIGINAL pair, the SAME engine-issued receipt.
+    assert await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair) == receipt
+    entry = receipt.command.source.entry
+    assert entry.digest == provenance["entry"]["digest"]  # the old outer-string wire, independently recorded
+    assert entry.registration_revision != receipt.command.source.journal_head  # entry is not the later head
+    assert receipt.command.source.wait_id == provenance["child"]["wait_id"] != receipt.target.wait_id
+    assert case.calls == Counter()
+
+    # Retained unknown usage: strict refusal without consent, zero execution. The refusal reports
+    # the PRESERVED historical attempt count and makes no NEW claim or control mutation.
+    successor = await case.build().wait_coordinator.get(receipt.target.wait_id)
+    strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert strict.refusal_reason == "accounting_unknown", strict
+    assert strict.attempt == provenance["child"]["resume_attempts"] == successor.resume_attempts
+    assert await case.build().wait_coordinator.get(receipt.target.wait_id) == successor
+    assert case.calls == Counter()
+    # Fixture-only exact consent (never consent for the preserved audit): ONE pending effect runs.
+    done = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, **request, acknowledge_uncertainty=strict.accounting_uncertainty)
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    assert case.calls == Counter({"done": 1})  # zero accepted redispatch
+    assert Counter(row["stage"] for row in _calls(root)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    assert done.run_result.usage.terminal_uncertainties  # unknown usage stays unknown
+    # The receipt's full handle names the same accepted command: duplicate-equivalent, no second run.
+    command = TimeExhaustionAmendment.model_validate(case.amendment)
+    duplicate = await case.build().deliver_wait_event(
+        receipt.target, WaitEvent(kind="signal", event_id=command.event_id, payload=command.model_dump(mode="json")))
+    assert duplicate.kind == "duplicate", duplicate
+    assert case.calls == Counter({"done": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+async def test_g1_adoption_reenters_a_fresh_edge_saved_child(tmp_path, monkeypatch, writer):
+    """G1 fresh edge: the saved child died BEFORE committing progress (6832df92 ``registration``,
+    fbfab1e ``claim``), so the head is still the parent's terminal progress, whose native round is
+    UNFINISHED (a and b accepted). Adoption applies the child's first-delivery re-entry; the cold
+    ORIGINAL command refuses strictly without consent, then with fixture-only exact consent
+    dispatches ONLY the unaccepted unit c, redispatches no accepted unit and runs ``done`` once."""
+    import shutil
+
+    fixture = _G1_FIXTURES / f"legacy_{writer}_fresh_edge"
+    provenance = json.loads((fixture / "PROVENANCE.json").read_text())
+    assert provenance["writer"]["commit"] == _G1_WRITERS[writer]["commit"]
+    assert provenance["child"]["status"] == _G1_SHAPES["fresh_edge"][writer][2]
+    root = tmp_path / "store"
+    shutil.copytree(fixture / "store", root)
+    assert {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(root.rglob("*")) if path.is_file()} == provenance["files"]
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8,
+                                      state_tail=_G1_WRITERS[writer]["tail"] or "")
+    request = dict(goal=case.goal, amendment=case.amendment)
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+    receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+    assert await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair) == receipt
+    assert receipt.command.source.entry.digest == provenance["entry"]["digest"]
+    strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert strict.refusal_reason == "accounting_unknown", strict
+    assert case.calls == Counter()
+    done = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, **request, acknowledge_uncertainty=strict.accounting_uncertainty)
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    assert case.calls == Counter({"c": 1, "done": 1})  # only the unaccepted unit, then done
+    assert Counter(row["stage"] for row in _calls(root)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+async def _g1_adopted_human(tmp_path, monkeypatch, writer, shape):
+    """Copy one human-shape legacy oracle, verify its exact bytes, adopt it (public, handleless)."""
+    import shutil
+
+    fixture = _G1_FIXTURES / f"legacy_{writer}_{shape}"
+    provenance = json.loads((fixture / "PROVENANCE.json").read_text())
+    assert provenance["writer"]["commit"] == _G1_WRITERS[writer]["commit"]
+    assert provenance["head"]["cursor"] == {"node_id": "followup", "position": "after"}
+    root = tmp_path / "store"
+    shutil.copytree(fixture / "store", root)
+    assert {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(root.rglob("*")) if path.is_file()} == provenance["files"]
+    legacy_waits = set(json.loads((root / "coordinator.json").read_text())["records"])
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, later_wait=True, state_bytes=8,
+                                      state_tail=_G1_WRITERS[writer]["tail"] or "")
+    request = dict(goal=case.goal, amendment=case.amendment)
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+    receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+    # Lost reply: a fresh engine with the ORIGINAL pair returns the SAME engine-issued receipt.
+    assert await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair) == receipt
+    assert receipt.command.source.entry.digest == provenance["entry"]["digest"]
+    assert receipt.command.source.wait_id == provenance["child"]["wait_id"]
+    assert receipt.command.source.resume_attempts == provenance["child"]["resume_attempts"]
+    return root, case, request, receipt, legacy_waits
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+async def test_g1_adopted_unfinished_human_asks_again_then_takes_a_real_answer(tmp_path, monkeypatch, writer):
+    """G1 H1, unfinished adopted human: time ran out while the followup gate asked again, and the
+    command's fresh-edge child died. The adopted command is control, never the gate's answer: W2
+    re-enters the gate, which asks again under a NEW wait (no ``finish``); an ordinary real answer
+    then completes the run."""
+    root, case, request, receipt, legacy_waits = await _g1_adopted_human(tmp_path, monkeypatch, writer, "human_unanswered")
+    waiting = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert waiting.kind == "executed" and waiting.run_result.status == "requires_user_input", waiting
+    gate = waiting.run_result.wait_handle
+    assert gate.suspended_node == "followup" and gate.wait_id not in legacy_waits | {receipt.target.wait_id}
+    assert "finish" not in {row["stage"] for row in _calls(root)}
+    answered = await case.build().deliver_wait_event(
+        gate, WaitEvent(kind="signal", event_id="real-answer-after-adoption", payload="yes"))
+    assert answered.kind == "executed" and answered.run_result.status == "completed", answered
+    assert Counter(row["stage"] for row in _calls(root)) == Counter(
+        {"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1, "finish": 1})
+
+
+@pytest.mark.asyncio
+async def test_g1_ordinary_human_gate_takes_an_amendment_shaped_payload_as_its_answer(tmp_path):
+    """G1 A2b negative control: payload SHAPE is never authority. An ordinary, never adopted
+    durable human gate with native progress receives a payload shaped exactly like a
+    ``TimeExhaustionAmendment`` as its answer; only the committed adoption row (through this
+    resume's own validated proof) makes a delivery control."""
+    from ai_workflow_engine import (DurableWaitPolicy, FileWaitCoordinator, JsonlCheckpointStore,
+                                    TimeExhaustionAmendment, WaitEvent, WorkflowBuilder,
+                                    WorkflowEngineBuilder, WorkflowGoal)
+
+    seen = []
+
+    def gate(context, _payload):
+        event = context.metadata.get("resume_event")
+        if event is None:
+            return _Gate(status="pending", data={})
+        seen.append(event)
+        return _Gate(status="answered", data={"answer": event})
+
+    def finish(_context, payload):
+        return payload
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _clock(tmp_path))
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _clock(tmp_path))
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+    for name, handler in {"gate": gate, "finish": finish, "expired": finish}.items():
+        builder.register_capability(name, handler)
+    builder.register_workflow(WorkflowBuilder("ordinary-gate")
+                              .wait("gate", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+                              .step("finish").step("expired").build())
+    engine = builder.build()
+    paused = await engine.run("ordinary-gate", {"ask": "?"}, goal=WorkflowGoal(
+        goal_id="ordinary-goal", workflow_type="ordinary-gate", objective="an ordinary durable gate",
+        metadata={"run_id": "ordinary-run"}))
+    assert paused.status == "requires_user_input", paused
+    shaped = TimeExhaustionAmendment(
+        event_id="looks-like-control", source_wait_id=paused.wait_handle.wait_id, source_event_id="none",
+        expected_timeout_s=1.0, new_total_timeout_s=2.0, reason="shape only, never authority",
+    ).model_dump(mode="json")
+    done = await engine.deliver_wait_event(paused.wait_handle, WaitEvent(
+        kind="signal", event_id="looks-like-control", payload=shaped))
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    assert seen == [shaped]  # delivered as the gate's answer, not suppressed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter", ["memory", "file"])
+async def test_g1_registered_entry_resolves_a_deep_chain_to_its_body_owner(tmp_path, monkeypatch, adapter):
+    """G1 C1 on BOTH adapters, current public flow: W0 (the original wait) -> W1 (time child,
+    exhausted again at the followup gate's ask) -> W2 (time child of W1, exhausted again). Every
+    hop's ``registered_entry`` is W0's exact entry (owner, registration, digest); a one-parent
+    resolution would name W1. A forged parent receipt, a child body/reference that differs from
+    its parent's, and a self-cycle each refuse."""
+    import copy
+
+    from ai_workflow_engine import InMemoryWaitCoordinator
+
+    case = await _time_exhausted_case(tmp_path, monkeypatch, later_wait=True, adapter=adapter)
+    case.stopping[0], case.stop_index[0], case.stop_node[0], case.clock_advance[0] = True, -1, "followup", 4.0
+    first = {**case.amendment, "new_total_timeout_s": 4.0}
+    one = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=first)
+    assert one.run_result.status == "failed", one
+    second = {"event_id": "time-again", "source_wait_id": one.wait_id, "source_event_id": first["event_id"],
+              "expected_timeout_s": 4.0, "new_total_timeout_s": 8.0, "reason": "More time is not a domain answer"}
+    two = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=second)
+    assert two.run_result.status == "failed", two
+    coordinator = case.build().wait_coordinator
+    owner = case.amendment["source_wait_id"]
+    entry = await coordinator.registered_entry(owner)
+    assert entry["wait_id"] == owner
+    for hop in (one.wait_id, two.wait_id):
+        assert await coordinator.registered_entry(hop) == entry, hop
+
+    async def refuses(mutate, wait_id):
+        if adapter == "memory":
+            state = copy.deepcopy(coordinator._state)
+            mutate(state)
+            probe = InMemoryWaitCoordinator(clock=lambda: _clock(tmp_path), shared_state=state)
+            with pytest.raises(ValueError):
+                await probe.registered_entry(wait_id)
+            return
+        path = tmp_path / "coordinator.json"
+        original = path.read_bytes()
+        state = json.loads(original)
+        mutate(state)
+        path.write_text(json.dumps(state))
+        try:
+            with pytest.raises(ValueError):
+                await FileWaitCoordinator(tmp_path, clock=lambda: _clock(tmp_path)).registered_entry(wait_id)
+        finally:
+            path.write_bytes(original)
+
+    def forged_receipt(state):
+        receipt = state["receipts"][one.wait_id]
+        state["receipts"][one.wait_id] = (receipt.model_copy(update={"registration_id": "reg-forged"})
+                                          if adapter == "memory" else {**receipt, "registration_id": "reg-forged"})
+
+    def foreign_body(state):
+        body = state["snapshots"][two.wait_id]
+        state["snapshots"][two.wait_id] = body + " " if adapter == "memory" else {**body, "digest": "0" * 64}
+
+    def self_cycle(state):
+        record, link = state["records"][one.wait_id], state["records"][two.wait_id]
+        state["records"][one.wait_id] = (record.model_copy(update={"time_recovery": link.time_recovery})
+                                         if adapter == "memory" else {**record, "time_recovery": link["time_recovery"]})
+
+    await refuses(forged_receipt, two.wait_id)
+    await refuses(foreign_body, two.wait_id)
+    await refuses(self_cycle, one.wait_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+async def test_g1_adopted_two_amendment_chain_asks_again_then_takes_a_real_answer(tmp_path, monkeypatch, writer):
+    """G1 C1 + H1 on the old suites' OWN two-amendment flow: amendment 2's source is the FAILED time
+    child of amendment 1 (its run exhausted at the followup gate's first ask), and amendment 2's
+    child died before committing. The registered entry is the chain's immutable body owner (the
+    original wait), while the command/child lineage stays amendment 2's. Adoption is handleless and
+    idempotent; the cold original command re-enters the gate, which asks again under a NEW wait
+    (control is never an answer); accepted work is not redispatched, unknown usage is retained, and
+    a real answer then completes the run."""
+    root, case, request, receipt, legacy_waits = await _g1_adopted_human(tmp_path, monkeypatch, writer, "chain_unanswered")
+    provenance = json.loads((_G1_FIXTURES / f"legacy_{writer}_chain_unanswered" / "PROVENANCE.json").read_text())
+    command = receipt.command.source
+    assert command.entry.wait_id == provenance["entry"]["wait_id"] != command.amendment.source_wait_id
+    waiting = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert waiting.kind == "executed" and waiting.run_result.status == "requires_user_input", waiting
+    gate = waiting.run_result.wait_handle
+    assert gate.suspended_node == "followup" and gate.wait_id not in legacy_waits | {receipt.target.wait_id}
+    assert Counter(row["stage"] for row in _calls(root)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+    answered = await case.build().deliver_wait_event(
+        gate, WaitEvent(kind="signal", event_id="real-answer-after-chain-adoption", payload="yes"))
+    assert answered.kind == "executed" and answered.run_result.status == "completed", answered
+    assert answered.run_result.usage.terminal_uncertainties  # unknown usage stays unknown
+    assert Counter(row["stage"] for row in _calls(root)) == Counter(
+        {"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1, "finish": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+async def test_g1_adopted_completed_after_human_stays_completed(tmp_path, monkeypatch, writer):
+    """G1 H1, completed-after adopted human: a real answer completed the followup gate and time ran
+    out right after its commit; the command's fresh-edge child died. Adoption keeps that committed
+    boundary: the gate is skipped without re-execution and only ``finish`` runs."""
+    root, case, request, _receipt, _legacy = await _g1_adopted_human(tmp_path, monkeypatch, writer, "human_completed_after")
+    done = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    skips = {event.metadata.get("skip_reason") for event in done.run_result.trace
+             if event.node == "followup" and event.phase == "node:execution:skip"}
+    assert skips == {"resume_committed_after"}, skips
+    assert Counter(row["stage"] for row in _calls(root)) == Counter(
+        {"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1, "finish": 1})
+
+
+# G1 B4 (P2 B4; rules declared before any result): a two-point memory fit of adoption on each
+# writer's OWN legacy stores, opt-in, every phase a fresh process. N axis: N accepted native items
+# of B = 1 MiB in an unfinished gated round (largest value 1 MiB); L axis: N = 32 plus ONE run-input
+# value of L bytes. Each point is generated once and measured twice.
+_B4_MIB = 1024 * 1024
+_B4_POINTS = {"N32": (32, 8), "N128": (128, 8), "L16": (32, 16 * _B4_MIB), "L128": (32, 128 * _B4_MIB)}
+_B4_LMAX, _B4_NREAL = 121_773_150, 5_246  # PRESTAGE largest value / value count of the preserved corpus
+_B4_DRIVE = r"""
+import asyncio, importlib.util, json, os, sys, time
+from pathlib import Path
+old, root, mode = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3]
+n, input_bytes, timeout = int(sys.argv[4]), int(sys.argv[5]), float(sys.argv[6])
+import ai_workflow_engine
+assert Path(ai_workflow_engine.__file__).resolve().is_relative_to(old.resolve()), ai_workflow_engine.__file__
+spec = importlib.util.spec_from_file_location("legacy_writer_fixture", old / "tests" / "test_durable_continuation.py")
+fx = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = fx
+spec.loader.exec_module(fx)
+import pytest
+from ai_workflow_engine.run_session import WorkflowRunSession
+# The writer's OWN public API with the fixture's time-exhausted definition and goal, scaled: units
+# u0000..u{n} with max_parallel=2 and an L-byte run input. The round is stopped INSIDE itself, so no
+# combined output value is ever stored (A1): collect(u{n-1}) returns only after collect(u{n}) has
+# ENTERED (a handler barrier, never inside the acceptance gate), u{n} then stays in flight, and the
+# n-th acceptance consumes the total; the real graph failsafe contains the run mid-round.
+units = [f"u{i:04}" for i in range(n + 1)]
+payload = {"units": units, **({"synthetic_state": "x" * input_bytes} if input_bytes else {})}
+goal = fx.WorkflowGoal(workflow_type="time-exhausted", objective="Finish the same exact three units",
+                       goal_id="time-exhausted-goal", metadata={"run_id": "same-time-exhausted-run"})
+ticks, stopping = [0.0], [mode == "prepare"]
+patch = pytest.MonkeyPatch()
+start_window = WorkflowRunSession.start_execution_window
+patch.setattr(WorkflowRunSession, "start_execution_window",
+              lambda session, **kwargs: start_window(session, **{**kwargs, "clock": lambda: ticks[0]}))
+last_entered = asyncio.Event()
+async def admission(context, data):
+    return fx._Gate(status="answered" if context.metadata.get("resume_event") else "pending", data=data)
+async def prepare(_context, data):
+    return data
+async def collect(context, item):
+    if stopping[0] and item == units[n]:
+        last_entered.set()
+        await asyncio.Event().wait()  # in flight until the failsafe contains the run
+    if stopping[0] and item == units[n - 1]:
+        await last_entered.wait()  # the handler barrier, BEFORE this handler returns
+    fx.record_usage_event(fx.WorkflowUsageEvent(
+        provider=context.model_profile.provider, model=context.model_profile.model, operation="chat",
+        node="units", estimated_usd=0.01, event_id=f"usage-{item}"))
+    return {"id": item, "run_id": context.run_context.workflow_id, "body": "u" * (1024 * 1024 - 256)}
+async def accept(_context, data):
+    if data["result"]["status"] != "accepted":
+        return "reject"
+    if stopping[0] and data["index"] == n - 1:
+        ticks[0] += timeout
+    return "accept"
+async def done(_context, data):
+    return {"units": len(data), "complete": True}
+async def finish(_context, data):
+    return data
+async def expired(_context, data):
+    raise AssertionError("no wait-timeout route")
+def build(crash=None):
+    class Interrupted(fx.FileWaitCoordinator):
+        async def register_recovery(self, record, **kwargs):
+            receipt = await super().register_recovery(record, **kwargs)
+            if crash == "registration":
+                os._exit(61)
+            return receipt
+    coordinator = Interrupted(root, clock=lambda: fx._clock(root))
+    builder = fx.WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: fx._clock(root))
+    builder.with_model_profile(fx.ModelProfile(name="time-selected", provider="deterministic-fixture",
+                                               model="fixture-v1", metadata={"effort": "max"}))
+    builder.with_checkpoint_store(coordinator.checkpoint_store(fx.JsonlCheckpointStore(root / "progress.jsonl")))
+    builder.with_profile(fx.WorkflowProfile(workflow_type="time-exhausted", limits=fx.RuntimeLimits(
+        timeout_s=timeout, max_worker_calls=4 * n + 8, max_estimated_usd=None)))
+    for name, handler in {"admission": admission, "prepare": prepare, "collect": collect, "accept": accept,
+                          "done": done, "finish": finish, "expired": expired}.items():
+        builder.register_capability_spec(fx.CapabilitySpec(
+            name=name, kind="external" if name == "collect" else "deterministic",
+            recovery="safe_retry", metered=name == "collect", metadata={"revision": "v1"}), handler)
+    workflow = (fx.WorkflowBuilder("time-exhausted")
+        .wait("admission", wait_policy=fx.DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+        .step("prepare", input_key="__input__")
+        .fanout("units", capability="collect", item_gate="accept", items_key="prepare.units", max_parallel=2,
+                model_profile="time-selected")
+        .step("done", input_key="units"))
+    workflow.step("expired")
+    return builder.register_workflow(workflow.build()).build()
+def facts(started=None):
+    head = json.loads((root / "progress.jsonl").read_text().splitlines()[-1])
+    data, machine = head["data"], head["data"]["machine"]
+    native = data.get("fanout_progress", {}).get("units", {})
+    values = [path.stat().st_size for folder in ("progress.jsonl.values", "wait-values")
+              for path in (root / folder).rglob("*") if path.is_file()]
+    return {"wall_s": None if started is None else time.monotonic() - started, "step": head["step_index"],
+            "cursor": data["cursor"], "owner": {key: data["delivery"].get(key) for key in ("wait_id", "event_id")},
+            "timeout_s": data["limits"].get("timeout_s"), "active_elapsed_s": machine["active_elapsed_s"],
+            "accepted": sorted(native.get("accepted", {}), key=int), "phase": native.get("phase"),
+            "pending": {key: {k: item.get(k) for k in ("node_id", "recovery", "kind")} for key, item in data.get("pending_invocations", {}).items()},
+            "units_aggregate": "units" in machine.get("node_outputs", {}) or any(row.get("node_id") == "units" for row in machine.get("node_results", [])),
+            "largest_value_bytes": max(values, default=0)}
+async def main():
+    if mode == "prepare":
+        started = time.monotonic()
+        engine = build()
+        first = await engine.run("time-exhausted", payload, goal=goal)
+        event = fx.WaitEvent(kind="signal", event_id="original-continue", payload={"continue": True})
+        failed = await engine.deliver_wait_event(first.wait_handle, event)
+        amendment = {"event_id": "explicit-time-amendment", "source_wait_id": first.wait_handle.wait_id,
+                     "source_event_id": event.event_id, "expected_timeout_s": timeout,
+                     "new_total_timeout_s": 4 * timeout, "reason": "Finish only the remaining unit"}
+        (root / "time-case.json").write_text(json.dumps({"amendment": amendment}))
+        observed = facts(started)
+        print("G1FACTS=" + json.dumps(observed), flush=True)
+        assert failed.run_result.status == "failed", failed.run_result.status
+        assert any(item.phase == "run:failsafe" and item.metadata["graph_failsafe"]["containment_failed"] is False
+                   for item in failed.run_result.trace)
+        assert observed["cursor"] == {"node_id": "units", "position": "before"} and observed["phase"] == "running", observed
+        assert observed["accepted"] == [str(i) for i in range(n)] and len(observed["pending"]) == 1, observed
+        assert all(item["node_id"] == "units" for item in observed["pending"].values()), observed
+        assert observed["active_elapsed_s"] >= observed["timeout_s"] == timeout and not observed["units_aggregate"], observed
+        return
+    amendment = json.loads((root / "time-case.json").read_text())["amendment"]
+    outcome = await build(crash="registration").continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=amendment)
+    print("G1OUTCOME=" + json.dumps({key: getattr(outcome, key, None) for key in
+                                     ("kind", "refusal_reason", "detail", "wait_id", "wait_status", "attempt")}, default=str), flush=True)
+    print("G1FACTS=" + json.dumps(facts()), flush=True)
+    sys.exit(64)  # the registration crash point was not reached: the public outcome above says why
+asyncio.run(main())
+"""
+
+
+async def _g1_b4_case(root, mode, n, input_bytes):
+    """ONE fresh-process B4 run on a legacy store (P2 B4 method). ``adopt``: entry check,
+    conversion and commit of the public handleless adoption; ``bind``: the cold same-command
+    bind/read; ``resume``: the cold original command up to the synthetic stop at the first pending
+    unit; ``cancel``: cancellation at conversion start. H0 = VmHWM after import, store opening and
+    coordinator load. Per phase: cumulative ΔPeak = VmHWM - H0 (the predeclared measure), VmHWM
+    growth, sampled smaps_rollup anon+swap peak, /proc/self/io write bytes, store disk bytes, wall."""
+    import threading
+    import time
+
+    from ai_workflow_engine.engine import adoption as adoption_module
+
+    def proc_status(field):
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(field + ":"):
+                return int(line.split()[1]) * 1024
+        raise AssertionError(f"{field} unavailable")
+
+    def io_written():
+        try:
+            return next(int(line.split()[1]) for line in Path("/proc/self/io").read_text().splitlines()
+                        if line.startswith("write_bytes:"))
+        except (OSError, StopIteration):
+            return None
+
+    def disk():
+        return sum(path.stat().st_size for path in root.rglob("*") if path.is_file())
+
+    sampled = {"peak": 0, "available": True}
+    stop = threading.Event()
+
+    def sampler():
+        while not stop.is_set():
+            try:
+                values = {line.split(":")[0]: int(line.split()[1]) * 1024
+                          for line in Path("/proc/self/smaps_rollup").read_text().splitlines()
+                          if line.startswith(("Anonymous:", "Swap:"))}
+            except OSError:
+                sampled["available"] = False
+                return
+            sampled["peak"] = max(sampled["peak"], values.get("Anonymous", 0) + values.get("Swap", 0))
+            stop.wait(0.01)
+
+    threading.Thread(target=sampler, daemon=True).start()
+    report = {"mode": mode, "n": n, "input_bytes": input_bytes, "phases": {}, "loads": [], "puts": []}
+    opened = {}
+
+    def begin(name):
+        sampled["peak"] = 0
+        opened[name] = {"wall": time.monotonic(), "hwm": proc_status("VmHWM"), "io": io_written(), "disk": disk()}
+
+    def end(name):
+        start, hwm, io = opened.pop(name), proc_status("VmHWM"), io_written()
+        report["phases"][name] = {
+            "wall_s": time.monotonic() - start["wall"], "delta_peak_cumulative": hwm - report["H0"],
+            "vmhwm_growth": hwm - start["hwm"], "anon_swap_sampled_peak": sampled["peak"] if sampled["available"] else None,
+            "io_write_bytes": None if io is None or start["io"] is None else io - start["io"],
+            "disk_bytes": disk() - start["disk"]}
+
+    patch = pytest.MonkeyPatch()
+    units = [f"u{i:04}" for i in range(n + 1)]
+    case = await _time_exhausted_case(root, patch, prepared=False, state_bytes=input_bytes, units=units, max_parallel=2)
+    engine = case.build(max_worker_calls=4 * n + 8)
+    request = dict(goal=case.goal, amendment=case.amendment)
+    assert await engine.wait_coordinator.get(case.amendment["source_wait_id"]) is not None
+    report["H0"] = proc_status("VmHWM")
+    coordinator_type, store_type = type(engine.wait_coordinator), type(engine.checkpoint_store)
+    load_value, put_value = store_type.load_value, store_type.put_value
+
+    def timed_load(self, *args, **kwargs):
+        started = time.monotonic()
+        try:
+            return load_value(self, *args, **kwargs)
+        finally:
+            report["loads"].append(time.monotonic() - started)
+
+    def timed_put(self, *args, **kwargs):
+        started = time.monotonic()
+        try:
+            return put_value(self, *args, **kwargs)
+        finally:
+            report["puts"].append(time.monotonic() - started)
+
+    patch.setattr(store_type, "load_value", timed_load)
+    patch.setattr(store_type, "put_value", timed_put)
+    try:
+        if mode in {"adopt", "cancel"}:
+            begin("source-read")
+            source = await engine.saved_run_adoption_source("time-exhausted", case.payload, **request)
+            end("source-read")
+            pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+            registered_entry, find_reverse = coordinator_type.registered_entry, store_type.find_reverse
+            convert_head, reentry = adoption_module.convert_head, adoption_module.reentry
+            register_adoption = coordinator_type.register_adoption
+
+            async def timed_entry(self, wait_id):
+                begin("entry")
+                return await registered_entry(self, wait_id)
+
+            def timed_find(self, run_id, predicate):
+                try:
+                    return find_reverse(self, run_id, predicate)
+                finally:
+                    if "entry" in opened:
+                        end("entry")
+
+            def timed_convert(*args, **kwargs):
+                begin("conversion")
+                if mode == "cancel":
+                    report["cancel_requested_at"] = time.monotonic()
+                    asyncio.current_task().cancel()  # observable only at the next value/await boundary
+                return convert_head(*args, **kwargs)
+
+            def timed_reentry(*args, **kwargs):
+                try:
+                    return reentry(*args, **kwargs)
+                finally:
+                    end("conversion")
+
+            async def timed_commit(self, *args, **kwargs):
+                begin("commit")
+                try:
+                    return await register_adoption(self, *args, **kwargs)
+                finally:
+                    end("commit")
+
+            patch.setattr(coordinator_type, "registered_entry", timed_entry)
+            patch.setattr(store_type, "find_reverse", timed_find)
+            patch.setattr(adoption_module, "convert_head", timed_convert)
+            patch.setattr(adoption_module, "reentry", timed_reentry)
+            patch.setattr(coordinator_type, "register_adoption", timed_commit)
+            if mode == "cancel":
+                try:
+                    await engine.adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+                    report["cancel"] = {"acknowledged": False}  # no suspension point reached the request
+                    await asyncio.sleep(0)  # deliver a still-pending request here, never at task end
+                except asyncio.CancelledError:
+                    report.setdefault("cancel", {"acknowledged": True,
+                                                 "cancel_to_ack_s": time.monotonic() - report["cancel_requested_at"]})
+                    asyncio.current_task().uncancel()
+                    for name in list(opened):  # a phase cancelled at a value boundary ends at the acknowledgement
+                        end(name)
+                report["cancel"]["committed"] = adoption_module.committed_adoption(
+                    engine.checkpoint_store, source.run_id) is not None
+            else:
+                receipt = await engine.adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+                (root / "b4-adoption.json").write_text(json.dumps(
+                    {"pair": pair, "receipt": receipt.model_dump(mode="json")}))
+        elif mode == "bind":
+            stored = json.loads((root / "b4-adoption.json").read_text())
+            begin("bind")
+            receipt = await engine.adopt_saved_run("time-exhausted", case.payload, **request, **stored["pair"])
+            record = await engine.wait_coordinator.get(receipt.target.wait_id)
+            end("bind")
+            assert receipt.model_dump(mode="json") == stored["receipt"] and record is not None
+        else:
+            assert mode == "resume", mode
+            original_log = globals()["_log"]
+
+            from ai_workflow_engine.machine_compiler import WorkflowMachineCompiler
+
+            compile_once = WorkflowMachineCompiler.compile
+
+            def first_compile(compiler, definition):
+                # Agreed discriminator: VmHWM/RssAnon at the FIRST compile's entry and exit. HWM
+                # growth across it is the high-water growth REACHED during compile, not its total
+                # allocations; values are reported separately, never added or subtracted.
+                if "compile" in report:
+                    return compile_once(compiler, definition)
+                entry = {"hwm": proc_status("VmHWM"), "anon": proc_status("RssAnon"), "wall": time.monotonic()}
+                try:
+                    return compile_once(compiler, definition)
+                finally:
+                    exit_hwm = proc_status("VmHWM")
+                    report["compile"] = {
+                        "precompile_cumulative": entry["hwm"] - report["H0"],
+                        "compile_hwm_growth": exit_hwm - entry["hwm"],
+                        "compile_exit_cumulative": exit_hwm - report["H0"],
+                        "rss_anon_entry": entry["anon"], "rss_anon_exit": proc_status("RssAnon"),
+                        "wall_s": time.monotonic() - entry["wall"]}
+
+            patch.setattr(WorkflowMachineCompiler, "compile", first_compile)
+
+            def synthetic_stop(log_root, stage, **values):
+                if stage in units[:n]:
+                    raise AssertionError(f"accepted unit {stage} was redispatched")
+                if stage == units[n]:
+                    end("resume")
+                    if "compile" in report:
+                        stop_hwm = report["H0"] + report["phases"]["resume"]["delta_peak_cumulative"]
+                        report["compile"]["postcompile_hwm_growth"] = (
+                            stop_hwm - report["H0"] - report["compile"]["compile_exit_cumulative"])
+                        report["compile"]["rss_anon_at_stop"] = proc_status("RssAnon")
+                    report["synthetic_stop"] = stage
+                    print("G1B4=" + json.dumps(report), flush=True)
+                    os._exit(0)
+                return original_log(log_root, stage, **values)
+
+            patch.setitem(globals(), "_log", synthetic_stop)
+            begin("resume")
+            # u{n} was in flight at containment: its unknown usage refuses the strict command; the
+            # exact synthetic consent continues it. Both calls are ONE cumulative measurement.
+            strict = await engine.continue_time_exhausted("time-exhausted", case.payload, **request)
+            report["resume_strict"] = {"kind": strict.kind, "refusal_reason": strict.refusal_reason}
+            outcome = strict
+            if strict.refusal_reason == "accounting_unknown":
+                outcome = await engine.continue_time_exhausted(
+                    "time-exhausted", case.payload, **request, acknowledge_uncertainty=strict.accounting_uncertainty)
+            raise AssertionError(f"the resumed run never reached the first pending unit: {outcome}")
+    finally:
+        stop.set()
+        patch.undo()
+    try:
+        report["cgroup_memory_peak"] = int(Path("/sys/fs/cgroup/memory.peak").read_text())
+    except (OSError, ValueError):
+        report["cgroup_memory_peak"] = None
+    return report
+
+
+def _g1_b4_verdicts(points):
+    """The P2 B4 rules exactly as declared before any run; a rule's verdict is the worse of its
+    two runs (REFUSE > UNPROVEN > PASS). ΔPeak is cumulative VmHWM - H0 at the phase's end."""
+    mib, rules, order = _B4_MIB, {}, {"PASS": 0, "UNPROVEN": 1, "REFUSE": 2}
+
+    def peak(label, run, mode, phase):
+        return points[label]["runs"][run][mode]["phases"][phase]["delta_peak_cumulative"]
+
+    def rule(name, values, verdict_of):
+        verdicts = [verdict_of(value) for value in values]
+        rules[name] = {"values": values, "runs": verdicts, "verdict": max(verdicts, key=order.get)}
+
+    runs = (0, 1)
+    rule("N: retained bodies, conversion dN = dPeak(N128) - dPeak(N32)",
+         [peak("N128", r, "adopt", "conversion") - peak("N32", r, "adopt", "conversion") for r in runs],
+         lambda d: "PASS" if d <= 24 * mib else "REFUSE" if d >= 48 * mib else "UNPROVEN")
+    for phase in ("entry", "conversion"):
+        rule(f"L: largest value, {phase} dL = dPeak(L128) - dPeak(L16)",
+             [peak("L128", r, "adopt", phase) - peak("L16", r, "adopt", phase) for r in runs],
+             lambda d: "PASS" if d <= 4 * 112 * mib else "REFUSE" if d > 6 * 112 * mib else "UNPROVEN")
+    for label in ("N32", "N128"):
+        rule(f"cold bind/read dPeak <= 16 MiB ({label})", [peak(label, r, "bind", "bind") for r in runs],
+             lambda d: "PASS" if d <= 16 * mib else "REFUSE")
+        rule(f"first resumed operation dPeak <= 4 MiB + 16 MiB ({label})",
+             [peak(label, r, "resume", "resume") for r in runs],
+             lambda d: "PASS" if d <= 20 * mib else "REFUSE")
+    forecast, disk = [], []
+    for r in runs:
+        k = (peak("L128", r, "adopt", "conversion") - peak("L16", r, "adopt", "conversion")) / (112 * mib)
+        m = (peak("N128", r, "adopt", "conversion") - peak("N32", r, "adopt", "conversion")) / 96
+        h0 = points["L16"]["runs"][r]["adopt"]["H0"]
+        forecast.append(h0 + peak("L16", r, "adopt", "commit") + k * (_B4_LMAX - 16 * mib) + m * (_B4_NREAL - 32))
+        written = {label: sum(phase["disk_bytes"] for phase in points[label]["runs"][r]["adopt"]["phases"].values())
+                   for label in _B4_POINTS}
+        disk.append(written["L16"] + (written["L128"] - written["L16"]) / (112 * mib) * (_B4_LMAX - 16 * mib)
+                    + (written["N128"] - written["N32"]) / 96 * (_B4_NREAL - 32))
+    return {"rules": rules,
+            "forecast_peak_bytes": {"interval": [min(forecast), max(forecast)], "runs": forecast,
+                                    "formula": "H0 + dPeak_adoption(L16) + k(Lmax - L16) + m(Nreal - N32); k = dL_conv/112MiB, m = dN/96",
+                                    "Lmax": _B4_LMAX, "Lmax_basis": "PRESTAGE maximum; latest-reachable UNKNOWN",
+                                    "Nreal": _B4_NREAL, "envelope": "judged by Owner14 with the agreed reserve"},
+            "forecast_converted_disk_bytes": {"interval": [min(disk), max(disk)], "runs": disk}}
+
+
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+def test_g1_b4_two_point_fit_on_legacy_saved_runs(tmp_path, request, writer):
+    """G1 B4 (P2 B4, rules declared in the agreed plan before any result; no tuning after).
+
+    Per point (N32, N128 at 1 MiB items; L16, L128 MiB run input at N32) the writer's OWN tree
+    generates ONE legacy fresh-edge store, stopped INSIDE its gated round (A1): n accepted ~1 MiB
+    outputs stored separately, the first pending unit in flight, NO combined output value, committed
+    elapsed >= total (asserted on the actual head); the child is registered then lost. The largest
+    stored value is recorded by stat. Completed points persist before a later point can fail.
+    Each point is then measured
+    TWICE, every phase a fresh process on its own copy: adopt (entry check, conversion, commit),
+    cold bind/read, and the cold original command to the synthetic stop at the first pending unit.
+    L128 also reports cancel-to-acknowledge at conversion start against the largest single-value
+    load/put times. Judged: dN, dL (entry and conversion), cold bind/read and first resumed
+    operation at the N points (the 1 MiB-selected-object rule; L points are reported). Evidence:
+    comparison.json + per-process logs; the forecast interval is the two-run spread."""
+    import shutil
+    import tempfile
+    import time
+
+    selected = any("test_g1_b4_two_point_fit_on_legacy_saved_runs" in str(arg)
+                   for arg in request.config.invocation_params.args)
+    if not selected:
+        pytest.skip("select the G1 B4 fresh-process fit explicitly through ./test.sh")
+    repo = Path(__file__).resolve().parents[3]
+    old = repo / f"infra/test-results/legacy-{writer}/packages/ai_workflow_engine"
+    assert (old / "ai_workflow_engine" / "__init__.py").is_file(), f"extract {writer} into infra/test-results/legacy-{writer} first"
+    evidence = repo / "infra/test-results/durable-continuation-20261016/g1-b4"
+    evidence.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix=f"{writer}-", dir=evidence))
+    measure = r"""
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(sys.argv[2], sys.argv[1])
+fixture = importlib.util.module_from_spec(spec); sys.modules[spec.name] = fixture; spec.loader.exec_module(fixture)
+print("G1B4=" + json.dumps(asyncio.run(fixture._g1_b4_case(Path(sys.argv[3]), sys.argv[4], int(sys.argv[5]), int(sys.argv[6])))), flush=True)
+"""
+
+    def fresh(label, args, timeout_s):
+        run = subprocess.run(args, capture_output=True, text=True, timeout=timeout_s, cwd=tmp_path,
+                             env={**os.environ, **({"PYTHONPATH": str(old)} if args[2] == _B4_DRIVE else {})})
+        (destination / f"{label}.log").write_text(run.stdout + run.stderr)
+        return run
+
+    points = {}
+
+    def persist(verdicts=None):  # completed points survive a later point's failure
+        (destination / "comparison.json").write_text(json.dumps(
+            {"writer": _G1_WRITERS[writer], "points": points, "verdicts": verdicts}, indent=2))
+
+    for label, (n, input_bytes) in _B4_POINTS.items():
+        timeout = 60.0 + 3.0 * input_bytes / _B4_MIB  # agreed synthetic real-failsafe wait: N 60, L16 108, L128 444 s
+        source = tmp_path / f"{label}-legacy"
+        source.mkdir()
+        started = time.monotonic()
+        for mode, expected in (("prepare", 0), ("crash", 61)):
+            run = fresh(f"{label}-generate-{mode}", [sys.executable, "-c", _B4_DRIVE, str(old), str(source), mode,
+                                                     str(n), str(input_bytes), str(timeout)], 4 * timeout + 900)
+            assert run.returncode == expected, (label, mode, run.stdout[-4000:], run.stderr[-8000:])
+        (source / "now.txt").write_text((_NOW + timedelta(seconds=301)).isoformat())
+        head = json.loads((source / "progress.jsonl").read_text().splitlines()[-1])
+        data, machine = head["data"], head["data"]["machine"]
+        native = data["fanout_progress"]["units"]
+        aggregate = "units" in machine["node_outputs"] or any(row["node_id"] == "units" for row in machine["node_results"])
+        # A1: the ACTUAL committed head, never inferred from the concurrency setting.
+        assert data["schema_version"] == "compiled-progress-v2", data["schema_version"]
+        assert data["cursor"] == {"node_id": "units", "position": "before"} and native["phase"] == "running", data["cursor"]
+        assert sorted(native["accepted"], key=int) == [str(i) for i in range(n)] and len(data["pending_invocations"]) == 1
+        assert machine["active_elapsed_s"] >= data["limits"]["timeout_s"] and not aggregate
+        files = [path for path in source.rglob("*") if path.is_file()]
+        values = [path.stat().st_size for folder in ("progress.jsonl.values", "wait-values")
+                  for path in (source / folder).rglob("*") if path.is_file()]
+        control = json.loads((source / "coordinator.json").read_text())
+        roles = {}
+        for table in ("snapshots", "definitions", "outcomes"):
+            for wait_id, reference in (control.get(table) or {}).items():
+                if isinstance(reference, dict) and "digest" in reference:
+                    roles.setdefault(reference["digest"], []).append(f"{table}:{wait_id}")
+        stored = sorted(((path.stat().st_size, folder, path.name) for folder in ("progress.jsonl.values", "wait-values")
+                         for path in (source / folder).rglob("*") if path.is_file()), reverse=True)
+        largest = stored[0]
+        largest_role = roles.get(largest[2]) or (["progress value"] if largest[1] == "progress.jsonl.values" else ["unreferenced"])
+        points[label] = {"n": n, "input_bytes": input_bytes, "item_body_bytes": 1024 * 1024 - 256, "runs": [],
+                         "generated": {"wall_s": time.monotonic() - started, "real_failsafe_budget_s": timeout,
+                                       "files": len(files), "store_bytes": sum(path.stat().st_size for path in files),
+                                       "largest_value_bytes_stat": max(values), "units_aggregate_stored": aggregate,
+                                       "largest_value": {"bytes": largest[0], "folder": largest[1], "name": largest[2],
+                                                         "role": largest_role},
+                                       "largest_progress_value_bytes": max((size for size, folder, _ in stored
+                                                                            if folder == "progress.jsonl.values"), default=0),
+                                       "pending_invocations": sorted(data["pending_invocations"]),
+                                       "head_step": head["step_index"]}}
+        persist()
+        modes = ("adopt", "bind", "resume")
+        for attempt in (1, 2):
+            root = tmp_path / f"{label}-run{attempt}"
+            shutil.copytree(source, root)
+            reports = {}
+            for mode in modes:
+                run = fresh(f"{label}-run{attempt}-{mode}", [sys.executable, "-c", measure, str(Path(__file__).resolve()),
+                                                            __name__, str(root), mode, str(n), str(input_bytes)], 1800)
+                assert run.returncode == 0, (label, attempt, mode, run.stdout[-4000:], run.stderr[-8000:])
+                reports[mode] = json.loads(next(line[5:] for line in run.stdout.splitlines() if line.startswith("G1B4=")))
+            points[label]["runs"].append(reports)
+            persist()
+            shutil.rmtree(root)
+        if label == "L128":
+            root = tmp_path / f"{label}-cancel"
+            shutil.copytree(source, root)
+            run = fresh(f"{label}-cancel", [sys.executable, "-c", measure, str(Path(__file__).resolve()), __name__,
+                                            str(root), "cancel", str(n), str(input_bytes)], 1800)
+            assert run.returncode == 0, (label, "cancel", run.stdout[-4000:], run.stderr[-8000:])
+            cancel = json.loads(next(line[5:] for line in run.stdout.splitlines() if line.startswith("G1B4=")))
+            points[label]["cancel"] = {**cancel["cancel"], "conversion_wall_s": cancel["phases"]["conversion"]["wall_s"],
+                                       "largest_single_load_s": max(cancel["loads"], default=None),
+                                       "largest_single_put_s": max(cancel["puts"], default=None)}
+            persist()
+            shutil.rmtree(root)
+        shutil.rmtree(source)
+    verdicts = _g1_b4_verdicts(points)
+    persist(verdicts)
+    assert all(item["verdict"] == "PASS" for item in verdicts["rules"].values()), verdicts["rules"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["corrupt_value", "changed_request", "changed_goal", "stale_head",
+                                      "live_lease", "crash_before_append", "crash_between_writes",
+                                      "violating_claimant", "changed_retry", "completed_changed_request",
+                                      "completed_changed_goal", "completed_changed_definition",
+                                      "half_commit_changed_definition"])
+async def test_g1_adoption_refuses_or_retries_exactly_on_the_same_old_store(tmp_path, monkeypatch, scenario):
+    """G1 F2 (P2 B1/B2 + A2a): every refusal happens before any commit and leaves the old store
+    byte-exact; a crash at either write is completed by the SAME command with the SAME receipt;
+    ordinary operations refuse a half-adopted run; a claimant violating the caller-owned
+    quiescence precondition is refused (never a silent success) and overwrites no history.
+    B5: a COMMITTED adoption still binds the presented input/goal/definition — a changed request
+    refuses on the lost-reply retry and the read-only source, and a changed definition refuses a
+    half-commit completion BEFORE any target exists; the original request then completes it."""
+    import shutil
+
+    from ai_workflow_engine import WorkflowGoal
+    from ai_workflow_engine.engine import checkpoints as checkpoints_module
+    from ai_workflow_engine.file_waits import FileWaitCoordinator
+
+    fixture = _G1_FIXTURES / "legacy_fbfab1e_time_recovery"
+    root = tmp_path / "store"
+    shutil.copytree(fixture / "store", root)
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8, state_tail=_G1_TAIL)
+    request = dict(goal=case.goal, amendment=case.amendment)
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+
+    def files():
+        return {name: (root / name).read_bytes() for name in ("coordinator.json", "progress.jsonl")}
+
+    async def adopt(payload=None, **changes):
+        return await case.build().adopt_saved_run("time-exhausted", case.payload if payload is None else payload,
+                                                  **{**request, **pair, **changes})
+
+    before = files()
+    if scenario in {"corrupt_value", "changed_request", "changed_goal", "stale_head", "live_lease"}:
+        if scenario == "corrupt_value":
+            head = json.loads((root / "progress.jsonl").read_text().splitlines()[-1])
+            victim = next(path for path in root.rglob(head["data"]["machine"]["payload_ref"] + "*") if path.is_file())
+            victim.write_bytes(victim.read_bytes()[:-1] + b" ")
+            before = files()
+            raised = (ValueError, KeyError, OSError)
+            call = adopt()
+        elif scenario == "changed_request":
+            raised, call = ValueError, adopt(payload={**case.payload, "units": ["a", "b"]})
+        elif scenario == "changed_goal":
+            raised, call = ValueError, adopt(goal=WorkflowGoal.model_validate({**case.goal.model_dump(), "objective": "other"}))
+        elif scenario == "stale_head":
+            rows = (root / "progress.jsonl").read_text().splitlines()
+            later = json.loads(rows[-1])
+            later["metadata"]["previous_content_sha256"] = later["metadata"]["content_sha256"]
+            later["step_index"] += 1
+            later["checkpoint_id"] = "later-real-progress"
+            (root / "progress.jsonl").write_text("\n".join([*rows, json.dumps(later)]) + "\n")
+            before = files()
+            raised, call = ValueError, adopt()
+        else:
+            (root / "now.txt").write_text(_NOW.isoformat())  # the lost child's claim lease is still LIVE
+            raised, call = ValueError, adopt()
+        with pytest.raises(raised):
+            await call
+        assert files() == before and case.calls == Counter()  # refused before any commit
+        return
+
+    if scenario == "crash_before_append":
+        original = checkpoints_module.JsonlCheckpointStore.save
+
+        def failing_save(store, checkpoint):
+            raise OSError("process loss before the adoption append")
+
+        monkeypatch.setattr(checkpoints_module.JsonlCheckpointStore, "save", failing_save)
+        with pytest.raises(OSError):
+            await adopt()
+        assert files() == before
+        monkeypatch.setattr(checkpoints_module.JsonlCheckpointStore, "save", original)
+        receipt = await adopt()
+        assert await adopt() == receipt
+        return
+
+    if scenario in {"crash_between_writes", "violating_claimant"}:
+        original_commit = FileWaitCoordinator._commit
+        calls = {"n": 0}
+
+        def failing_commit(coordinator, state):
+            calls["n"] += 1
+            raise OSError("process loss between the adoption append and the control write")
+
+        monkeypatch.setattr(FileWaitCoordinator, "_commit", failing_commit)
+        with pytest.raises(OSError):
+            await adopt()
+        monkeypatch.setattr(FileWaitCoordinator, "_commit", original_commit)
+        assert files()["coordinator.json"] == before["coordinator.json"]
+        assert files()["progress.jsonl"] != before["progress.jsonl"]  # the adoption row is committed
+        # A half-adopted run refuses ordinary execution BEFORE any claim; nothing runs or changes.
+        refused = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+        assert refused.kind == "rejected" and refused.refusal_reason == "progress_unavailable", refused
+        assert case.calls == Counter() and files()["coordinator.json"] == before["coordinator.json"]
+        if scenario == "violating_claimant":
+            # Outside the caller-owned precondition: an old-runtime claimant takes the OLD child
+            # directly. The exact retry refuses; the committed adoption row is never rewritten.
+            engine = case.build()
+            child_id = json.loads((fixture / "PROVENANCE.json").read_text())["child"]["wait_id"]
+            receipt0 = await engine.wait_coordinator.load_receipt(child_id)
+            from ai_workflow_engine import TimeExhaustionAmendment
+
+            exact = TimeExhaustionAmendment.model_validate(case.amendment)
+            command = WaitEvent(kind="signal", event_id=exact.event_id, payload=exact.model_dump(mode="json"))
+            claimed = await engine.wait_coordinator.claim_event(
+                child_id, command, registration_id=receipt0.registration_id,
+                lease_until=_NOW + timedelta(seconds=900))
+            assert claimed.kind in {"claimed", "attempts_exhausted"}, claimed
+            journal = (root / "progress.jsonl").read_bytes()
+            with pytest.raises(ValueError, match="(?i)changed|claimant"):
+                await adopt()
+            assert (root / "progress.jsonl").read_bytes() == journal  # no history overwritten
+            return
+        receipt = await adopt()
+        assert await adopt() == receipt
+        assert receipt.commit.step_index == pair["source_revision"] + 1
+        return
+
+    async def changed_definition():  # the same saved run presented to an engine whose definition changed
+        changed = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8,
+                                             state_tail=_G1_TAIL, later_wait=True)
+        return changed.build
+
+    if scenario.startswith("completed_"):
+        receipt = await adopt()
+        adopted = files()
+        presented, payload, changed_request = case.build, case.payload, dict(request)
+        if scenario == "completed_changed_request":
+            payload = {**case.payload, "units": ["a", "b"]}
+        elif scenario == "completed_changed_goal":
+            changed_request["goal"] = WorkflowGoal.model_validate({**case.goal.model_dump(), "objective": "other"})
+        else:
+            presented = await changed_definition()
+        with pytest.raises(ValueError):
+            await presented().adopt_saved_run("time-exhausted", payload, **changed_request, **pair)
+        with pytest.raises(ValueError):
+            await presented().saved_run_adoption_source("time-exhausted", payload, **changed_request)
+        assert files() == adopted and case.calls == Counter()  # control and journal byte-exact
+        assert await adopt() == receipt  # the unchanged request still binds the SAME receipt
+        return
+
+    if scenario == "half_commit_changed_definition":
+        original_commit = FileWaitCoordinator._commit
+
+        def failing_commit(coordinator, state):
+            raise OSError("process loss between the adoption append and the control write")
+
+        monkeypatch.setattr(FileWaitCoordinator, "_commit", failing_commit)
+        with pytest.raises(OSError):
+            await adopt()
+        monkeypatch.setattr(FileWaitCoordinator, "_commit", original_commit)
+        half = files()
+        assert half["coordinator.json"] == before["coordinator.json"] and half["progress.jsonl"] != before["progress.jsonl"]
+        presented = await changed_definition()
+        with pytest.raises(ValueError):
+            await presented().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+        assert files() == half  # refused BEFORE any target exists: no successor, the source not retired
+        receipt = await adopt()  # the ORIGINAL request completes the half-commit
+        assert await adopt() == receipt
+        strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted("time-exhausted", case.payload, **request)
+        assert strict.refusal_reason == "accounting_unknown", strict
+        done = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+            "time-exhausted", case.payload, **request, acknowledge_uncertainty=strict.accounting_uncertainty)
+        assert done.kind == "executed" and done.run_result.status == "completed", done  # the published definition is usable
+        assert case.calls == Counter({"done": 1})
+        return
+
+    receipt = await adopt()  # changed_retry
+    assert await adopt() == receipt
+    with pytest.raises(ValueError):
+        await adopt(source_revision=pair["source_revision"] + 1)
+    with pytest.raises(ValueError):
+        await adopt(amendment={**case.amendment, "reason": "a different saved command"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("moment", ["conversion_start", "late_value"])
+async def test_g1_adoption_cancelled_at_a_value_boundary_commits_nothing_then_the_original_completes(tmp_path, monkeypatch, moment):
+    """G1 P2 B4 cancellation contract: a cancel from a SEPARATE task while the conversion runs is
+    observed at the next value boundary, BEFORE the adoption commit — the journal and the control
+    file stay byte-exact (no adoption row, no successor, the child not retired); only unreferenced
+    immutable values may remain. The ORIGINAL command then adopts (same receipt on a retry) and
+    the saved command continues. ``conversion_start``: requested at the first converted value;
+    ``late_value``: requested while the conversion's LAST stored reads run (the first usage event
+    load), so the boundary must also exist after those reads, before the commit."""
+    import shutil
+
+    from ai_workflow_engine.run_values import RunValues
+
+    fixture = _G1_FIXTURES / "legacy_fbfab1e_time_recovery"
+    root = tmp_path / "store"
+    shutil.copytree(fixture / "store", root)
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8, state_tail=_G1_TAIL)
+    request = dict(goal=case.goal, amendment=case.amendment)
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+
+    def files():
+        return {name: (root / name).read_bytes() for name in ("coordinator.json", "progress.jsonl")}
+
+    before = files()
+    converting = asyncio.Event()
+    publish, started = RunValues.publish, []
+    head = json.loads((root / "progress.jsonl").read_text().splitlines()[-1])
+    late_refs = set(head["data"]["machine"]["usage"]["event_refs"])
+    assert late_refs, "the late-value variant needs stored usage events"
+
+    def first_conversion_publish(values, *args, **kwargs):  # only the conversion publishes values
+        started.append(True)
+        if moment == "conversion_start":
+            converting.set()
+        return publish(values, *args, **kwargs)
+
+    engine = case.build()
+    store_type = type(engine.checkpoint_store)
+    load_value = store_type.load_value
+
+    def late_load(store, workflow_id, digest, *args, **kwargs):
+        if moment == "late_value" and started and digest in late_refs:
+            converting.set()  # the conversion's final stored reads are running
+        return load_value(store, workflow_id, digest, *args, **kwargs)
+
+    monkeypatch.setattr(RunValues, "publish", first_conversion_publish)
+    monkeypatch.setattr(store_type, "load_value", late_load)
+    adoption = asyncio.ensure_future(
+        engine.adopt_saved_run("time-exhausted", case.payload, **request, **pair))
+
+    async def cancel_once_converting():
+        await converting.wait()
+        adoption.cancel()
+
+    canceller = asyncio.ensure_future(cancel_once_converting())
+    with pytest.raises(asyncio.CancelledError):
+        await adoption
+    await canceller
+    assert converting.is_set() and files() == before and case.calls == Counter()  # nothing committed or executed
+    monkeypatch.setattr(RunValues, "publish", publish)
+    monkeypatch.setattr(store_type, "load_value", load_value)
+    receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+    assert await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair) == receipt
+    strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert strict.refusal_reason == "accounting_unknown", strict
+    done = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
+        "time-exhausted", case.payload, **request, acknowledge_uncertainty=strict.accounting_uncertainty)
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    assert case.calls == Counter({"done": 1})
 
 
 @pytest.mark.asyncio
@@ -2832,6 +4082,67 @@ async def test_native_plan_gap_round_checks_a_supplied_claim_against_retained_ev
     assert original not in resolved  # the claim was checked by identity, no accepted-body decode
     plan = PlanArtifact.model_validate(result.read_output())
     assert plan.metadata["task_outputs"] == {"first.a": original, "gap.b": {"unit": "b", "reference_id": "ref-b"}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disposition,stopped", [("interrupt", "partial"), ("reject", "failed")])
+async def test_g2_native_round_summary_survives_interrupt_and_registered_binding(tmp_path, monkeypatch,
+                                                                                 disposition, stopped):
+    """G2 W3 (A1c): a SERIAL gated round accepts a, then its gate stops on b (interrupt -> partial,
+    or the reject control -> failed), so c is never dispatched and stays pending in the committed
+    visit. The summary is exact, and it survives the registered durable pause and the delivered
+    result, each bound in a cold engine, with zero value loads."""
+    from ai_workflow_engine import PlanArtifact, PlanTask
+
+    calls = Counter()
+
+    def compile_round(_context, _payload):
+        return PlanArtifact(goal="serial", tasks=[
+            PlanTask(task_id=key, description=key, capability="collect", payload=key) for key in ("a", "b", "c")])
+
+    def collect(_context, key):
+        calls[key] += 1
+        return {"unit": key}
+
+    def gate_item(_context, payload):
+        return "accept" if payload["task"]["task_id"] == "a" else disposition
+
+    def build():
+        coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+        for name, handler in {"compile": compile_round, "collect": collect, "gate_item": gate_item,
+                              "admission": lambda c, p: _Gate(status="answered" if c.metadata.get("resume_event") else "pending", data={}),
+                              "expired": lambda c, p: p, "done": lambda c, p: {"done": True}}.items():
+            builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+        return builder.register_workflow(WorkflowBuilder("serial-round")
+            .plan("round", capability="compile", item_gate="gate_item")
+            .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+            .step("done").step("expired").build()).build()
+
+    first = await build().run("serial-round", {})
+    assert first.status == "requires_user_input" and first.wait_handle is not None, first
+    assert calls == Counter({"a": 1, "b": 1})  # c was never dispatched
+    expected = {"total": 3, "pending": 1, "in_progress": 0, "done": 1, "partial": 0, "failed": 0, "skipped": 0,
+                stopped: 1}
+    assert first.node("round").plan_summary.model_dump(exclude={"plan_version", "revision"}) == expected
+
+    loads = []
+    original = JsonlCheckpointStore.load_value
+
+    def counting(self, namespace, digest):
+        loads.append(digest)
+        return original(self, namespace, digest)
+
+    monkeypatch.setattr(JsonlCheckpointStore, "load_value", counting)
+    paused = await build().bind_result(first.model_dump(mode="json"))  # registration association
+    loads.clear()
+    assert paused.node("round").plan_summary == first.node("round").plan_summary and loads == []
+    outcome = await build().deliver_wait_event(first.wait_handle, WaitEvent(kind="signal", event_id="go", payload={"go": True}))
+    assert outcome.kind == "executed" and outcome.run_result.status in {"completed", "partial"}, outcome
+    delivered = await build().bind_result(outcome.run_result.model_dump(mode="json"))  # delivery commit
+    loads.clear()
+    assert delivered.node("round").plan_summary == first.node("round").plan_summary and loads == []
 
 
 @pytest.mark.asyncio

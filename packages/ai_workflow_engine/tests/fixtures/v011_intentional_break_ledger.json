@@ -3527,6 +3527,102 @@
   "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
   "status": "spent",
   "consumed_by_seal": "2026-11-05 S2-R1 branch payload producer: 2 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.AdoptionReceipt",
+  "match": "exact",
+  "reason": "G1 (agreed P2 9a1b84c1 + A2 3e76cc30): the explicit public adoption door of ONE saved engine-v0.12.x time-recovery run returns these closed, engine-issued source/receipt models.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.AdoptionSource",
+  "match": "exact",
+  "reason": "G1 (agreed P2 9a1b84c1 + A2 3e76cc30): the explicit public adoption door of ONE saved engine-v0.12.x time-recovery run returns these closed, engine-issued source/receipt models.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.AdoptionReceipt",
+  "match": "exact",
+  "reason": "G1 (agreed P2 9a1b84c1 + A2 3e76cc30): the explicit public adoption door of ONE saved engine-v0.12.x time-recovery run returns these closed, engine-issued source/receipt models.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.AdoptionSource",
+  "match": "exact",
+  "reason": "G1 (agreed P2 9a1b84c1 + A2 3e76cc30): the explicit public adoption door of ONE saved engine-v0.12.x time-recovery run returns these closed, engine-issued source/receipt models.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.PlanProgressSummary",
+  "match": "exact",
+  "reason": "G2 (agreed P1 53af0c6e + A1 8bb8397c): each planner visit row carries an explicit compact task-status summary (total + six counts, plan identity) of the plan it committed, read without decoding any task body; display data only.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.PlanProgressSummary",
+  "match": "exact",
+  "reason": "G2 (agreed P1 53af0c6e + A1 8bb8397c): each planner visit row carries an explicit compact task-status summary (total + six counts, plan identity) of the plan it committed, read without decoding any task body; display data only.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.properties.plan_summary",
+  "match": "exact",
+  "reason": "G2 (agreed P1 53af0c6e + A1 8bb8397c): each planner visit row carries an explicit compact task-status summary (total + six counts, plan identity) of the plan it committed, read without decoding any task body; display data only.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.$defs.PlanProgressSummary",
+  "match": "exact",
+  "reason": "G2 (agreed P1 53af0c6e + A1 8bb8397c): each planner visit row carries an explicit compact task-status summary (total + six counts, plan identity) of the plan it committed, read without decoding any task body; display data only.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.NodeResult.properties.plan_summary",
+  "match": "exact",
+  "reason": "G2 (agreed P1 53af0c6e + A1 8bb8397c): each planner visit row carries an explicit compact task-status summary (total + six counts, plan identity) of the plan it committed, read without decoding any task body; display data only.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.PlanProgressSummary",
+  "match": "exact",
+  "reason": "G2 (agreed P1 53af0c6e + A1 8bb8397c): each planner visit row carries an explicit compact task-status summary (total + six counts, plan identity) of the plan it committed, read without decoding any task body; display data only.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.schema_version.const",
+  "match": "exact",
+  "reason": "G1+G2 current-only line: the snapshot schema moves v0.14 -> v0.15 (planner rows carry plan_summary) so an older engine REFUSES newer machine state instead of silently dropping the summary.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.schema_version.const",
+  "match": "exact",
+  "reason": "G1+G2 current-only line: the snapshot schema moves v0.14 -> v0.15 (planner rows carry plan_summary) so an older engine REFUSES newer machine state instead of silently dropping the summary.",
+  "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
  }
  ]
 }
