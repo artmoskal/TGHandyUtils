@@ -62,7 +62,9 @@ from ai_workflow_engine.models import (
     WorkflowUsageSummary,
 )
 from ai_workflow_engine.snapshot import MachineSnapshot
-from ai_workflow_engine.run_values import RunValues, RunValuesBinding, ValueRef, ValueReferenceError
+from ai_workflow_engine.run_values import (
+    NodeAggregate, RunValues, RunValuesBinding, ValueRef, ValueReferenceError, compose_aggregate,
+)
 from ai_workflow_engine import run_state
 from ai_workflow_engine.suspension import SuspensionCoordinator
 from ai_workflow_engine.wait_contract import WaitHandle
@@ -127,6 +129,12 @@ class NodeResult(BaseModel):
     fallback_reason: Optional[str] = None
     attempts: int = 1
     artifact_ids: List[str] = Field(default_factory=list)
+    # S2: a planner/fanout visit's committed elements (key -> reference); None otherwise.
+    aggregate: Optional[NodeAggregate] = None
+    # S2-R1: a BRANCH visit passes the value it selected on as the running payload; this is the
+    # index (in the same visit list) of the visit that produced that value, None when no visit
+    # did (the run input). Every other visit's own output is the running payload after it.
+    payload_source: Optional[int] = Field(default=None, ge=0)
 
 
 class WorkflowRunResult(BaseModel):
@@ -215,18 +223,52 @@ class WorkflowRunResult(BaseModel):
             value = self._values.resolve(ref)
         return model.model_validate(value) if model is not None else value
 
+    def _visit_value(self, record: "NodeResult", model: Optional[type] = None) -> Any:
+        """One visit's value: an aggregate visit is composed from ITS OWN committed elements."""
+
+        if record.aggregate is None:
+            return self._decode(record.output_ref, model)
+        value = compose_aggregate(record.aggregate, self._decode(record.output_ref), self._decode)
+        return model.model_validate(value) if model is not None else value
+
     def read(self, node_id: str, model: Optional[type] = None) -> Any:
         """Decode the LATEST RECORDED visit of ``node_id`` whatever its status — the same
-        record :meth:`node` selects. ``model`` validates the decoded JSON into that type."""
+        record :meth:`node` selects. ``model`` validates the decoded JSON into that type. An
+        aggregate (planner/fanout) visit is a WHOLE read: every element is decoded."""
 
         record = self.node(node_id)
         if record is None:
             raise KeyError(f"node {node_id!r} has no recorded visit in this result")
-        return self._decode(record.output_ref, model)
+        return self._visit_value(record, model)
+
+    def read_item(self, node_id: str, key: Any, model: Optional[type] = None) -> Any:
+        """Decode ONE element of the latest planner/fanout visit of ``node_id`` — a plan's task
+        output by key (``"<planner>.<task>"``) or a fanout item by input index — without
+        decoding any sibling."""
+
+        record = self.node(node_id)
+        if record is None:
+            raise KeyError(f"node {node_id!r} has no recorded visit in this result")
+        if record.aggregate is None:
+            raise KeyError(f"node {node_id!r} latest visit is not a planner/fanout aggregate")
+        wanted = str(key)
+        for element in record.aggregate.elements:
+            if element.key == wanted:
+                return self._decode(element.ref, model)
+        raise KeyError(f"node {node_id!r} latest visit has no element {wanted!r}")
 
     def read_output(self, model: Optional[type] = None) -> Any:
-        """Decode the run's final output (the running payload when the run returned)."""
+        """Decode the run's final output (the running payload when the run returned). When its
+        committed producer -- the last visit, or the visit a final branch passed on -- is an
+        aggregate visit with exactly this output, it is composed from that visit's elements;
+        a value no visit produced (the run input, a recursion-fallback value) stays ordinary."""
 
+        from ai_workflow_engine.node_services import source_visit
+
+        index = source_visit(self.node_results, None, None)
+        producer = self.node_results[index] if index is not None else None
+        if producer is not None and producer.aggregate is not None and producer.output_ref == self.output_ref:
+            return self._visit_value(producer, model)
         return self._decode(self.output_ref, model)
 
     def export_full(self) -> Dict[str, Any]:
@@ -235,9 +277,9 @@ class WorkflowRunResult(BaseModel):
         snapshot in its portable form). Costs the size of everything it decodes."""
 
         data = self.model_dump(mode="json", exclude={"output_ref", "node_results", "snapshot"})
-        data["output"] = self._decode(self.output_ref)
+        data["output"] = self.read_output()
         data["node_results"] = [
-            {**row.model_dump(mode="json", exclude={"output_ref"}), "output": self._decode(row.output_ref)}
+            {**row.model_dump(mode="json", exclude={"output_ref"}), "output": self._visit_value(row)}
             for row in self.node_results
         ]
         import json as _json

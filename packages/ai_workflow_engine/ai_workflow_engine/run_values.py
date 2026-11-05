@@ -27,12 +27,15 @@ import hashlib
 import json
 import math
 import secrets
-from typing import Any, Dict, Iterable, Optional
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
 __all__ = [
     "ValueRef",
+    "AggregateElement",
+    "NodeAggregate",
+    "compose_aggregate",
     "CommittedRecordRef",
     "RunValuesBinding",
     "ValueAdmissionError",
@@ -54,6 +57,49 @@ class ValueRef(BaseModel):
 
     digest: str = Field(min_length=1)
     size: int = Field(ge=0)
+
+
+class AggregateElement(BaseModel):
+    """One element of a planner/fanout visit: its key and the reference to its body (S2)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    key: str = Field(min_length=1)
+    ref: ValueRef
+
+
+class NodeAggregate(BaseModel):
+    """S2: the committed elements of ONE planner or fanout visit.
+
+    A plan's task outputs by key (``"<planner>.<task>"``), a fanout's kept items by input
+    index. This row metadata, never the stored body, carries the visit's element membership:
+    every builder enumerates it without decoding a body, a progress count reads it with zero
+    decodes, and a one-element read decodes exactly that element.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["plan", "fanout"]
+    elements: List[AggregateElement] = Field(default_factory=list)
+
+
+def compose_aggregate(aggregate: NodeAggregate, stored: Any, resolve: Callable[[Any], Any]) -> Any:
+    """Today's JSON of an aggregate visit, composed from its committed elements.
+
+    A fanout is its kept item bodies in order; a plan is its stored metadata-only value with
+    ``metadata.task_outputs`` filled from the elements. Each element is a fresh selected
+    decode through ``resolve`` (integrity checked); nothing is cached. This is an explicit
+    WHOLE selected use: it costs every element it decodes.
+    """
+
+    if aggregate.kind == "fanout":
+        return [resolve(element.ref) for element in aggregate.elements]
+    plan = dict(stored) if isinstance(stored, dict) else stored
+    if isinstance(plan, dict):
+        metadata = dict(plan.get("metadata") or {})
+        metadata["task_outputs"] = {element.key: resolve(element.ref) for element in aggregate.elements}
+        plan["metadata"] = metadata
+    return plan
 
 
 class CommittedRecordRef(BaseModel):

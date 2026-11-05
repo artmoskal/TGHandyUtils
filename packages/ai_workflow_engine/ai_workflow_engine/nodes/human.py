@@ -15,7 +15,7 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
 
     async def human_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        selected = services.select_input(state, node)
+        selected = services.select_input(state, node, definition=definition)
         payload = selected.value
         resuming = (
             state.get("resume_event") is not None

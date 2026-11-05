@@ -4572,7 +4572,7 @@
           "title": "Run Timeout S"
         },
         "schema_version": {
-          "const": "v0.13",
+          "const": "v0.14",
           "title": "Schema Version",
           "type": "string"
         },
@@ -4795,6 +4795,52 @@
     },
     "NodeResult": {
       "$defs": {
+        "AggregateElement": {
+          "additionalProperties": false,
+          "description": "One element of a planner/fanout visit: its key and the reference to its body (S2).",
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            },
+            "ref": {
+              "$ref": "#/$defs/ValueRef"
+            }
+          },
+          "required": [
+            "key",
+            "ref"
+          ],
+          "title": "AggregateElement",
+          "type": "object"
+        },
+        "NodeAggregate": {
+          "additionalProperties": false,
+          "description": "S2: the committed elements of ONE planner or fanout visit.\n\nA plan's task outputs by key (``\"<planner>.<task>\"``), a fanout's kept items by input\nindex. This row metadata, never the stored body, carries the visit's element membership:\nevery builder enumerates it without decoding a body, a progress count reads it with zero\ndecodes, and a one-element read decodes exactly that element.",
+          "properties": {
+            "elements": {
+              "items": {
+                "$ref": "#/$defs/AggregateElement"
+              },
+              "title": "Elements",
+              "type": "array"
+            },
+            "kind": {
+              "enum": [
+                "plan",
+                "fanout"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "NodeAggregate",
+          "type": "object"
+        },
         "ValueRef": {
           "additionalProperties": false,
           "description": "Compact reference to one immutable accepted value of a run.\n\nA ref is never authority by itself: a read also requires the run's value owner to\nhold it as a member (published by the run, or adopted from its committed record).",
@@ -4820,6 +4866,17 @@
       },
       "description": "Completed execution record for one node (one entry per node visit).",
       "properties": {
+        "aggregate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NodeAggregate"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "artifact_ids": {
           "items": {
             "type": "string"
@@ -4886,6 +4943,19 @@
             }
           ],
           "default": null
+        },
+        "payload_source": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Payload Source"
         },
         "status": {
           "title": "Status",
@@ -11434,6 +11504,26 @@
           "title": "AccountingUncertainty",
           "type": "object"
         },
+        "AggregateElement": {
+          "additionalProperties": false,
+          "description": "One element of a planner/fanout visit: its key and the reference to its body (S2).",
+          "properties": {
+            "key": {
+              "minLength": 1,
+              "title": "Key",
+              "type": "string"
+            },
+            "ref": {
+              "$ref": "#/$defs/ValueRef"
+            }
+          },
+          "required": [
+            "key",
+            "ref"
+          ],
+          "title": "AggregateElement",
+          "type": "object"
+        },
         "CommittedRecordRef": {
           "additionalProperties": false,
           "description": "The exact trusted record a compact result binds to (amendment 2).\n\n``kind`` names the existing record: a durable delivery commit, a durable wait\nregistration, a terminal native manifest revision, or (in process only) the memory-only\nowner's retained association. ``identity`` locates it; ``digest`` is the derived binding\ndigest of the result association, kept OUTSIDE the content it hashes.",
@@ -11614,7 +11704,7 @@
               "title": "Run Timeout S"
             },
             "schema_version": {
-              "const": "v0.13",
+              "const": "v0.14",
               "title": "Schema Version",
               "type": "string"
             },
@@ -11662,9 +11752,46 @@
           "title": "MachineSnapshot",
           "type": "object"
         },
+        "NodeAggregate": {
+          "additionalProperties": false,
+          "description": "S2: the committed elements of ONE planner or fanout visit.\n\nA plan's task outputs by key (``\"<planner>.<task>\"``), a fanout's kept items by input\nindex. This row metadata, never the stored body, carries the visit's element membership:\nevery builder enumerates it without decoding a body, a progress count reads it with zero\ndecodes, and a one-element read decodes exactly that element.",
+          "properties": {
+            "elements": {
+              "items": {
+                "$ref": "#/$defs/AggregateElement"
+              },
+              "title": "Elements",
+              "type": "array"
+            },
+            "kind": {
+              "enum": [
+                "plan",
+                "fanout"
+              ],
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "title": "NodeAggregate",
+          "type": "object"
+        },
         "NodeResult": {
           "description": "Completed execution record for one node (one entry per node visit).",
           "properties": {
+            "aggregate": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NodeAggregate"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            },
             "artifact_ids": {
               "items": {
                 "type": "string"
@@ -11731,6 +11858,19 @@
                 }
               ],
               "default": null
+            },
+            "payload_source": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "title": "Payload Source"
             },
             "status": {
               "title": "Status",

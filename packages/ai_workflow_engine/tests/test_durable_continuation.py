@@ -1377,7 +1377,7 @@ def _seed_combined_pending_invocation(root, run_id):
 
 def _released_preflight_refusal(root, mode, wheel):
     """The released 0.12.15 wheel's refusal for the SAME scenario, prepared by that wheel in
-    its OWN root: S1 state (snapshot v0.13, journal v3) is unreadable to it by design, so a
+    its OWN root: current state (snapshot v0.14, journal v3) is unreadable to it by design, so a
     shared root would compare a format refusal, not refusal semantics."""
     script = r'''
 import asyncio, importlib.util, json, sys
@@ -2759,6 +2759,79 @@ async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path, mo
         "gap.b": {"unit": "b", "reference_id": "ref-b"},
     }}
     assert {"unit": "a", "reference_id": "ref-a"} in resolved  # the retained evidence, via the owner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claim", ["conflicting", "matching"])
+async def test_native_plan_gap_round_checks_a_supplied_claim_against_retained_evidence(tmp_path, monkeypatch, claim):
+    """S2-R2: in a gap round the accepted task's evidence is RETAINED by reference, yet a body the
+    round's compiler supplies for it (metadata.task_outputs) is still a claim about accepted
+    work. A conflicting claim is refused before any new task dispatch, leaving the original
+    accepted evidence intact; a matching claim (like the honest no-body round above) runs on,
+    checked by its canonical identity without decoding the accepted body."""
+    from ai_workflow_engine import PlanArtifact, PlanTask
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+    from ai_workflow_engine.run_values import RunValues
+
+    original = {"unit": "a", "reference_id": "ref-a"}
+    claimed = original if claim == "matching" else {"unit": "a", "reference_id": "forged"}
+    calls, run_ids, resolved = Counter(), [], []
+    owner_resolve = RunValues.resolve
+
+    def observed_resolve(owner, ref):
+        value = owner_resolve(owner, ref)
+        resolved.append(value)
+        return value
+
+    monkeypatch.setattr(RunValues, "resolve", observed_resolve)
+
+    def compile_round(context, payload):
+        calls["compile"] += 1
+        run_ids.append(context.run_context.workflow_id)
+        identity = payload["unit"]
+        metadata = {"selection": "original", "round": identity}
+        if identity == "b":
+            # The observed window is the gap round: gap_input's whole selection of the first plan
+            # (D3) legitimately composed first.a before this compile ran.
+            resolved.clear()
+            metadata["task_outputs"] = {"first.a": claimed}
+        return PlanArtifact(goal="Complete the collection and its gap", tasks=[
+            PlanTask(task_id=identity, description=identity, capability="collect", payload=identity),
+        ], metadata=metadata)
+
+    def collect(_context, identity):
+        calls[identity] += 1
+        return CapabilityResult(output={"unit": identity, "reference_id": f"ref-{identity}"},
+            metadata={"evidence": identity})
+
+    store = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    builder = WorkflowEngineBuilder().with_checkpoint_store(store)
+    for name, handler in {"seed": lambda c, p: {"unit": "a"}, "compile": compile_round,
+                          "collect": collect, "accept": lambda c, p: "accept",
+                          "gap_input": lambda c, p: {"unit": "b"}}.items():
+        builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    # The run ends on the gap plan, so no node selects (composes) a plan during the run.
+    workflow = (WorkflowBuilder("gap-claim")
+        .step("seed").plan("first", capability="compile", item_gate="accept")
+        .step("gap_input").plan("gap", capability="compile", item_gate="accept").build())
+    engine = builder.register_workflow(workflow).build()
+    encoded = json.dumps(original, separators=(",", ":")).encode()
+    if claim == "conflicting":
+        with pytest.raises(NativeProgressError, match="accepted history/evidence binding changed"):
+            await engine.run("gap-claim", {})
+        assert calls == Counter({"compile": 2, "a": 1})  # refused before any new dispatch
+        progress = store.latest(run_ids[0]).data["fanout_progress"]
+        assert set(progress) == {"first"}  # no gap round was admitted
+        assert progress["first"]["accepted"]["0"]["output_ref"] == {
+            "digest": hashlib.sha256(encoded).hexdigest(), "size": len(encoded)}
+        assert original not in resolved and claimed not in resolved
+        return
+    result = await engine.run("gap-claim", {})
+    assert result.status == "completed", result
+    assert calls == Counter({"compile": 2, "a": 1, "b": 1})
+    assert original not in resolved  # the claim was checked by identity, no accepted-body decode
+    plan = PlanArtifact.model_validate(result.read_output())
+    assert plan.metadata["task_outputs"] == {"first.a": original, "gap.b": {"unit": "b", "reference_id": "ref-b"}}
 
 
 @pytest.mark.asyncio

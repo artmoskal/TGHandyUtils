@@ -371,6 +371,10 @@ class WorkflowRunner:
                     from ai_workflow_engine.run_values import ValueRef
 
                     values = getattr(session, "values", None)
+                    if values is not None and state.get("node_results"):
+                        # S2-R1: the hook's contract is the run's FULL initial payload, and a value
+                        # it returns is produced by no visit; both hold only on a fresh state.
+                        raise RuntimeError("recursion_fallback requires a fresh run state") from exc
                     view = state
                     if values is not None and isinstance(state.get(RUNNING_PAYLOAD), ValueRef):
                         view = {**state, RUNNING_PAYLOAD: values.resolve(state[RUNNING_PAYLOAD])}

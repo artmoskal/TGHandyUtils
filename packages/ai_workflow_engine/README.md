@@ -5,14 +5,30 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.13.0` is the release candidate.**
-> `engine-v0.12.18` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.14.0` is the release candidate.**
+> `engine-v0.13.0` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.14.0 per-element planner/fanout values (S2). This is a public result-contract change: a
+> consumer adopts it only with its own migration and canaries.** A planner's plan and a fanout's
+> output are stored as per-element references: each task output or kept item is published once,
+> and the visit's committed row (`NodeResult.aggregate`) names its elements by key
+> (`"<planner>.<task>"`) or by input index. A downstream node, `read()`, `read_output()` and
+> `export_full()` still see today's JSON, composed from the SELECTED visit's own elements; an
+> ordinary value whose JSON merely equals an index stays ordinary. A branch passes its selected
+> value on together with that value's producer (its row's `NodeResult.payload_source` names the
+> visit, also when its `input_key` selected an earlier node), and a subworkflow keeps exactly its
+> child's provenance. `read_item(node_id,
+> key_or_index)` decodes one element without its siblings, and an element count is metadata (no
+> decode). Gathering keeps compact rows once an item has crossed its gate, so completed bodies no
+> longer accumulate across a fanout. Composing a whole aggregate (a whole read, an export, a replan
+> payload) still decodes every element, by design. Snapshot schema `v0.14` and the portable formats
+> are current-only: 0.13.x refuses them, and this release refuses 0.13.x machine state.
 >
 > **v0.13.0 reference-backed run state (S1). This is a public result-contract change: a consumer
 > adopts it only with its own migration and canaries.** Every accepted value is admitted once
@@ -116,8 +132,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > durable recovery remain unchanged. Model projections, defensive copies, cold decoding and
 > individual giant strings still scale; synthetic cost evidence is not a whole-product fit claim.
 >
-> **v0.13 is a latest-only line.** The engine supports exactly one current contract: current code,
-> current persisted schemas (snapshot `v0.13`, progress `compiled-progress-v3`, observation bundle
+> **v0.14 is a latest-only line.** The engine supports exactly one current contract: current code,
+> current persisted schemas (snapshot `v0.14`, progress `compiled-progress-v3`, observation bundle
 > meta v4, wait records `wait-v2`),
 > current docs. There are no importers, adapters, migration shims, or dual readers — data written
 > by older lines is REJECTED with an error naming the historical route: inspect it with its
@@ -141,8 +157,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.13.0`, tools `0.7.18`, viewer `0.4.18`; tools reads results through
-> `read_output()` and both companions require engine `>=0.13.0,<0.14`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.14.0`, tools `0.7.19`, viewer `0.4.19`; companion changes are release
+> identity only, and both companions require engine `>=0.14.0,<0.15`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh

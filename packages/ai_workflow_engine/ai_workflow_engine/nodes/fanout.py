@@ -18,7 +18,7 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
 
     async def fanout_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        items, items_ref = _resolve_items(services, state, node)
+        items, items_ref = _resolve_items(services, state, node, definition)
         if not isinstance(items, list):
             failed = CapabilityResult(
                 status="failed",
@@ -56,7 +56,7 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
             items_ref = services.publish(node, items, slot="input")
         calls = [CapabilityCall(item_capability, item) for item in items]
 
-        results = await services.gather_bound(
+        pairs = await services.gather_bound(
             node,
             calls,
             context,
@@ -64,7 +64,18 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
             max_parallel=limit,
             definition=definition,
         )
-        outputs = [r.output for r in results if r.status in ("accepted", "partial") and r.output is not None]
+        results = [result for _, result in pairs]
+        # S2: gathering returned compact rows (S2-B2): each kept item is ONE published element
+        # (gated items reuse their acceptance publication); no completed body is retained here.
+        # The visit output is the ordered reference index and the committed row names the
+        # elements by input index. Selection composes today's list.
+        from ai_workflow_engine.run_values import AggregateElement, NodeAggregate
+
+        elements = [
+            AggregateElement(key=str(index), ref=result.output_ref)
+            for index, result in pairs
+            if result.status in ("accepted", "partial") and result.output_ref is not None
+        ]
         accepted = [r for r in results if r.status == "accepted"]
         partials = [r for r in results if r.status == "partial"]
         failures = [r for r in results if r.status not in ("accepted", "partial")]
@@ -79,7 +90,7 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
             status = "accepted"
         combined = CapabilityResult(
             status=status,
-            output=outputs,
+            output=[element.ref.model_dump(mode="json") for element in elements],
             artifacts=[artifact for r in results for artifact in r.artifacts],
             error=(
                 "; ".join(r.error for r in (failures + partials) if r.error) or None
@@ -93,7 +104,8 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
                 "failed": len(failures),
             },
         )
-        update = services.record(state, node, combined, attempts=1, input_ref=items_ref)
+        update = services.record(state, node, combined, attempts=1, input_ref=items_ref,
+                                 aggregate=NodeAggregate(kind="fanout", elements=elements))
         if node.item_gate:
             update["fanout_progress"] = state["fanout_progress"]
         services.runtime.trace_sink.record(
@@ -113,18 +125,20 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
 
     return fanout_fn
 
-def _resolve_items(services, state: Dict[str, Any], node: WorkflowNode) -> tuple[Any, Any]:
-    """Resolve the declared item source privately. Returns the items and, when they ARE a
-    whole accepted value, its reference (a derived sub-path has none until published)."""
+def _resolve_items(services, state: Dict[str, Any], node: WorkflowNode, definition: WorkflowDefinition) -> tuple[Any, Any]:
+    """Resolve the declared item source privately (an aggregate source is composed from its
+    own visit). Returns the items and, when they ARE a whole accepted value, its reference
+    (a derived sub-path has none until published)."""
 
     key = node.fan_items_key
     if not key:
         ref = state.get(RUNNING_PAYLOAD)
-        return services.resolve(ref), ref
+        return services.compose_slot(state, None, ref, definition=definition), ref
     parts = key.split(".")
     head = parts[0]
-    ref = state.get(RUNNING_PAYLOAD) if head == "payload" else state.get("node_outputs", {}).get(head)
-    value = services.resolve(ref)
+    slot = None if head == "payload" else head
+    ref = state.get(RUNNING_PAYLOAD) if slot is None else state.get("node_outputs", {}).get(head)
+    value = services.compose_slot(state, slot, ref, definition=definition)
     for attr in parts[1:]:
         if value is None:
             break

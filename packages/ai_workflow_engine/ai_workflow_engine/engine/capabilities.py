@@ -543,23 +543,31 @@ async def gather_capability_calls(
     *,
     max_parallel: int,
     invoke_call: Callable[[CapabilityCall, int], Awaitable[CapabilityResult]],
-    cached_results: Optional[dict[int, CapabilityResult]] = None,
+    cached_results: Optional[dict[int, Any]] = None,
     on_result: Optional[Callable[[int, CapabilityResult], Awaitable[bool]]] = None,
-) -> list[CapabilityResult]:
+    retain: Optional[Callable[[int, CapabilityResult], Any]] = None,
+) -> list[Any]:
     """Shared concurrency owner for public and node-bound fanout calls.
 
     The callback receives the ENUMERATED input index (deterministic item identity for
     bound fanout attribution) — result order stays input order regardless of completion
-    order, as before."""
+    order, as before.
+
+    ``retain`` (S2-B2, node-bound callers only): each completed full result crosses its real
+    boundary first (``on_result``, the item gate, when given) and is then replaced by
+    ``retain(index, result)`` — a compact owned row — before this owner keeps it, so completed
+    bodies never accumulate across the width. Without ``retain`` (every public caller,
+    ``gather_capabilities`` included) the full ``CapabilityResult`` list contract is unchanged."""
 
     if on_result is None and cached_results is None:
         # Ungated callers retain the existing gather contract. Continuation's
         # stop/dequeue/settle policy is opt-in at the native acceptance gate.
         semaphore = asyncio.Semaphore(max(1, max_parallel))
 
-        async def invoke(call: CapabilityCall, index: int) -> CapabilityResult:
+        async def invoke(call: CapabilityCall, index: int) -> Any:
             async with semaphore:
-                return await invoke_call(call, index)
+                result = await invoke_call(call, index)
+            return result if retain is None else retain(index, result)
 
         return await asyncio.gather(*(invoke(call, index) for index, call in enumerate(calls)))
 
@@ -585,17 +593,22 @@ async def gather_capability_calls(
             if index is None:
                 return
             result = await invoke_call(items[index], index)
-            results[index] = result
-            if on_result is not None:
-                validating += 1
-                settled.clear()
-                try:
-                    if not await on_result(index, result):
-                        stopped = True
-                finally:
-                    validating -= 1
-                    if not validating:
-                        settled.set()
+            if on_result is None:
+                results[index] = result if retain is None else retain(index, result)
+                continue
+            validating += 1
+            settled.clear()
+            try:
+                keep_going = await on_result(index, result)
+                # The gate has consumed the full result: only now is the compact row kept.
+                results[index] = result if retain is None else retain(index, result)
+                del result
+                if not keep_going:
+                    stopped = True
+            finally:
+                validating -= 1
+                if not validating:
+                    settled.set()
 
     workers = [asyncio.create_task(worker()) for _ in range(min(len(items), max(1, max_parallel)))]
     try:

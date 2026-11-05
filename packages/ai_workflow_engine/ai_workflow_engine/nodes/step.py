@@ -17,7 +17,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
 
     async def step_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        selected = services.select_input(state, node)
+        selected = services.select_input(state, node, definition=definition)
         payload = selected.value
 
         # Engine-owned pre-invocation gate: forbidden side effect / raw-media export /
@@ -127,7 +127,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
             attempts = attempt_base + offset + 1
             if offset:
                 # Every attempt owns a fresh private decode of the ORIGINAL input.
-                payload = services.resolve(selected.ref)
+                payload = services.compose_selected(state, node, selected.ref, definition=definition)
             result = await services.invoke_bound(node, capability, payload, context, state, attempt=attempts, definition=definition)
             if result.status != "failed":
                 break

@@ -27,8 +27,8 @@ from ai_workflow_engine.models import WorkflowGoal, WorkflowRunContext
 from ai_workflow_engine.run_values import ValueRef, ValueReferenceError
 
 
-SNAPSHOT_SCHEMA_VERSION = "v0.13"
-PORTABLE_SNAPSHOT_FORMAT = "portable-machine-snapshot-v0.13"
+SNAPSHOT_SCHEMA_VERSION = "v0.14"
+PORTABLE_SNAPSHOT_FORMAT = "portable-machine-snapshot-v0.14"
 
 
 class MachineSnapshot(BaseModel):
@@ -42,7 +42,7 @@ class MachineSnapshot(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
-    schema_version: Literal["v0.13"]
+    schema_version: Literal["v0.14"]
     workflow_id: str
     suspended_node: str
     reason: str = "requires_user_input"
@@ -187,6 +187,10 @@ class MachineSnapshot(BaseModel):
                 )
             if row.get("output_ref") is not None:
                 ValueRef.model_validate(row["output_ref"])
+            if row.get("aggregate") is not None:
+                from ai_workflow_engine.run_values import NodeAggregate
+
+                NodeAggregate.model_validate(row["aggregate"])  # S2: a malformed carrier is refused
         return self
 
     # ---- value references ---------------------------------------------------------------
@@ -204,6 +208,8 @@ class MachineSnapshot(BaseModel):
         for row in self.node_results:
             if row.get("output_ref") is not None:
                 refs.append(ValueRef.model_validate(row["output_ref"]))
+            for element in (row.get("aggregate") or {}).get("elements") or []:  # S2 visit elements
+                refs.append(ValueRef.model_validate(element["ref"]))
         return refs
 
     @property

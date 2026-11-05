@@ -17,7 +17,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Awaitable, Callable, Dict, Optional, Protocol, Tuple, runtime_checkable
 
 from pydantic import TypeAdapter
@@ -30,7 +30,7 @@ from ai_workflow_engine.engine.scheduler import WorkflowScheduler
 from ai_workflow_engine.engine.capabilities import CapabilityCall, gather_capability_calls
 from ai_workflow_engine.model_binding import model_profile_scope
 from ai_workflow_engine.usage_events import capture_usage_events
-from ai_workflow_engine.models import CapabilityContext, CapabilityResult, WorkflowTraceEvent
+from ai_workflow_engine.models import CapabilityContext, CapabilityResult, WorkflowArtifact, WorkflowTraceEvent
 from ai_workflow_engine.planning import PlanArtifact, PlanTask, render_plan
 from ai_workflow_engine.workflow import (
     WorkflowDefinition,
@@ -44,11 +44,31 @@ class SelectedInput:
     """A node's selected input: the accepted ORIGINAL reference plus a fresh private decode.
 
     Record ``ref`` as the node's accepted input; hand only ``value`` to a handler. A
-    handler mutating ``value`` can never rewrite accepted history (R2).
+    handler mutating ``value`` can never rewrite accepted history (R2). ``source`` is the index
+    of the committed visit that produced ``ref`` (None: no visit did), so a branch passing the
+    selection on can commit its producer (S2-R1).
     """
 
     ref: Any  # ValueRef
     value: Any
+    source: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class RetainedResult:
+    """S2-B2: one completed node-bound item AFTER its real gate/effect boundary.
+
+    Its body is published exactly once (an accepted gated item reuses its acceptance
+    reference) and released; gathering keeps only this compact owned row, so completed bodies
+    never accumulate across a fanout or plan width. ``output_ref`` is None when the item
+    produced no output. There is deliberately NO ``output``: a missed consumer fails loudly.
+    """
+
+    status: str
+    output_ref: Any = None  # ValueRef
+    error: Optional[str] = None
+    metadata: Dict[str, Any] = field(default_factory=dict)
+    artifacts: list = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -58,6 +78,35 @@ class _BoundPlanCall:
     call: CapabilityCall
     task: PlanTask
     round_digest: str
+
+
+# ``record(aggregate=...)`` default: a node passing its selected reference through keeps the
+# selected visit's elements. An explicit ``None`` is an ORDINARY value and is never replaced.
+_INHERIT = object()
+
+
+def source_visit(rows: Any, definition: Optional[WorkflowDefinition], slot: Optional[str], *,
+                 end: Optional[int] = None) -> Optional[int]:
+    """S2 provenance (agreed 897aff78, interpretation 1): the index of the committed visit whose
+    output a selection from ``slot`` takes just before ``rows[end]`` (``end`` None: now), or None
+    when no visit produced it (the run input). Never a digest scan.
+
+    ``slot`` set: the latest visit of the slot's owner (its node id, or a node whose
+    ``output_key`` names it). ``slot`` None, the running payload: every non-branch visit sets it
+    to its own output; a branch passes its SELECTED value on and commits that value's producer
+    in its own visit (``payload_source``, S2-R1), whatever its ``input_key`` selected.
+    """
+
+    end = len(rows) if end is None else end
+    if slot:
+        owners = {slot}
+        if definition is not None:
+            owners |= {node.id for node in definition.nodes if node.output_key == slot}
+        return next((index for index in range(end - 1, -1, -1) if rows[index].node_id in owners), None)
+    if end == 0:
+        return None
+    last = rows[end - 1]
+    return last.payload_source if last.kind == "branch" else end - 1
 
 
 @runtime_checkable
@@ -94,7 +143,15 @@ class NodeExecutionServices(Protocol):
     @property
     def scheduling(self) -> NodeSchedulingServices: ...
 
-    def select_input(self, state: Dict[str, Any], node: WorkflowNode) -> SelectedInput: ...
+    def select_input(self, state: Dict[str, Any], node: WorkflowNode, *, definition: Optional[WorkflowDefinition] = None) -> SelectedInput: ...
+
+    def compose_selected(self, state: Dict[str, Any], node: WorkflowNode, ref: Any, *, definition: Optional[WorkflowDefinition] = None, before: Optional[int] = None) -> Any: ...
+
+    def compose_slot(self, state: Dict[str, Any], slot: Optional[str], ref: Any, *, definition: Optional[WorkflowDefinition] = None, before: Optional[int] = None) -> Any: ...
+
+    def plan_source_row(self, state: Dict[str, Any]) -> Any: ...
+
+    def compose_plan_artifact(self, state: Dict[str, Any]) -> Any: ...
 
     def input_ref(self, state: Dict[str, Any], node: WorkflowNode) -> Any: ...
 
@@ -115,6 +172,9 @@ class NodeExecutionServices(Protocol):
         force_status: Optional[str] = None,
         error: Optional[str] = None,
         fallback_reason: Optional[str] = None,
+        aggregate: Any = _INHERIT,
+        definition: Optional[WorkflowDefinition] = None,
+        payload_source: Optional[int] = None,
     ) -> Dict[str, Any]: ...
 
     def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str, usage_only: bool = False) -> None: ...
@@ -142,11 +202,12 @@ class NodeExecutionServices(Protocol):
         *,
         max_parallel: int,
         definition: Optional[WorkflowDefinition] = None,
-    ) -> list[CapabilityResult] | list[tuple[int, CapabilityResult]]: ...
+    ) -> list[tuple[int, CapabilityResult]]: ...
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
-                    *, input_ref: Any, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]: ...
+                    *, input_ref: Any, plan: Optional[PlanArtifact] = None,
+                    retained: Optional[Dict[str, Any]] = None) -> Optional[tuple]: ...
 
     def context_for_node(
         self,
@@ -286,6 +347,45 @@ class ExecutorNodeServices:
         return hashlib.sha256(TypeAdapter(Any).dump_json(value)).hexdigest()
 
     @staticmethod
+    def _is_null_ref(ref: Any) -> bool:
+        """The published reference of a None output (canonical JSON ``null``)."""
+
+        from ai_workflow_engine.run_values import ValueRef, canonical_value_digest
+
+        digest, size = canonical_value_digest(None)
+        ref = ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)
+        return ref.digest == digest and ref.size == size
+
+    @staticmethod
+    def _claims_ref(node: WorkflowNode, claimed: Any, ref: Any) -> bool:
+        """Does a handler-claimed body have exactly the accepted reference's canonical identity?"""
+
+        from ai_workflow_engine.run_values import ValueAdmissionError, ValueRef, admit_value, canonical_value_digest
+
+        ref = ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)
+        try:
+            digest, size = canonical_value_digest(admit_value(claimed, node=node.id, slot="task_outputs"))
+        except ValueAdmissionError:
+            return False
+        return digest == ref.digest and size == ref.size
+
+    @classmethod
+    def _evidences(cls, node: WorkflowNode, key: str, accepted_ref: Any, retained: Dict[str, Any],
+                   claims: Any) -> bool:
+        """Is accepted work ``key`` evidenced by exactly ``accepted_ref``? A retained element must
+        BE that reference and a supplied claim must have its canonical identity; one of the two
+        must exist. No accepted body is decoded for the comparison."""
+
+        from ai_workflow_engine.run_values import ValueRef
+
+        claims = claims if isinstance(claims, dict) else {}
+        if key not in retained and key not in claims:
+            return False
+        if key in retained and ValueRef.model_validate(retained[key]) != ValueRef.model_validate(accepted_ref):
+            return False
+        return key not in claims or cls._claims_ref(node, claims[key], accepted_ref)
+
+    @staticmethod
     def _source_identity(ref: Any) -> Optional[str]:
         """A round's source is the ACCEPTED input reference's canonical digest (R2), never a
         handler-held object that its compiler may have mutated."""
@@ -304,8 +404,14 @@ class ExecutorNodeServices:
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
-                    *, input_ref: Any, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]:
-        """Admit or restore one immutable round through the existing native value port."""
+                    *, input_ref: Any, plan: Optional[PlanArtifact] = None,
+                    retained: Optional[Dict[str, Any]] = None) -> Optional[tuple]:
+        """Admit or restore one immutable round through the existing native value port.
+
+        Returns ``(plan, retained)``: ``retained`` are the prior rounds' committed task-output
+        references (S2), frozen in the engine-owned round body so a cold restore keeps them.
+        """
+        from ai_workflow_engine.run_values import ValueRef
         from ai_workflow_engine.byte_safety import assert_byte_safe
         from ai_workflow_engine.engine.checkpoints import NativeProgressError
         from ai_workflow_engine.planning import PlanArtifact
@@ -337,7 +443,7 @@ class ExecutorNodeServices:
                     raw = payload.model_dump(mode="json") if isinstance(payload, PlanArtifact) else payload
                     if "plan_version" in raw and "tasks" in raw and self._native_digest(raw) != self._native_digest(frozen["plan"]):
                         raise ValueError("native plan replacement is not Continue")
-                return restored
+                return restored, {key: ValueRef.model_validate(ref) for key, ref in (frozen.get("retained") or {}).items()}
             except (KeyError, ValueError, TypeError, OSError) as error:
                 raise NativeProgressError(f"native plan unavailable/binding mismatch: {error}") from error
 
@@ -347,7 +453,8 @@ class ExecutorNodeServices:
         frozen = {"plan": normalized, "source_digest": self._source_identity(input_ref),
                   "contracts": self._plan_contracts(plan, node),
                   "generation": previous["generation"] + 1 if previous else 1,
-                  "execution_bindings": definition.execution_bindings}
+                  "execution_bindings": definition.execution_bindings,
+                  "retained": {key: ValueRef.model_validate(ref).model_dump(mode="json") for key, ref in (retained or {}).items()}}
         accepted: dict[str, Any] = {}
         # Only genuine native acceptance may seed retained history in a NEW round.
         # A caller/compiler writing status=done is not evidence that work ran.
@@ -369,17 +476,21 @@ class ExecutorNodeServices:
                     or selected != proof[0].model_dump(mode="json", include=set(selected))):
                 raise NativeProgressError("gated plan cannot import unaccepted terminal tasks")
             prior, result, origin, contract = proof
-            # S1: an accepted item names its committed body by reference (published once at
-            # acceptance). The evidence comparison is a SELECTED read through the run's value
-            # owner (membership, size and store digest checks), never a raw store load.
-            output = self.resolve(result.get("output_ref"))
+            # S2: an accepted item names its committed body by reference (published once at
+            # acceptance). Imported evidence is checked by REFERENCE IDENTITY, never a stored
+            # body decode: a retained committed element must BE the accepted reference, and a
+            # body the compiler supplies for it is a claim with exactly that canonical identity
+            # (S2-R2: retention never excuses a conflicting claim). With neither, it is refused.
+            accepted_ref = result.get("output_ref")
+            has_output = accepted_ref is not None and not self._is_null_ref(accepted_ref)
             expected_ref = (prior.output_ref if prior.status == "done" else
-                            f"{origin}.{task.task_id}" if output is not None else None)
+                            f"{origin}.{task.task_id}" if has_output else None)
             if (task.output_ref != expected_ref or task.error is not None
                     or task.artifact_refs != [artifact["artifact_id"] for artifact in result.get("artifacts", [])]
                     or task.result_metadata != result.get("metadata", {})
                     or contract != frozen["contracts"][task.capability]
-                    or (expected_ref is not None and plan.metadata.get("task_outputs", {}).get(expected_ref) != output)):
+                    or (expected_ref is not None and not self._evidences(
+                        node, expected_ref, accepted_ref, retained or {}, plan.metadata.get("task_outputs")))):
                 raise NativeProgressError("gated plan accepted history/evidence binding changed")
             accepted[str(index)] = proof[1]
         entry = {"kind": "plan", "input_digest": self._native_digest(frozen),
@@ -395,7 +506,7 @@ class ExecutorNodeServices:
         state.setdefault("pending_invocations", {}).pop(f"{node.id}:None", None)
         # Value publication precedes the fenced manifest. An orphan ref is not a round.
         self.record_progress(definition, node, state, position="before")
-        return plan
+        return plan, dict(retained or {})
 
     def record_progress(self, definition: WorkflowDefinition, node: WorkflowNode, state: Dict[str, Any], *, position: str, usage_only: bool = False) -> None:
         if self._progress_recorder is not None:
@@ -435,9 +546,79 @@ class ExecutorNodeServices:
             return outputs[node.input_key]
         return state.get(RUNNING_PAYLOAD)
 
-    def select_input(self, state: Dict[str, Any], node: WorkflowNode) -> SelectedInput:
+    @staticmethod
+    def _selected_source(state: Dict[str, Any], slot: Optional[str], ref: Any, *,
+                         definition: Optional[WorkflowDefinition] = None, before: Optional[int] = None) -> Optional[int]:
+        """The index of the committed visit that PRODUCED ``ref`` as selected from ``slot`` just
+        before ``rows[before]`` (:func:`source_visit`), whose output_ref must equal ``ref``; None
+        when no visit did."""
+
+        from ai_workflow_engine.run_values import ValueRef
+
+        if ref is None:
+            return None
+        rows = state.get("node_results") or []
+        index = source_visit(rows, definition, slot, end=before)
+        wanted = ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)
+        return index if index is not None and rows[index].output_ref == wanted else None
+
+    def _source_row(self, state: Dict[str, Any], slot: Optional[str], ref: Any, *,
+                    definition: Optional[WorkflowDefinition] = None, before: Optional[int] = None) -> Any:
+        """The committed AGGREGATE visit row that produced the selected ``ref``, else None: an
+        ordinary value equal to an aggregate index stays ordinary, and a branch passes on the
+        producer it selected."""
+
+        index = self._selected_source(state, slot, ref, definition=definition, before=before)
+        row = (state.get("node_results") or [])[index] if index is not None else None
+        return row if row is not None and getattr(row, "aggregate", None) is not None else None
+
+    def compose_slot(self, state: Dict[str, Any], slot: Optional[str], ref: Any, *,
+                     definition: Optional[WorkflowDefinition] = None, before: Optional[int] = None) -> Any:
+        """A FRESH private decode of ``ref`` selected from ``slot`` (None = running payload).
+        An aggregate visit's value is composed from THAT visit's committed elements (a whole
+        selected use); anything else decodes exactly as stored."""
+
+        from ai_workflow_engine.run_values import compose_aggregate
+
+        value = self.resolve(ref)
+        row = self._source_row(state, slot, ref, definition=definition, before=before)
+        return value if row is None else compose_aggregate(row.aggregate, value, self.resolve)
+
+    def plan_source_row(self, state: Dict[str, Any]) -> Any:
+        """Provenance of ``state["plan_artifact"]``: only planner visits set it, so its source
+        is the LATEST planner visit row, whose output_ref must equal it. A visit without a
+        task-output map, or the gated round's working plan, carries no aggregate: None."""
+
+        from ai_workflow_engine.run_values import ValueRef
+
+        ref = state.get("plan_artifact")
+        row = next((row for row in reversed(state.get("node_results") or []) if row.kind == "planner"), None)
+        if ref is None or row is None or row.aggregate is None or row.aggregate.kind != "plan":
+            return None
+        return row if row.output_ref == (ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)) else None
+
+    def compose_plan_artifact(self, state: Dict[str, Any]) -> Any:
+        """A fresh private decode of the active plan, composed from its own visit's elements
+        when it is the engine's compact plan (an explicit whole selected use)."""
+
+        from ai_workflow_engine.run_values import compose_aggregate
+
+        stored = self.resolve(state.get("plan_artifact"))
+        row = self.plan_source_row(state)
+        return stored if row is None else compose_aggregate(row.aggregate, stored, self.resolve)
+
+    def compose_selected(self, state: Dict[str, Any], node: WorkflowNode, ref: Any, *,
+                         definition: Optional[WorkflowDefinition] = None, before: Optional[int] = None) -> Any:
+        """What ``node`` selects as ``ref`` through its own input rule (input_key slot, else
+        the running payload), composed by provenance."""
+
+        return self.compose_slot(state, node.input_key or None, ref, definition=definition, before=before)
+
+    def select_input(self, state: Dict[str, Any], node: WorkflowNode, *,
+                     definition: Optional[WorkflowDefinition] = None) -> SelectedInput:
         ref = self.input_ref(state, node)
-        return SelectedInput(ref=ref, value=self.resolve(ref))
+        return SelectedInput(ref=ref, value=self.compose_selected(state, node, ref, definition=definition),
+                             source=self._selected_source(state, node.input_key or None, ref, definition=definition))
 
     def resolve(self, ref: Any) -> Any:
         """A FRESH private decode of one accepted reference (None stays None)."""
@@ -462,9 +643,14 @@ class ExecutorNodeServices:
         force_status: Optional[str] = None,
         error: Optional[str] = None,
         fallback_reason: Optional[str] = None,
+        aggregate: Any = _INHERIT,
+        definition: Optional[WorkflowDefinition] = None,
+        payload_source: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Accept one visit: publish its output ONCE (unless an engine-owned reference is
-        passed through) and record the ORIGINAL selected input reference."""
+        passed through) and record the ORIGINAL selected input reference. ``aggregate`` names
+        the visit's committed elements; an explicit None is an ordinary output (S2-K1). A branch
+        names the producer of the value it passes on as ``payload_source`` (S2-R1)."""
 
         from ai_workflow_engine.run_values import ValueRef
 
@@ -473,6 +659,12 @@ class ExecutorNodeServices:
         status = force_status or result.status
         if output_ref is None:
             output_ref = self.publish(node, result.output, slot="output")
+            aggregate = None if aggregate is _INHERIT else aggregate
+        elif aggregate is _INHERIT:
+            # S2: a pass-through of the node's own selected aggregate keeps that visit's
+            # committed elements, so its consumers compose exactly the same value.
+            source = self._source_row(state, node.input_key or None, output_ref, definition=definition)
+            aggregate = source.aggregate if source is not None else None
         node_outputs = {**state.get("node_outputs", {}), node.id: output_ref}
         if node.output_key:
             node_outputs[node.output_key] = output_ref
@@ -490,6 +682,8 @@ class ExecutorNodeServices:
             fallback_reason=fallback_reason,
             attempts=attempts,
             artifact_ids=[artifact.artifact_id for artifact in result.artifacts],
+            aggregate=aggregate,
+            payload_source=payload_source,
         )
         node_results = [*state.get("node_results", []), record]
         self._runtime.trace_sink.record(
@@ -637,7 +831,7 @@ class ExecutorNodeServices:
         *,
         max_parallel: int,
         definition: Optional[WorkflowDefinition] = None,
-    ) -> list[CapabilityResult] | list[tuple[int, CapabilityResult]]:
+    ) -> list[tuple[int, CapabilityResult]]:
         """Run fanout items concurrently while every item crosses the bound node door."""
 
         from ai_workflow_engine.run_values import ValueRef
@@ -669,10 +863,23 @@ class ExecutorNodeServices:
                 work_binding=binding,
             )
 
+        accepted_rows: Dict[str, Any] = {}
+
+        def retain(index: int, result: CapabilityResult) -> RetainedResult:
+            known = accepted_rows.get(str(index))
+            if result.output is None:
+                ref = None
+            elif known is not None:
+                ref = ValueRef.model_validate(known["output_ref"])  # published at acceptance
+            else:
+                ref = self.publish(node, result.output, slot=f"fanout[{index}].output")
+            return RetainedResult(status=result.status, output_ref=ref, error=result.error,
+                                  metadata=dict(result.metadata or {}), artifacts=list(result.artifacts))
+
         if not node.item_gate:
-            return await gather_capability_calls(
-                calls, max_parallel=max_parallel, invoke_call=invoke_call,
-            )
+            return list(enumerate(await gather_capability_calls(
+                calls, max_parallel=max_parallel, invoke_call=invoke_call, retain=retain,
+            )))
         if definition is None:
             raise ValueError("durable fanout requires its native workflow definition")
         progress = state.setdefault("fanout_progress", {})
@@ -694,13 +901,15 @@ class ExecutorNodeServices:
             entry = {"input_digest": input_digest, "accepted": {}, "phase": "running"}
             progress[node.id] = entry
         accepted = entry["accepted"]
-        # Accepted items are references; this ACTIVE fanout node resolves them to assemble
-        # its gathered output (the S1 aggregate-body cost that S2 splits).
+        accepted_rows = accepted  # the converter reuses each acceptance publication
+        # S2-B2: accepted items stay references; a continuation decodes none of their bodies.
         cached = {
-            int(index): CapabilityResult.model_validate({
-                **{key: item for key, item in value.items() if key != "output_ref"},
-                "output": self.resolve(value["output_ref"]),
-            })
+            int(index): RetainedResult(
+                status=value["status"],
+                output_ref=None if self._is_null_ref(value["output_ref"]) else ValueRef.model_validate(value["output_ref"]),
+                error=value.get("error"), metadata=dict(value.get("metadata") or {}),
+                artifacts=[WorkflowArtifact.model_validate(artifact) for artifact in value.get("artifacts") or []],
+            )
             for index, value in accepted.items()
         }
         if any(result.status != "accepted" for result in cached.values()):
@@ -749,6 +958,7 @@ class ExecutorNodeServices:
             invoke_call=invoke_call,
             cached_results=cached,
             on_result=accept_result,
+            retain=retain,
         )
         if len(accepted) == len(calls):
             entry["phase"] = "completed"
@@ -757,11 +967,11 @@ class ExecutorNodeServices:
         indexes = sorted(set(cached) | set(dispositions))
         associated = [
             (index,
-            result.model_copy(update={"status": "partial" if dispositions[index] == "interrupt" else "failed"})
+            replace(result, status="partial" if dispositions[index] == "interrupt" else "failed")
             if dispositions.get(index) in {"interrupt", "reject"} else result)
             for index, result in zip(indexes, results)
         ]
-        return associated if node.kind == "planner" else [result for _, result in associated]
+        return associated
 
     def context_for_node(
         self,

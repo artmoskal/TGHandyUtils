@@ -62,12 +62,25 @@ class FakeNodeServices:
 
     # S1 surface: a node selects its accepted input (reference + fresh private value) and
     # records the reference; this in-memory fake uses each value as its own reference.
-    def select_input(self, state, node):
+    def select_input(self, state, node, *, definition=None):
         if node.input_key:
             value = state.get("node_outputs", {}).get(node.input_key)
         else:
             value = state.get(RUNNING_PAYLOAD)
         return SelectedInput(ref=value, value=value)
+
+    # S2 surface: this fake holds no planner/fanout aggregates, so every selection is itself.
+    def compose_selected(self, state, node, ref, *, definition=None, before=None):
+        return ref
+
+    def compose_slot(self, state, slot, ref, *, definition=None, before=None):
+        return ref
+
+    def plan_source_row(self, state):
+        return None
+
+    def compose_plan_artifact(self, state):
+        return state.get("plan_artifact")
 
     def resolve(self, ref):
         return ref
@@ -76,7 +89,8 @@ class FakeNodeServices:
         return value
 
     def record(self, state, node, result, *, attempts, input_ref=None, output_ref=None,
-               branch_label=None, force_status=None, error=None, fallback_reason=None):
+               branch_label=None, force_status=None, error=None, fallback_reason=None,
+               aggregate=None, definition=None, payload_source=None):
         self.recorded.append((node.id, force_status or result.status, result.output))
         return {
             RUNNING_PAYLOAD: result.output,

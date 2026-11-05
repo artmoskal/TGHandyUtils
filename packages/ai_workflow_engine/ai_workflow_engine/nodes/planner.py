@@ -21,14 +21,16 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
 
     async def planner_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        selected = services.select_input(state, node)
+        selected = services.select_input(state, node, definition=definition)
         payload = selected.value
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
+        prior_refs: Dict[str, Any] = {}
 
-        frozen_plan = (
+        frozen = (
             services.native_plan(definition, node, context, state, payload, input_ref=selected.ref)
             if node.item_gate else None
         )
+        frozen_plan, frozen_retained = frozen if frozen is not None else (None, {})
         resume_plan = frozen_plan or _coerce_plan_artifact(payload)
         if resume_plan is None:
             planner_result = await services.invoke_bound(
@@ -59,10 +61,19 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                 )
             prior_plan = _coerce_plan_artifact(services.resolve(state.get("plan_artifact")))
             if prior_plan is not None:
+                prior_row = services.plan_source_row(state)
+                if prior_row is not None:
+                    # S2: the engine's compact prior plan — its committed elements ARE the
+                    # retained outputs; no prior body is decoded or merged as data.
+                    prior_refs = {element.key: element.ref for element in prior_row.aggregate.elements}
+                    prior_plan = prior_plan.model_copy(update={"metadata": {
+                        key: value for key, value in prior_plan.metadata.items() if key != "task_outputs"}})
                 plan = _merge_replanned_plan(prior_plan, plan)
         else:
             plan = resume_plan
             planner_result = CapabilityResult(status="accepted", output=plan)
+            if frozen_plan is not None:
+                prior_refs = dict(frozen_retained)  # the frozen round's retained prior elements
 
         _record_planner_output(services, node, plan, attempt)
         validation_errors = _validate_plan(services, node, plan, context)
@@ -77,17 +88,19 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                     metadata={"errors": validation_errors},
                 )
             )
-            failed = CapabilityResult(status="failed", output=plan, error=error)
+            compact, aggregate, _ = _compact_plan(services, node, plan, prior_refs, {})
+            failed = CapabilityResult(status="failed", output=compact, error=error)
             update = services.record(
-                state, node, failed, attempts=attempt, input_ref=selected.ref
+                state, node, failed, attempts=attempt, input_ref=selected.ref, aggregate=aggregate
             )
             update["plan_artifact"] = update[RUNNING_PAYLOAD]  # the plan, already published
             return update
 
         if node.item_gate:
             if frozen_plan is None:
-                plan = services.native_plan(
-                    definition, node, context, state, payload, input_ref=selected.ref, plan=plan)
+                plan, prior_refs = services.native_plan(
+                    definition, node, context, state, payload, input_ref=selected.ref, plan=plan,
+                    retained=prior_refs)
             # The live state keeps the plan as an accepted reference; execution below uses the
             # explicit ``plan`` object, never a decode per task.
             state["plan_artifact"] = services.publish(node, plan, slot="plan_artifact")
@@ -98,18 +111,7 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             executed_plan, task_outputs, task_artifacts, task_failures = await _execute_plan(services,
                 node=node, plan=plan, context=context, state=state,
             )
-        if task_outputs:
-            retained_outputs = _merge_task_outputs(
-                executed_plan.metadata.get("task_outputs"), task_outputs
-            )
-            executed_plan = executed_plan.model_copy(
-                update={
-                    "metadata": {
-                        **executed_plan.metadata,
-                        "task_outputs": retained_outputs,
-                    }
-                }
-            )
+        executed_plan, aggregate, round_refs = _compact_plan(services, node, executed_plan, prior_refs, task_outputs)
         partial_count = sum(1 for task in executed_plan.tasks if task.status == "partial")
         status = "partial" if (task_failures or partial_count) else "accepted"
         if executed_plan.tasks and all(task.status in ("failed", "skipped") for task in executed_plan.tasks):
@@ -133,11 +135,10 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             input_ref=selected.ref,
             force_status="failed" if status == "failed" else status,
             error=result.error if status == "failed" else None,
+            aggregate=aggregate,
         )
-        node_outputs = {**update.get("node_outputs", {})}
-        for key, value in task_outputs.items():
-            node_outputs[key] = services.publish(node, value, slot=f"task_outputs.{key}")
-        update["node_outputs"] = node_outputs
+        # Each task output stays individually selectable (input_key "<planner>.<task>").
+        update["node_outputs"] = {**update.get("node_outputs", {}), **round_refs}
         # record() published the executed plan as this visit's output (and running payload).
         update["plan_artifact"] = update[RUNNING_PAYLOAD]
         if node.item_gate:
@@ -217,6 +218,36 @@ def _merge_replanned_plan(prior: PlanArtifact, proposed: PlanArtifact) -> PlanAr
             proposed.metadata.get("task_outputs"),
         )
     return proposed.model_copy(update={"tasks": merged, "revision": prior.revision + 1, "metadata": metadata})
+
+
+def _compact_plan(services, node: WorkflowNode, plan: PlanArtifact, prior_refs: Dict[str, Any],
+                  round_outputs: Dict[str, Any]) -> tuple[PlanArtifact, Any, Dict[str, Any]]:
+    """S2: the stored plan keeps ``metadata.task_outputs`` as key -> reference only.
+
+    The retained map follows today's merge precedence: the prior round's committed elements,
+    then the plan's own handler-provided entries (published once each), then this round's task
+    outputs. Returns the compact plan, its committed aggregate (None when the plan carries no
+    task-output map) and this round's references.
+    """
+
+    from ai_workflow_engine.run_values import AggregateElement, NodeAggregate, ValueRef
+
+    handler_map = plan.metadata.get("task_outputs")
+    retained: Dict[str, Any] = dict(prior_refs)
+    if isinstance(handler_map, dict):
+        for key, value in handler_map.items():
+            retained[key] = services.publish(node, value, slot=f"task_outputs.{key}")
+    round_refs = {
+        key: value if isinstance(value, ValueRef) else services.publish(node, value, slot=f"task_outputs.{key}")
+        for key, value in round_outputs.items()
+    }
+    retained.update(round_refs)
+    if not retained and not isinstance(handler_map, dict):
+        return plan, None, round_refs
+    compact = plan.model_copy(update={"metadata": {
+        **plan.metadata, "task_outputs": {key: ref.model_dump(mode="json") for key, ref in retained.items()}}})
+    aggregate = NodeAggregate(kind="plan", elements=[AggregateElement(key=key, ref=ref) for key, ref in retained.items()])
+    return compact, aggregate, round_refs
 
 
 def _merge_task_outputs(*sources: Any) -> Dict[str, Any]:
@@ -302,11 +333,27 @@ async def _execute_gated_plan(services, *, definition, node, plan, context, stat
             continue
         finished, output_key = _finish_plan_task(node, tasks[index], result)
         tasks[index] = finished
-        if output_key and result.output is not None:
-            task_outputs[output_key] = result.output
+        if output_key and _has_output(result):
+            task_outputs[output_key] = _task_output(services, node, result)
         artifacts.extend(result.artifacts)
         _record_finished_task(services, node, finished, failures)
     return plan.model_copy(update={"tasks": tasks}), task_outputs, artifacts, failures
+
+
+def _has_output(result: Any) -> bool:
+    from ai_workflow_engine.node_services import RetainedResult
+
+    return (result.output_ref is not None) if isinstance(result, RetainedResult) else (result.output is not None)
+
+
+def _task_output(services, node: WorkflowNode, result: Any) -> Any:
+    """A finished task's output as ONE published element reference (S2-B2): the body is
+    published once and released; a retained gathered row already carries its reference."""
+    from ai_workflow_engine.node_services import RetainedResult
+
+    if isinstance(result, RetainedResult):
+        return result.output_ref
+    return services.publish(node, result.output, slot=f"{node.id}.task_output")
 
 
 async def _execute_plan(
@@ -358,8 +405,8 @@ async def _execute_plan(
         finished, output_key = _finish_plan_task(node, started, result)
         tasks[index] = finished
         current_plan = current_plan.model_copy(update={"tasks": list(tasks)})
-        if output_key and result.output is not None:
-            task_outputs[output_key] = result.output
+        if output_key and _has_output(result):
+            task_outputs[output_key] = _task_output(services, node, result)
         artifacts.extend(result.artifacts)
         _record_finished_task(services, node, finished, failures)
     return current_plan, task_outputs, artifacts, failures
@@ -493,22 +540,29 @@ async def _execute_plan_fanout(
         limit = context.limits.max_parallel_children
     else:
         limit = _DEFAULT_LIMITS.max_parallel_children
-    semaphore = asyncio.Semaphore(max(1, limit))
+    from ai_workflow_engine.engine.capabilities import gather_capability_calls
+    from ai_workflow_engine.node_services import RetainedResult
 
-    async def invoke(index: int) -> tuple[int, CapabilityResult]:
-        async with semaphore:
-            result = await _invoke_plan_task(services, node, tasks[index], context, state, started_plan)
-            return index, result
+    async def invoke(index: int, _position: int) -> CapabilityResult:
+        return await _invoke_plan_task(services, node, tasks[index], context, state, started_plan)
 
-    results = await asyncio.gather(*(invoke(index) for index in pending_indexes))
+    def retain(_position: int, result: CapabilityResult) -> RetainedResult:
+        # S2-B2: the shared gather owner keeps only this compact row once the task finished.
+        return RetainedResult(
+            status=result.status, output_ref=None if result.output is None else _task_output(services, node, result),
+            error=result.error, metadata=dict(result.metadata or {}), artifacts=list(result.artifacts))
+
+    retained = await gather_capability_calls(
+        pending_indexes, max_parallel=max(1, limit), invoke_call=invoke, retain=retain)
+    results = list(zip(pending_indexes, retained))
     task_outputs: Dict[str, Any] = {}
     artifacts: list[WorkflowArtifact] = []
     failures: list[str] = list(budget_failures)
     for index, result in results:
         finished, output_key = _finish_plan_task(node, tasks[index], result)
         tasks[index] = finished
-        if output_key and result.output is not None:
-            task_outputs[output_key] = result.output
+        if output_key and _has_output(result):
+            task_outputs[output_key] = _task_output(services, node, result)
         artifacts.extend(result.artifacts)
         _record_finished_task(services, node, finished, failures)
     return plan.model_copy(update={"tasks": tasks}), task_outputs, artifacts, failures
@@ -587,7 +641,7 @@ def _finish_plan_task(
         "result_metadata": metadata,
     }
     if result.status == "accepted":
-        output_key = f"{node.id}.{task.task_id}" if result.output is not None else None
+        output_key = f"{node.id}.{task.task_id}" if _has_output(result) else None
         return (
             task.model_copy(
                 update={"status": "done", "error": None, "output_ref": output_key, **evidence}
@@ -595,7 +649,7 @@ def _finish_plan_task(
             output_key,
         )
     if result.status == "partial":
-        output_key = f"{node.id}.{task.task_id}" if result.output is not None else None
+        output_key = f"{node.id}.{task.task_id}" if _has_output(result) else None
         return (
             task.model_copy(
                 update={

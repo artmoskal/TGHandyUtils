@@ -681,8 +681,9 @@ def test_machine_snapshot_rejects_non_current_schemas_loudly():
     schema = MachineSnapshot.model_json_schema()
     assert schema.get("additionalProperties") is False
     version_schema = schema["properties"]["schema_version"]
-    # S1 (plan draft4 2e, ledgered): the snapshot schema moved to v0.13 (reference slots).
-    assert SNAPSHOT_SCHEMA_VERSION == "v0.13"
+    # S1 (plan draft4 2e, ledgered) moved the snapshot schema to v0.13 (reference slots); S2 moves it to
+    # v0.14 (per-visit aggregate rows), so an older engine refuses newer data instead of misreading it.
+    assert SNAPSHOT_SCHEMA_VERSION == "v0.14"
     assert version_schema.get("const") == SNAPSHOT_SCHEMA_VERSION or version_schema.get("enum") == [SNAPSHOT_SCHEMA_VERSION]
     for field, model_name in (("goal", "WorkflowGoal"), ("run_context", "WorkflowRunContext")):
         ref = schema["properties"][field].get("$ref", "")
@@ -742,7 +743,7 @@ def test_snapshot_identity_invariant_is_representation_independent():
     good_rc = WorkflowRunContext(workflow_id="r", workflow_type="w", goal_id="g-1")
 
     ok = MachineSnapshot(
-        schema_version="v0.13", workflow_id="w", suspended_node="n",
+        schema_version="v0.14", workflow_id="w", suspended_node="n",
         goal=goal, run_context=good_rc,
     )
     assert ok.goal.goal_id == "g-1"
@@ -750,28 +751,28 @@ def test_snapshot_identity_invariant_is_representation_independent():
     # typed mismatch
     with _pytest.raises(_VE, match="conflicting identities"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal=goal,
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="w", goal_id="OTHER"),
         )
     # typed missing run-context goal id
     with _pytest.raises(_VE, match="run_context.goal_id is missing"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal=goal,
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="w"),
         )
     # typed workflow_type conflict
     with _pytest.raises(_VE, match="conflicting workflow_type"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal=goal,
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="zzz", goal_id="g-1"),
         )
     # mixed dict/model mismatch
     with _pytest.raises(_VE, match="conflicting identities"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal={"workflow_type": "w", "objective": "o", "goal_id": "g-1"},
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="w", goal_id="OTHER"),
         )
@@ -830,21 +831,21 @@ def test_mixed_representation_identity_gets_full_decode_rules():
     # raw goal with unknown key + typed run_context
     with _pytest.raises(_VE, match="unknown goal fields"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal={"workflow_type": "w", "objective": "o", "goal_id": "g-1", "smuggled": 1},
             run_context=typed_rc,
         )
     # typed goal + raw run_context with unknown key
     with _pytest.raises(_VE, match="unknown run_context fields"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal=typed_goal,
             run_context={"workflow_id": "r", "workflow_type": "w", "goal_id": "g-1", "extra": 2},
         )
     # mixed with a missing raw ID: the dict side's no-minting rule fires
     with _pytest.raises(_VE, match="goal.goal_id is missing"):
         MachineSnapshot(
-            schema_version="v0.13", workflow_id="w", suspended_node="n",
+            schema_version="v0.14", workflow_id="w", suspended_node="n",
             goal={"workflow_type": "w", "objective": "o"},
             run_context=typed_rc,
         )

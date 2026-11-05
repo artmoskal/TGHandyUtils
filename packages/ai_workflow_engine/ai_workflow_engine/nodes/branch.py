@@ -23,7 +23,7 @@ def build_branch_node(services, definition: WorkflowDefinition, node: WorkflowNo
 
     async def branch_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        selected = services.select_input(state, node)
+        selected = services.select_input(state, node, definition=definition)
         payload = selected.value
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
         result = await services.invoke_bound(node, decider, payload, context, state, attempt=attempt, definition=definition)
@@ -70,6 +70,9 @@ def build_branch_node(services, definition: WorkflowDefinition, node: WorkflowNo
             branch_label=taken if valid and taken != "__halt__" else label,
             force_status="failed" if failed else None,
             error=error,
+            # S2-R1: the value passed on below keeps its producer -- the visit this branch
+            # selected (an earlier node through input_key, else the payload's own producer).
+            payload_source=selected.source,
         )
         decisions = dict(state.get("branch_decisions", {}))
         decisions.pop(node.id, None)

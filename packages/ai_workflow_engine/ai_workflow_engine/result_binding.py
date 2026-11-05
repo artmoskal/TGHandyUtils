@@ -32,7 +32,7 @@ from ai_workflow_engine.run_values import (
     ValueReferenceError,
 )
 
-PORTABLE_RESULT_FORMAT = "portable-run-result-v0.13"
+PORTABLE_RESULT_FORMAT = "portable-run-result-v0.14"
 
 __all__ = [
     "PORTABLE_RESULT_FORMAT",
@@ -89,15 +89,20 @@ def input_slot_refs(*, node_outputs: Any, node_inputs: Any, node_events: Any,
 
 
 def association_refs(association: Dict[str, Any]) -> List[ValueRef]:
-    """Every reference the association names: current output, all visits, every accepted
-    input slot and (for a local wait door) every referenced slot of its snapshot."""
+    """Every reference the association names: current output, all visits and their
+    planner/fanout elements, every accepted input slot and (for a local wait door) every
+    referenced slot of its snapshot."""
 
     refs: List[ValueRef] = []
+    rows = association.get("node_results") or []
     for candidate in [association.get("output_ref")] + [
-        row.get("output_ref") for row in association.get("node_results") or []
+        row.get("output_ref") for row in rows
     ] + list((association.get("input_refs") or {}).values()):
         if candidate is not None:
             refs.append(_ref(candidate))
+    for row in rows:  # S2: each committed visit's own aggregate elements (no body decode)
+        for element in (row.get("aggregate") or {}).get("elements") or []:
+            refs.append(_ref(element["ref"]))
     snapshot = association.get("snapshot")
     if snapshot:
         from ai_workflow_engine.snapshot import MachineSnapshot

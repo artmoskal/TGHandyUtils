@@ -16,7 +16,7 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
     async def subflow_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
         child_def = services.subworkflows.get(ref.workflow_id) if ref else None
-        selected = services.select_input(state, node)
+        selected = services.select_input(state, node, definition=definition)
         payload = selected.value
         if child_def is None:
             failed = CapabilityResult(
@@ -49,6 +49,7 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
             update = services.record(
                 state, node, failed, attempts=1, input_ref=selected.ref,
                 output_ref=child_result.output_ref, force_status="failed", error=error,
+                aggregate=_child_aggregate(child_result),
             )
             services.runtime.trace_sink.record(
                 WorkflowTraceEvent(
@@ -80,6 +81,7 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
         # of the same value owner: pass it through, no decode and no republication.
         update = services.record(
             state, node, cap, attempts=1, input_ref=selected.ref, output_ref=child_result.output_ref,
+            aggregate=_child_aggregate(child_result),
         )
         services.runtime.trace_sink.record(
             WorkflowTraceEvent(
@@ -96,3 +98,19 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
         return update
 
     return subflow_fn
+
+
+def _child_aggregate(child_result) -> Any:
+    """S2: the child's output keeps exactly ITS producing visit's committed elements (the child
+    ran in this run's value owner, so they are already members): the child's committed payload
+    producer (through any branch), verified by output_ref equality. An ordinary child output is
+    explicitly None, never the parent's pass-through inheritance (S2-K1)."""
+
+    from ai_workflow_engine.node_services import source_visit
+
+    rows = child_result.node_results
+    index = source_visit(rows, None, None)
+    producer = rows[index] if index is not None else None
+    if producer is None or producer.aggregate is None or producer.output_ref != child_result.output_ref:
+        return None
+    return producer.aggregate

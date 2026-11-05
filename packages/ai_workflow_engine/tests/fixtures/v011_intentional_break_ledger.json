@@ -3447,6 +3447,86 @@
   "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
   "status": "spent",
   "consumed_by_seal": "2026-11-05 S1-R1 input association: 3 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.$defs.AggregateElement",
+  "match": "exact",
+  "reason": "S2 (agreed 210c61a5 + 0f98d57e A1 + 897aff78): each planner/fanout visit row carries its committed aggregate (kind + ordered key -> ValueRef elements) so membership, cold enumeration, one-element reads and provenance-composed selection need no body decode.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 aggregate carrier: 6 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.$defs.NodeAggregate",
+  "match": "exact",
+  "reason": "S2 (agreed 210c61a5 + 0f98d57e A1 + 897aff78): each planner/fanout visit row carries its committed aggregate (kind + ordered key -> ValueRef elements) so membership, cold enumeration, one-element reads and provenance-composed selection need no body decode.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 aggregate carrier: 6 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.properties.aggregate",
+  "match": "exact",
+  "reason": "S2 (agreed 210c61a5 + 0f98d57e A1 + 897aff78): each planner/fanout visit row carries its committed aggregate (kind + ordered key -> ValueRef elements) so membership, cold enumeration, one-element reads and provenance-composed selection need no body decode.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 aggregate carrier: 6 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.AggregateElement",
+  "match": "exact",
+  "reason": "S2 (agreed 210c61a5 + 0f98d57e A1 + 897aff78): each planner/fanout visit row carries its committed aggregate (kind + ordered key -> ValueRef elements) so membership, cold enumeration, one-element reads and provenance-composed selection need no body decode.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 aggregate carrier: 6 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.NodeAggregate",
+  "match": "exact",
+  "reason": "S2 (agreed 210c61a5 + 0f98d57e A1 + 897aff78): each planner/fanout visit row carries its committed aggregate (kind + ordered key -> ValueRef elements) so membership, cold enumeration, one-element reads and provenance-composed selection need no body decode.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 aggregate carrier: 6 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.NodeResult.properties.aggregate",
+  "match": "exact",
+  "reason": "S2 (agreed 210c61a5 + 0f98d57e A1 + 897aff78): each planner/fanout visit row carries its committed aggregate (kind + ordered key -> ValueRef elements) so membership, cold enumeration, one-element reads and provenance-composed selection need no body decode.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 aggregate carrier: 6 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.schema_version.const",
+  "match": "exact",
+  "reason": "S2 current-only line: the snapshot schema moves v0.13 -> v0.14 (per-visit aggregate rows) so an older engine REFUSES newer machine state instead of silently ignoring the aggregate row field and misreading index values.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 snapshot schema v0.14: 2 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.schema_version.const",
+  "match": "exact",
+  "reason": "S2 current-only line: the snapshot schema moves v0.13 -> v0.14 (per-visit aggregate rows) so an older engine REFUSES newer machine state instead of silently ignoring the aggregate row field and misreading index values.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2 snapshot schema v0.14: 2 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.properties.payload_source",
+  "match": "exact",
+  "reason": "S2-R1 (s2-completed-review-14 972da87b + bd112069): a branch passes its SELECTED value on as the running payload, so its visit row commits that value's producer (the index of the visit it selected, None for the run input); composition after a branch, a branch-ended result and a child return follow it, never the latest non-branch visit or a digest.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2-R1 branch payload producer: 2 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.NodeResult.properties.payload_source",
+  "match": "exact",
+  "reason": "S2-R1 (s2-completed-review-14 972da87b + bd112069): a branch passes its SELECTED value on as the running payload, so its visit row commits that value's producer (the index of the visit it selected, None for the run input); composition after a branch, a branch-ended result and a child return follow it, never the latest non-branch visit or a digest.",
+  "manifest_row": "REFERENCE-FIRST-S2-210c61a5-0f98d57e-897aff78",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S2-R1 branch payload producer: 2 exact public paths, corpus 0 delta / two-run EQUAL"
  }
  ]
 }

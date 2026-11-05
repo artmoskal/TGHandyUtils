@@ -18,7 +18,7 @@ def build_evaluate_node(services, definition: WorkflowDefinition, node: Workflow
 
     async def evaluate_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        selected = services.select_input(state, node)
+        selected = services.select_input(state, node, definition=definition)
         evaluated_payload = selected.value
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
         eval_result = await services.invoke_bound(node, evaluator, evaluated_payload, context, state, attempt=attempt, definition=definition)
@@ -53,6 +53,7 @@ def build_evaluate_node(services, definition: WorkflowDefinition, node: Workflow
             attempts=attempt,
             input_ref=selected.ref,
             output_ref=effect.get("output_ref"),
+            definition=definition,
             force_status=effect["status"],
             error=effect.get("error"),
             fallback_reason=effect.get("fallback_reason"),
@@ -149,9 +150,16 @@ async def _apply_eval(
 
     def recorded_input(node_id: Optional[str]) -> Any:
         """A fresh private decode of a node's recorded ORIGINAL input (R2), else the
-        evaluated input's accepted value."""
+        evaluated input's accepted value. An aggregate input is composed from the visit that
+        produced it: the target's own input rule, just before the target's latest visit (S2)."""
         ref = state.get("node_inputs", {}).get(node_id) if node_id is not None else None
-        return services.resolve(ref if ref is not None else passthrough)
+        if ref is None:
+            return services.compose_selected(state, node, passthrough, definition=definition)
+        rows = state.get("node_results") or []
+        visit = next((index for index in range(len(rows) - 1, -1, -1) if rows[index].node_id == node_id), None)
+        target_node = next((other for other in definition.nodes if other.id == node_id), None)
+        slot = (target_node.input_key or None) if target_node is not None else None
+        return services.compose_slot(state, slot, ref, definition=definition, before=visit)
     action = decision.action
 
     # Bound retry/retrace; exhaustion downgrades to fallback (if any) else fail — never loops.
@@ -215,7 +223,8 @@ async def _apply_eval(
         base = recorded_input(target)
         payload = {
             "input": base,
-            "plan_artifact": _dump_plan_for_payload(services.resolve(state.get("plan_artifact"))),
+            # D3 (agreed): the replan payload is an explicit WHOLE selected use of the plan.
+            "plan_artifact": _dump_plan_for_payload(services.compose_plan_artifact(state)),
         }
         return {
             "route": "replan",
@@ -231,7 +240,8 @@ async def _apply_eval(
         # or injection flags. Explicit fallback binding requires an extension-lifecycle
         # schema change driven by a concrete consumer. See architecture doc
         # "Node-Context Binding Tiers".
-        fb = await services.runtime.invoke(target, _with_criticism(services.resolve(passthrough), decision.criticism), context)
+        fb = await services.runtime.invoke(target, _with_criticism(
+            services.compose_selected(state, node, passthrough, definition=definition), decision.criticism), context)
         if fb.status == "failed":
             return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": fb.error or "fallback failed"}
         return {

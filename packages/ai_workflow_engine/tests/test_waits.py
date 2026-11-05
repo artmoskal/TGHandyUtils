@@ -624,7 +624,7 @@ def test_run_result_never_carries_both_public_wait_doors():
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     snapshot = MachineSnapshot(
-        schema_version="v0.13",
+        schema_version="v0.14",
         workflow_id="w", suspended_node="ask", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
@@ -707,7 +707,7 @@ def test_run_result_wait_door_matrix_is_status_dependent_and_typed():
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     snapshot = MachineSnapshot(
-        schema_version="v0.13",
+        schema_version="v0.14",
         workflow_id="w", suspended_node="ask", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
@@ -1532,7 +1532,7 @@ async def test_registration_mechanics_live_in_the_lifecycle_service():
     clock = _clock()
     runtime = DurableWaitRuntime(InMemoryWaitCoordinator(clock=clock), clock=clock)
     snapshot_json = MachineSnapshot(
-        schema_version="v0.13",
+        schema_version="v0.14",
         workflow_id="wf", suspended_node="gate", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "wf", "objective": "t", "goal_id": "g-wf"},
@@ -1564,7 +1564,7 @@ def _registration_request(**overrides):
         run_id="run-1", workflow_id="wf", definition_digest=_definition_digest(),
         suspended_node="gate", occurrence=0, policy=DurableWaitPolicy(timeout_s=60),
         snapshot_json=MachineSnapshot(
-            schema_version="v0.13",
+            schema_version="v0.14",
             workflow_id="wf", suspended_node="gate", node_status={}, routes={},
             node_results=[], artifacts=[],
             goal={"workflow_type": "wf", "objective": "t", "goal_id": "g-wf"},
@@ -5947,6 +5947,494 @@ async def test_s1_return_association_binds_its_original_input_and_resume_event(t
     with pytest.raises(ValueError, match="(?i)committed|binding|association|registration"):
         await cold.bind_result(claimed)
     assert calls == ["gate"] * 6  # three pauses, three resumed executions; the duplicate ran none
+
+
+# ======================================================================================
+# S2: aggregate plan/fanout bodies become per-element references (agreed 210c61a5 +
+# 0f98d57e + 897aff78). The committed visit row names its elements; a selection composes
+# today's JSON from the SELECTED visit; one element is read without decoding its siblings.
+# ======================================================================================
+
+
+def _s2_body(key):
+    return f"{key}:" + "x" * 64 * 1024
+
+
+def _s2_ref(value):
+    import hashlib
+
+    from ai_workflow_engine.run_values import ValueRef
+
+    encoded = _json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+    return ValueRef(digest=hashlib.sha256(encoded).hexdigest(), size=len(encoded))
+
+
+def _s2_engine(store, *, shared=None, calls=None, rounds=None, mimic=False):
+    """seed -> plan (tasks t1, t2) -> units (fanout over seed.items) -> [mimic] -> finish.
+    ``rounds`` (durable): seed yields per-round items, then a durable gate pauses and loops."""
+    from ai_workflow_engine import InMemoryWaitCoordinator, PlanArtifact, PlanTask, WorkflowEngineBuilder
+
+    calls = calls if calls is not None else []
+    state = {"round": 0}
+
+    def seed(_context, _payload):
+        state["round"] += 1
+        items = rounds[state["round"] - 1] if rounds else ["a", "b", "c"]
+        return {"items": items}
+
+    def compile_plan(_context, _payload):
+        return PlanArtifact(goal="two bodies", tasks=[
+            PlanTask(task_id=task, description=task, capability="work", payload=task) for task in ("t1", "t2")])
+
+    def unit(_context, item):
+        calls.append(item)
+        return {"unit": item, "body": _s2_body(item)}
+
+    def mimic_index(_context, units):
+        # An ORDINARY value whose JSON equals the fanout's committed element-reference index.
+        return [_s2_ref(entry).model_dump(mode="json") for entry in units]
+
+    def gate(context, _payload):
+        return _S1Gate(status="answered" if context.metadata.get("resume_event") is not None else "pending")
+
+    builder = WorkflowEngineBuilder()
+    if store is not None:
+        builder.with_checkpoint_store(store)
+    for name, handler in (("seed", seed), ("compile", compile_plan), ("unit", unit), ("mimic", mimic_index),
+                          ("work", lambda _context, task: {"task": task, "body": _s2_body(task)}),
+                          ("after", lambda _context, payload: {"received": payload}),
+                          ("finish", lambda _context, units: {"count": len(units), "units": [u["unit"] for u in units]}),
+                          ("gate", gate), ("again", lambda _context, _payload: "again"),
+                          ("escalate", lambda _context, _payload: {"escalated": True})):
+        builder.register_capability(name, handler)
+    workflow = (WorkflowBuilder("s2_aggregate").step("seed").plan("plan", capability="compile")
+                .fanout("units", capability="unit", items_key="seed.items", max_parallel=2))
+    if mimic:
+        workflow = workflow.step("mimic").step("after")
+    elif rounds:
+        clock = _clock()
+        builder.with_wait_coordinator(InMemoryWaitCoordinator(clock=clock, shared_state=shared), clock=clock)
+        workflow = (workflow.human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
+                    .branch("again", {"again": "seed", "done": "finish"}, decider="again", bounds={"again": len(rounds)})
+                    .step("finish").step("escalate"))
+    else:
+        workflow = workflow.step("finish")
+    builder.register_workflow(workflow.build())
+    return builder.build()
+
+
+async def test_s2_aggregates_hold_element_references_and_read_one_element(tmp_path, monkeypatch):
+    """S2: a planner's plan and a fanout's index hold element REFERENCES, not bodies; the
+    committed visit row names its elements; selection and whole reads compose today's JSON;
+    a progress count decodes no element; read_item decodes exactly one; a cold bind keeps every
+    element a member; a substituted element reference in a committed row is refused."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    path = tmp_path / "progress.jsonl"
+    result = await _s2_engine(JsonlCheckpointStore(path)).run("s2_aggregate", {})
+    assert result.status == "completed", result
+    marker = "x" * 4096
+    stored = [_json.dumps(result._values.resolve(result.node(node).output_ref)) for node in ("plan", "units")]
+    assert [marker in text for text in stored] == [False, False]  # plan and index hold references only
+    assert result.read("finish") == {"count": 3, "units": ["a", "b", "c"]}  # selection composes today's list
+    assert result.read("units") == [{"unit": item, "body": _s2_body(item)} for item in "abc"]
+    assert result.read("plan")["metadata"]["task_outputs"] == {
+        f"plan.{task}": {"task": task, "body": _s2_body(task)} for task in ("t1", "t2")}
+
+    loads = []
+    original = JsonlCheckpointStore.load_value
+
+    def counting(self, namespace, digest):
+        loads.append(digest)
+        return original(self, namespace, digest)
+
+    monkeypatch.setattr(JsonlCheckpointStore, "load_value", counting)
+    cold = await _s2_engine(JsonlCheckpointStore(path)).bind_result(result.model_dump(mode="json"))
+    loads.clear()
+    assert [element.key for element in cold.node("units").aggregate.elements] == ["0", "1", "2"]
+    assert len(cold.node("plan").aggregate.elements) == 2 and loads == []  # progress counts: no decode
+    assert cold.read_item("units", 1) == {"unit": "b", "body": _s2_body("b")}
+    assert cold.read_item("plan", "plan.t2") == {"task": "t2", "body": _s2_body("t2")}
+    assert loads == [_s2_ref({"unit": "b", "body": _s2_body("b")}).digest,
+                     _s2_ref({"task": "t2", "body": _s2_body("t2")}).digest]  # exactly the two elements
+
+    tampered = result.model_dump(mode="json")
+    row = next(row for row in tampered["node_results"] if row["node_id"] == "units")
+    row["aggregate"]["elements"][0]["ref"] = row["aggregate"]["elements"][1]["ref"]
+    with pytest.raises(ValueError, match="(?i)committed|binding|association"):
+        await _s2_engine(JsonlCheckpointStore(path)).bind_result(tampered)
+
+
+async def test_s2_repeated_fanout_visits_keep_their_own_elements_across_a_cold_pause(tmp_path):
+    """S2-B1: every committed visit row keeps its own elements. A fanout visited twice, then
+    paused durably: the cold-bound pause reads the LATEST visit's element alone and exports the
+    earlier visit from its own elements; the earlier pause, bound later, cannot claim them."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    shared, path = {}, tmp_path / "progress.jsonl"
+    rounds = [["a1", "b1"], ["a2", "b2"]]
+    engine = _s2_engine(JsonlCheckpointStore(path), shared=shared, rounds=rounds)
+    first = await engine.run("s2_aggregate", {})
+    assert first.status == "requires_user_input", first
+    second = await engine.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="s2-round", payload="go"))
+    assert second.kind == "executed" and second.run_result.status == "requires_user_input", second
+
+    cold = _s2_engine(JsonlCheckpointStore(path), shared=shared, rounds=rounds)
+    paused = await cold.bind_result(second.run_result.model_dump(mode="json"))
+    visits = [row for row in paused.node_results if row.node_id == "units"]
+    assert [[element.key for element in row.aggregate.elements] for row in visits] == [["0", "1"], ["0", "1"]]
+    assert paused.read_item("units", 0) == {"unit": "a2", "body": _s2_body("a2")}  # the latest visit
+    exported = [row["output"] for row in paused.export_full()["node_results"] if row["node_id"] == "units"]
+    assert exported == [[{"unit": item, "body": _s2_body(item)} for item in visit] for visit in rounds]
+
+    earlier = first.model_dump(mode="json")
+    later_element = visits[1].aggregate.elements[0].ref.model_dump(mode="json")
+    row = next(row for row in earlier["node_results"] if row["node_id"] == "units")
+    row["aggregate"]["elements"][0]["ref"] = later_element  # a valid ref, not ITS member
+    with pytest.raises(ValueError, match="(?i)committed|binding|association|registration"):
+        await cold.bind_result(earlier)
+
+
+async def test_s2_ordinary_value_equal_to_an_index_stays_ordinary(tmp_path):
+    """S2 (897aff78, interpretation 1): aggregate meaning comes from the SELECTED visit. An
+    ordinary step whose JSON equals the fanout's committed index is ordinary data downstream."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    result = await _s2_engine(JsonlCheckpointStore(tmp_path / "progress.jsonl"), mimic=True).run("s2_aggregate", {})
+    assert result.status == "completed", result
+    index = [_s2_ref({"unit": item, "body": _s2_body(item)}).model_dump(mode="json") for item in "abc"]
+    assert result.node("mimic").output_ref == result.node("units").output_ref  # same content address
+    assert result.read("after") == {"received": index}  # ...yet the ordinary value is not composed
+    assert result.read("mimic") == index
+
+
+def _s2_units():
+    return [{"unit": item, "body": _s2_body(item)} for item in "abc"]
+
+
+def _s2_index():
+    """The JSON of the fanout's committed element-reference index over ``_s2_units()``."""
+    return [_s2_ref(entry).model_dump(mode="json") for entry in _s2_units()]
+
+
+def _s2_branch_engine(store, *, reverse, end, seen):
+    """S2-R1: a branch whose ``input_key`` selects an EARLIER node (valid WorkflowNode data; the
+    builder's branch shortcut lacks the keyword) passes THAT node's value on.
+    forward: seed -> units (aggregate A) -> gate (local wait; ordinary B) -> route(input_key=units)
+    reverse: seed -> mimic (ordinary A whose JSON equals the LATER index) -> gate -> units
+             (aggregate B) -> route(input_key=mimic)
+    The branch routes to ``after`` (which selects the running payload) or ends the run."""
+    from ai_workflow_engine import WorkflowEngineBuilder
+    from ai_workflow_engine.workflow import WorkflowDefinition
+
+    def gate(context, _payload):
+        return _S1Gate(status="answered" if context.metadata.get("resume_event") is not None else "pending")
+
+    def route(_context, payload):
+        seen.append(payload)
+        return "stop" if end else "go"
+
+    builder = WorkflowEngineBuilder()
+    if store is not None:
+        builder.with_checkpoint_store(store)
+    for name, handler in (("seed", lambda _context, _payload: {"items": ["a", "b", "c"]}),
+                          ("unit", lambda _context, item: {"unit": item, "body": _s2_body(item)}),
+                          ("mimic", lambda _context, _payload: _s2_index()), ("gate", gate), ("route", route),
+                          ("after", lambda _context, payload: {"received": payload})):
+        builder.register_capability(name, handler)
+    flow = WorkflowBuilder("s2_branch").step("seed")
+    if reverse:
+        flow = flow.step("mimic").human("gate", wait_policy=LocalWaitPolicy())
+    flow = flow.fanout("units", capability="unit", items_key="seed.items", max_parallel=2)
+    if not reverse:
+        flow = flow.human("gate", wait_policy=LocalWaitPolicy())
+    built = flow.branch("route", {"go": "after", "stop": "__end__"}).step("after").build().model_dump()
+    built["nodes"] = [{**node, "input_key": "mimic" if reverse else "units"} if node["id"] == "route" else node
+                      for node in built["nodes"]]
+    builder.register_workflow(WorkflowDefinition.model_validate(built))
+    return builder.build()
+
+
+@pytest.mark.parametrize("end", [False, True], ids=["consumer", "terminal"])
+@pytest.mark.parametrize("reverse", [False, True], ids=["aggregate-selected", "ordinary-selected"])
+async def test_s2_branch_input_key_passes_its_selected_producer_on(tmp_path, reverse, end):
+    """S2-R1: the running payload after a branch is the branch's SELECTED value, so its producer
+    is the visit the branch selected (here an EARLIER node through ``input_key``), never the
+    latest non-branch visit. The consumer after it, and the run's own output when the branch
+    ends the run, compose the selected aggregate (forward) and never compose an ordinary
+    selection whose JSON equals a LATER aggregate's index (reverse): after a local resume and a
+    cold bind of the compact result, and after a portable snapshot resumed in another engine."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    expected = _s2_index() if reverse else _s2_units()
+
+    def observed(result):
+        assert result.status == "completed", result
+        if end:
+            return [result.read_output(), result.export_full()["output"]]
+        return [result.read("after")["received"], result.export_full()["node_results"][-1]["output"]["received"]]
+
+    seen, path = [], tmp_path / "progress.jsonl"
+    local = _s2_branch_engine(JsonlCheckpointStore(path), reverse=reverse, end=end, seen=seen)
+    start = await local.run("s2_branch", {})
+    assert start.status == "requires_user_input", start
+    final = await local.resume(start.snapshot, "go")
+    assert observed(final) == [expected, expected]
+    cold = _s2_branch_engine(JsonlCheckpointStore(path), reverse=reverse, end=end, seen=seen)
+    assert observed(await cold.bind_result(final.model_dump(mode="json"))) == [expected, expected]
+
+    pause = await _s2_branch_engine(None, reverse=reverse, end=end, seen=seen).run("s2_branch", {})
+    resumed = await _s2_branch_engine(None, reverse=reverse, end=end, seen=seen).resume(
+        pause.snapshot.to_json(), "go")  # the portable local form, in another engine
+    assert observed(resumed) == [expected, expected]
+    assert seen == [expected, expected]  # control: the decider's own selection was always right
+
+
+async def test_s2_recursion_fallback_sees_the_full_input_and_its_output_stays_ordinary(tmp_path):
+    """S2-R1 control (recursion fallback): the hook runs on the run's FRESH initial state, so it
+    sees the full input value (never a reference index), and a payload it returns has no
+    producing visit: it stays ordinary, even when its JSON equals an aggregate index published
+    before the recursion limit, warm and after a cold bind."""
+    from ai_workflow_engine import JsonlCheckpointStore, WorkflowEngineBuilder
+
+    def engine():
+        builder = WorkflowEngineBuilder().with_checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+        for name, handler in (("seed", lambda _context, _payload: {"items": ["a", "b", "c"]}),
+                              ("unit", lambda _context, item: {"unit": item, "body": _s2_body(item)}),
+                              ("loop", lambda _context, _payload: "again"),
+                              ("after", lambda _context, payload: {"received": payload})):
+            builder.register_capability(name, handler)
+        builder.register_workflow(WorkflowBuilder("s2_fallback").step("seed")
+                                  .fanout("units", capability="unit", items_key="seed.items")
+                                  .branch("loop", {"again": "seed", "done": "after"}, bounds={"again": 50})
+                                  .step("after").build())
+        return builder.build()
+
+    views = []
+
+    def fallback(view, _error):
+        views.append(view["payload"])
+        return {"payload": _s2_index()}
+
+    run_input = {"items": ["x"], "note": "the full input"}
+    result = await engine().run("s2_fallback", run_input, recursion_fallback=fallback, recursion_limit=8)
+    assert views == [run_input]
+    assert result.status == "completed" and result.node_results == [], result
+    assert result.output_ref == _s2_ref(_s2_index())  # the same content address as the index
+    assert [result.read_output(), result.export_full()["output"]] == [_s2_index(), _s2_index()]
+    cold = await engine().bind_result(result.model_dump(mode="json"))
+    assert cold.read_output() == _s2_index()
+
+
+def _s2_child_engine(store, *, child):
+    """S2-K1: seed -> units (aggregate) -> check (evaluate accept: pass-through) -> delegate
+    (subworkflow) -> after. ``child`` "mimic" returns an ORDINARY value whose JSON equals the
+    parent's index; ``child`` "units" returns its own fanout aggregate over its input items."""
+    from ai_workflow_engine import WorkflowEngineBuilder
+
+    builder = WorkflowEngineBuilder()
+    if store is not None:
+        builder.with_checkpoint_store(store)
+    for name, handler in (("seed", lambda _context, _payload: {"items": ["a", "b", "c"]}),
+                          ("unit", lambda _context, item: {"unit": item, "body": _s2_body(item)}),
+                          ("judge", lambda _context, _payload: {"ok": True}),
+                          ("copy", lambda _context, units: [_s2_ref(entry).model_dump(mode="json") for entry in units]),
+                          ("cunit", lambda _context, entry: {"child": entry["unit"]}),
+                          ("after", lambda _context, payload: {"received": payload})):
+        builder.register_capability(name, handler)
+    if child == "mimic":
+        nested = WorkflowBuilder("s2_child").step("copy").build()
+    else:
+        nested = WorkflowBuilder("s2_child").fanout("cunits", capability="cunit", items_key="__input__").build()
+    builder.register_workflow(nested)
+    builder.register_workflow(WorkflowBuilder("s2_parent").step("seed")
+                              .fanout("units", capability="unit", items_key="seed.items", max_parallel=2)
+                              .evaluate("check", evaluator="judge").subworkflow("delegate", workflow=nested)
+                              .step("after").build())
+    return builder.build()
+
+
+@pytest.mark.parametrize("child", ["mimic", "units"])
+async def test_s2_subworkflow_keeps_its_childs_own_provenance(tmp_path, child):
+    """S2-K1: a subworkflow's recorded output carries exactly the CHILD's provenance. An
+    ordinary child output whose JSON equals the parent's aggregate index stays ordinary (the
+    explicit "no aggregate" decision is never replaced by the parent's pass-through
+    inheritance); a child that ends on its own fanout keeps that child's elements. Controls:
+    an evaluate pass-through keeps its selected aggregate; a cold bind agrees."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    path = tmp_path / "progress.jsonl"
+    result = await _s2_child_engine(JsonlCheckpointStore(path), child=child).run("s2_parent", {})
+    assert result.status == "completed", result
+    expected = _s2_index() if child == "mimic" else [{"child": item} for item in "abc"]
+    assert result.node("check").aggregate == result.node("units").aggregate  # control
+    assert result.read("check") == _s2_units()
+    if child == "mimic":
+        assert result.node("delegate").output_ref == result.node("units").output_ref  # same address
+        assert result.node("delegate").aggregate is None
+    else:
+        assert [element.key for element in result.node("delegate").aggregate.elements] == ["0", "1", "2"]
+    cold = await _s2_child_engine(JsonlCheckpointStore(path), child=child).bind_result(result.model_dump(mode="json"))
+    for bound in (result, cold):
+        assert [bound.read("delegate"), bound.read("after")] == [expected, {"received": expected}]
+
+
+async def _s2_scale_case(root, element_kib, count, mode):
+    """S2 scale fixture in ONE fresh process (agreed 0f98d57e A2 + §4, R3 phase method).
+
+    seed -> units (ungated fanout over small ids, max_parallel=2, each item a distinct
+    ``element_kib`` body) -> mark (input_key=seed) -> gate (durable) -> done (input_key=seed).
+    No node selects the fanout list, so nothing composes it. ``execute`` runs the warm
+    publication + gather phase up to the durable pause; a FRESH ``readback`` process runs the
+    cold phases."""
+    import time
+    from collections import Counter
+    from pathlib import Path
+
+    from ai_workflow_engine import FileWaitCoordinator, JsonlCheckpointStore, WorkflowEngineBuilder
+    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
+
+    def build():
+        coordinator = FileWaitCoordinator(root, clock=_clock())
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=_clock())
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
+        builder.register_capability("seed", lambda _c, _p: {"items": [f"u{i:03}" for i in range(count)]})
+        builder.register_capability("unit", lambda _c, item: {"unit": item, "body": item * (element_kib * 256)})
+        builder.register_capability("gate", lambda c, _p: _S1Gate(
+            status="answered" if c.metadata.get("resume_event") is not None else "pending"))
+        builder.register_capability("done", lambda _c, payload: {"done": len(payload["items"])})
+        builder.register_capability("mark", lambda _c, payload: {"items": len(payload["items"])})
+        builder.register_capability("escalate", lambda _c, _p: {"escalated": True})
+        builder.register_workflow(
+            WorkflowBuilder("s2_scale").step("seed")
+            .fanout("units", capability="unit", items_key="seed.items", max_parallel=2)
+            .step("mark", input_key="seed")
+            .human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
+            .step("done", input_key="seed").step("escalate").build())
+        return builder.build()
+
+    report, operations, decoded_sizes = {}, Counter(), []
+    get = _ImmutableValues.get
+
+    def observed_get(owner, namespace, digest):
+        operations["decoded_reads"] += 1
+        decoded_sizes.append(owner._path(namespace, digest).stat().st_size)
+        return get(owner, namespace, digest)
+
+    def vmhwm():
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1]) * 1024
+        raise AssertionError("VmHWM unavailable")
+
+    class phase:
+        def __init__(self, name):
+            self.name = name
+
+        def __enter__(self):
+            self.wall, self.hwm, self.decoded = time.monotonic(), vmhwm(), len(decoded_sizes)
+
+        def __exit__(self, *_exc):
+            report[self.name] = {"wall_s": time.monotonic() - self.wall, "vmhwm_growth": vmhwm() - self.hwm,
+                                 "decoded_sizes": decoded_sizes[self.decoded:]}
+
+    patch = pytest.MonkeyPatch()
+    patch.setattr(_ImmutableValues, "get", observed_get)
+    try:
+        engine = build()
+        if mode == "execute":
+            with phase("warm-publication-gather"):
+                first = await engine.run("s2_scale", {})
+            assert first.status == "requires_user_input", first
+            (root / "handle.json").write_text(first.wait_handle.model_dump_json())
+            report["active_selected_input_bytes"] = len(_json.dumps({"items": [f"u{i:03}" for i in range(count)]}))
+            report["configured_concurrency"] = 2
+        else:
+            handle = WaitHandle.model_validate_json((root / "handle.json").read_text())
+            event = WaitEvent(kind="signal", event_id="s2-scale", payload="go")
+            with phase("cold-continue"):
+                done = await engine.deliver_wait_event(handle, event)
+            assert done.kind == "executed" and done.run_result.status == "completed", done
+            with phase("cold-duplicate"):
+                duplicate = await build().deliver_wait_event(handle, event)
+            assert duplicate.kind == "duplicate", duplicate
+            with phase("cold-progress-count"):
+                report["elements"] = len(duplicate.run_result.node("units").aggregate.elements)
+            with phase("cold-one-element"):
+                one = duplicate.run_result.read_item("units", count - 1)
+            assert one["unit"] == f"u{count - 1:03}"
+            with phase("explicit-whole-read"):  # reported, never judged: decodes every element
+                report["whole_read_len"] = len(duplicate.run_result.read("units"))
+    finally:
+        patch.undo()
+    return report
+
+
+def test_s2_scale_elements_do_not_accumulate_warm_or_decode_cold(tmp_path, request):
+    """S2 scale proof (agreed 210c61a5 + 0f98d57e A2 + 897aff78; R3 phase method), fresh
+    processes on the agreed grid: element 64 KiB vs 4 MiB x N 8 vs 32, max_parallel=2.
+
+    Judged: (warm, S2-B2) completed bodies do not accumulate with N: at 4 MiB the warm
+    publication+gather VmHWM growth between N=32 and N=8 stays below a quarter of the 24 extra
+    bodies; (cold) continue and duplicate decode no element, a progress count decodes zero
+    elements, a one-element read decodes exactly one, and cold-continue VmHWM growth does not
+    scale with element size. Reported separately: the selected input, the configured
+    concurrency, the 64 KiB rows and the explicit whole read (decodes all, by design)."""
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    selected = any("test_s2_scale_elements_do_not_accumulate_warm_or_decode_cold" in str(arg)
+                   for arg in request.config.invocation_params.args)
+    if not selected:
+        pytest.skip("select the S2 fresh-process scale proof explicitly through ./test.sh")
+    script = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location(sys.argv[5], sys.argv[1])
+fixture = importlib.util.module_from_spec(spec); sys.modules[spec.name] = fixture; spec.loader.exec_module(fixture)
+print("S2SCALE=" + json.dumps(asyncio.run(fixture._s2_scale_case(Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[6]))))
+'''
+    repo = Path(__file__).resolve().parents[3]
+    evidence = repo / "infra/test-results/durable-continuation-20261016/s2-scale"
+    evidence.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix="scale-", dir=evidence))
+    reports = {}
+    for element_kib in (64, 4096):
+        for count in (8, 32):
+            key = f"{element_kib}KiB-x{count}"
+            root = tmp_path / key
+            root.mkdir()
+            reports[key] = {}
+            for mode in ("execute", "readback"):
+                run = subprocess.run([sys.executable, "-c", script, str(Path(__file__).resolve()), str(root),
+                                      str(element_kib), str(count), __name__, mode],
+                                     capture_output=True, text=True, timeout=480)
+                (destination / f"{key}-{mode}.log").write_text(run.stdout + run.stderr)
+                assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-8000:]
+                reports[key][mode] = _json.loads(next(line[8:] for line in run.stdout.splitlines() if line.startswith("S2SCALE=")))
+            shutil.rmtree(root)
+    (destination / "comparison.json").write_text(_json.dumps(reports, indent=2))
+
+    mib = 1024 * 1024
+    warm = {count: reports[f"4096KiB-x{count}"]["execute"]["warm-publication-gather"]["vmhwm_growth"] for count in (8, 32)}
+    assert warm[32] - warm[8] < 0.25 * (32 - 8) * 4 * mib, warm  # completed bodies do not accumulate
+    for element_kib in (64, 4096):
+        element = element_kib * 1024
+        for count in (8, 32):
+            cold = reports[f"{element_kib}KiB-x{count}"]["readback"]
+            for name in ("cold-continue", "cold-duplicate"):
+                assert all(size < element for size in cold[name]["decoded_sizes"]), (element_kib, count, name, cold[name])
+            assert cold["cold-progress-count"]["decoded_sizes"] == [] and cold["elements"] == count, cold
+            assert [size >= element for size in cold["cold-one-element"]["decoded_sizes"]] == [True], cold
+            assert cold["whole_read_len"] == count
+    for count in (8, 32):
+        small = reports[f"64KiB-x{count}"]["readback"]["cold-continue"]["vmhwm_growth"]
+        large = reports[f"4096KiB-x{count}"]["readback"]["cold-continue"]["vmhwm_growth"]
+        assert large - small < count * (4096 - 64) * 1024, (count, small, large)  # does not scale with bodies
 
 
 async def test_s1_two_size_cold_lifecycle_selects_only_what_it_reads(tmp_path, monkeypatch):

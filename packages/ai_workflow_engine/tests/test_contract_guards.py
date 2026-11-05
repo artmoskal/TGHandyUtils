@@ -55,6 +55,11 @@ ALLOWED_NODE_SERVICE_ATTRS = {
     "invoke_bound",
     "gather_bound",
     "native_plan",  # Agreed M2 P1: frozen round admission through the checkpoint owner.
+    # S2 (agreed 897aff78): aggregate composition by selected-visit provenance, never digest.
+    "compose_selected",
+    "compose_slot",
+    "compose_plan_artifact",
+    "plan_source_row",
     "context_for_node",
     "sequential_predecessor",
     "child_context",
@@ -91,7 +96,7 @@ def test_engine_imports_no_product_code():
 def test_release_version_matches_current_pin():
     """Release guard: a pinned tag must not build a wheel that reports the previous version."""
 
-    expected = "0.13.0"
+    expected = "0.14.0"
     pyproject = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["version"] == expected
     assert ai_workflow_engine.__version__ == expected

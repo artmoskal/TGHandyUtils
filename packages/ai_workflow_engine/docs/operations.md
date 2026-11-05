@@ -527,7 +527,7 @@ Before enabling a progress store for an existing deployment, drain saved local s
 keep them assigned to an engine without a store. Store-backed local resume requires its committed
 journal row; a pre-store local snapshot has none and is refused, not implicitly imported.
 
-Public snapshots are `v0.13`, wait records `wait-v2`; private compiled progress is
+Public snapshots are `v0.14`, wait records `wait-v2`; private compiled progress is
 `compiled-progress-v3`, checksummed and bound to the run/input/goal/definition. A missing, corrupt,
 torn or conflicting latest cursor refuses loudly; it never falls back to an older accepted prefix.
 The public local-resume door accepts a genuine committed local suspension, not an ordinary-work

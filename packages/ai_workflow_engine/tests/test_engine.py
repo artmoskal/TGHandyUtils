@@ -926,7 +926,7 @@ def _native_cpu_fixture(fact_count=256, node_count=6, *, store=None):
     goal = WorkflowGoal(goal_id="cpu-goal", workflow_type=definition.workflow_id,
                         objective="save accepted structured work without repeated conversion")
     snapshot = MachineSnapshot(
-        schema_version="v0.13", workflow_id=definition.workflow_id,
+        schema_version="v0.14", workflow_id=definition.workflow_id,
         suspended_node="accepted", payload=ref,
         node_outputs={"__input__": ref, **{f"node-{i}": ref for i in range(node_count)}},
         node_inputs={f"node-{i}": ref for i in range(node_count)},
