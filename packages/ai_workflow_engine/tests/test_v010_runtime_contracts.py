@@ -75,7 +75,7 @@ async def test_partial_planned_task_is_terminal_truth_not_done():
 
     result = await engine.run("planned_partial", {})
 
-    tasks = {task.task_id: task for task in result.output.tasks}
+    tasks = {task.task_id: task for task in result.read_output(model=PlanArtifact).tasks}
     assert tasks["cut"].status == "partial", (
         "a partial capability result must stay a PARTIAL task — v0.9.2 rewrote it to done"
     )
@@ -95,7 +95,7 @@ async def test_partial_planned_task_is_terminal_truth_not_done():
     # the whole artifact round-trips through JSON with its evidence intact (persistable truth)
     from ai_workflow_engine import PlanArtifact as _PA
 
-    restored = _PA.model_validate_json(result.output.model_dump_json())
+    restored = _PA.model_validate_json(result.read_output(model=_PA).model_dump_json())
     rt = {t.task_id: t for t in restored.tasks}["cut"]
     assert rt.status == "partial" and rt.artifact_refs == ["frame-3"]
     assert rt.result_metadata == {"pages_done": 3, "pages_total": 10}
@@ -199,7 +199,7 @@ async def test_snapshot_active_elapsed_duration_is_strict_finite_and_non_negativ
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     common = {
-        "schema_version": "v0.11", "workflow_id": "w", "suspended_node": "gate",
+        "schema_version": "v0.13", "workflow_id": "w", "suspended_node": "gate",
         "goal": {"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
         "run_context": {"workflow_id": "w-run", "workflow_type": "w", "goal_id": "g-w"},
     }
@@ -374,10 +374,11 @@ async def test_terminal_partial_survives_real_engine_resume_snapshot():
     assert planner_calls["n"] == 1
 
     # serialize the snapshot and resume on a FRESH engine instance
-    from ai_workflow_engine.snapshot import MachineSnapshot
+    from ai_workflow_engine.snapshot import load_machine_snapshot
 
-    wire = first.snapshot.model_dump_json()
-    restored_snapshot = MachineSnapshot.model_validate_json(wire)
+    # S1: the PORTABLE form carries the accepted bodies to an engine without a value store.
+    wire = first.snapshot.to_json()
+    restored_snapshot = load_machine_snapshot(wire)
 
     engine2 = (
         WorkflowEngineBuilder()
@@ -625,7 +626,7 @@ async def test_planner_retrace_preserves_prior_and_follow_up_task_outputs(tmp_pa
         .with_observation(ObservationConfig(enabled=True, bundle_dir=str(tmp_path)))
         .register_capability("planner", planner, kind="llm")
         .register_capability("observe", observe, kind="deterministic")
-        .register_capability("coverage", coverage, kind="deterministic")
+        .register_capability("coverage", coverage, kind="deterministic", input_model=PlanArtifact)  # S1
         .register_workflow(
             WorkflowBuilder("retrace_outputs")
             .plan("plan", capability="planner", execution="fanout")
@@ -643,7 +644,7 @@ async def test_planner_retrace_preserves_prior_and_follow_up_task_outputs(tmp_pa
     result = await engine.run("retrace_outputs", {})
 
     assert result.status == "completed"
-    plan = result.node("plan").output
+    plan = result.read('plan', model=PlanArtifact)  # S1: typed read of the JSON plan
     assert [task.task_id for task in plan.tasks] == ["initial", "follow_up"]
     assert plan.metadata["task_outputs"] == {
         "plan.initial": {"value": "initial"},
@@ -751,7 +752,7 @@ async def test_planner_retrace_retains_outputs_across_non_successful_follow_up_e
     )
 
     result = await engine.run("retrace_output_edges", {})
-    plan = result.node("plan").output
+    plan = result.read('plan', model=PlanArtifact)  # S1: typed read of the JSON plan
     tasks = {task.task_id: task for task in plan.tasks}
 
     assert tasks["initial"].status == "done"
@@ -899,11 +900,12 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         correction advances companion identity only to 0.7.14; measured native
         recovery lifetime correction advances identity only to 0.7.15; whole-node
         tracing advances companion identity only to 0.7.16; native memory
-        correction advances companion identity only to 0.7.17."""
+        correction advances companion identity only to 0.7.17; the S1 reference-backed
+        result contract (read_output) advances it to 0.7.18."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.17", (
+    assert ai_workflow_tools.__version__ == "0.7.18", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )
@@ -963,7 +965,7 @@ async def test_partial_propagates_through_fanout_nested_roundtrip_and_resume():
         .build()
     )
     result = await engine.run("fanout_partial", {})
-    tasks = {t.task_id: t for t in result.output.tasks}
+    tasks = {t.task_id: t for t in result.read_output(model=PlanArtifact).tasks}
     assert tasks["a"].status == "done"
     assert tasks["b"].status == "partial" and tasks["b"].error == "cut short"
     assert tasks["c"].status == "failed" and tasks["c"].error == "boom"
@@ -971,7 +973,7 @@ async def test_partial_propagates_through_fanout_nested_roundtrip_and_resume():
     assert any(e.decision == "plan:task_partial" and e.metadata["task_id"] == "b" for e in result.trace)
 
     # JSON round-trip preserves the partial terminal state + evidence fields
-    dumped = result.output.model_dump_json()
+    dumped = result.read_output(model=PlanArtifact).model_dump_json()
     from ai_workflow_engine import PlanArtifact as PA
 
     restored = PA.model_validate_json(dumped)
@@ -999,7 +1001,7 @@ async def test_partial_propagates_through_fanout_nested_roundtrip_and_resume():
     )
     result2 = await engine2.run("fanout_partial", {})
     assert calls["partial_cap"] == 0, "terminal partial must NOT rerun on resume from artifact"
-    assert {t.task_id: t.status for t in result2.output.tasks}["b"] == "partial"
+    assert {t.task_id: t.status for t in result2.read_output(model=PlanArtifact).tasks}["b"] == "partial"
 
 
 async def test_nested_child_plan_partial_reaches_the_parent():
@@ -1040,7 +1042,7 @@ async def test_nested_child_plan_partial_reaches_the_parent():
         .build()
     )
     result = await engine.run("nested_partial", {})
-    outer_tasks = {t.task_id: t for t in result.output.tasks}
+    outer_tasks = {t.task_id: t for t in result.read_output(model=PlanArtifact).tasks}
     assert outer_tasks["delegate"].status == "partial", (
         "a child plan containing partial work must leave the delegating parent task partial"
     )
@@ -1152,7 +1154,7 @@ async def test_inline_capability_without_declared_window_still_runs():
         .build()
     )
     result = await engine.run("inline_plain", {})
-    assert result.status == "completed" and result.output == {"ok": True}
+    assert result.status == "completed" and result.read_output() == {"ok": True}
 
 
 async def test_normal_bounded_async_work_completes_and_returns_its_result():
@@ -1173,7 +1175,7 @@ async def test_normal_bounded_async_work_completes_and_returns_its_result():
     )
     result = await engine.run("quick_bounded", {"x": 1})
     assert result.status == "completed"
-    assert result.output == {"echo": {"x": 1}}
+    assert result.read_output() == {"echo": {"x": 1}}
 
 
 async def test_bounded_async_that_raises_its_own_error_is_a_normal_failure_not_a_timeout():
@@ -1249,7 +1251,7 @@ async def test_planned_task_execution_request_bounds_the_task():
         .build()
     )
     result = await engine.run("planned_bounded", {})
-    task = {t.task_id: t for t in result.output.tasks}["slow"]
+    task = {t.task_id: t for t in result.read_output(model=PlanArtifact).tasks}["slow"]
     assert task.status == "partial", "the task's own execution timeout must bound it"
     assert result.status == "partial"
 
@@ -2172,7 +2174,7 @@ async def test_parent_scope_restores_after_child_failure_and_no_residue_remains(
 
     followup = await engine.run("residue_probe", {"seed": 2})
     assert followup.status == "completed"
-    assert followup.output == {"residue": None}, (
+    assert followup.read_output() == {"residue": None}, (
         "the failure path must restore the ambient scope — no provenance residue may leak "
         "into later runs in the same task"
     )

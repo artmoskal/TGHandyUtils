@@ -9,7 +9,6 @@ import re
 import tempfile
 from copy import deepcopy
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Protocol
 
@@ -176,6 +175,12 @@ class InMemoryCheckpointStore:
         self._values.setdefault((workflow_id, digest), encoded)
         return digest
 
+    def _put_encoded_value(self, workflow_id: str, digest: str, encoded: bytes) -> None:
+        """Engine-internal: the run value owner already admitted, encoded and hashed this
+        exact JSON projection; keep its bytes once instead of encoding them again. Reads
+        still authenticate these bytes against the digest."""
+        self._values.setdefault((workflow_id, digest), encoded)
+
     def load_value(self, workflow_id: str, digest: str) -> Any:
         encoded = self._values[(workflow_id, digest)]
         if hashlib.sha256(encoded).hexdigest() != digest:
@@ -306,105 +311,6 @@ def jsonable_checkpoint_data(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
-@lru_cache(maxsize=8)
-def _plain_native_model(model: type) -> bool:
-    """Only owned plain envelopes may avoid their Python serialization projection."""
-    from ai_workflow_engine.models import WorkflowGoal, WorkflowRunContext
-    from ai_workflow_engine.snapshot import MachineSnapshot
-
-    if model not in (MachineSnapshot, WorkflowGoal, WorkflowRunContext):
-        return False
-    if model.__private_attributes__ or model.model_computed_fields:
-        return False
-
-    return not _has_native_projection(model.__pydantic_core_schema__)
-
-
-def _has_native_projection(schema: Any) -> bool:
-    if isinstance(schema, dict):
-        return ("serialization" in schema or bool(schema.get("serialization_exclude"))
-                or bool(schema.get("serialization_exclude_if"))
-                or any(_has_native_projection(value) for value in schema.values()))
-    return isinstance(schema, (list, tuple)) and any(_has_native_projection(value) for value in schema)
-
-
-def _isolated_native_projection(value: Any, seen: set[int] | None = None) -> bool:
-    """Can slots be projected independently without invoking user serialization hooks?
-
-    This does NOT prove byte safety of models or whitelist them for the plain
-    guard. Standard direct BaseModels still cross their Python projection below.
-    Opaque values retain the old whole-snapshot serialization/refusal ordering.
-    """
-    kind = type(value)
-    if kind in (type(None), bool, int, float, str):
-        return True
-    if kind not in (dict, list, tuple) and not _plain_native_model(kind):
-        from pydantic import BaseModel
-
-        if (not isinstance(value, BaseModel) or type(kind) is not type(BaseModel)
-                or kind.__bases__ != (BaseModel,)
-                # Inspect namespace keys first: even a CLASS lookup can invoke
-                # a user descriptor. Direct models otherwise inherit BaseModel.
-                or any(name in kind.__dict__ for name in (
-                    "model_dump", "model_fields", "model_computed_fields",
-                    "__getattribute__", "__getattr__"))
-                or any(name in kind.__dict__ for name in kind.model_fields)
-                or kind.__private_attributes__ or kind.model_computed_fields
-                or _has_native_projection(kind.__pydantic_core_schema__)):
-            return False
-    seen = set() if seen is None else seen
-    if id(value) in seen:
-        return True
-    seen.add(id(value))
-    if kind is dict:
-        return all(_isolated_native_projection(key, seen) and _isolated_native_projection(item, seen)
-                   for key, item in value.items())
-    if kind in (list, tuple):
-        return all(_isolated_native_projection(item, seen) for item in value)
-    return (not value.__pydantic_extra__
-            and all(_isolated_native_projection(getattr(value, name), seen)
-                    for name in kind.model_fields))
-
-
-def _native_snapshot_slots(snapshot: Any) -> Iterator[tuple[str, Any, Any]]:
-    """Full native values and their Pydantic include selector, in field order."""
-    for field in type(snapshot).model_fields:
-        value = getattr(snapshot, field)
-        if field in {"node_inputs", "node_outputs"}:
-            for name, item in value.items():
-                yield field, {field: {name: True}}, item
-        elif field in {"node_results", "artifacts"}:
-            for index, item in enumerate(value):
-                yield field, {field: {index: True}}, item
-        else:
-            yield field, {field: True}, value
-
-
-def _plain_native_state(value: Any, seen: set[int] | None = None) -> bool:
-    """Prove byte-free exact builtins, not identity-based reuse of mutable state.
-
-    Any user model/subclass/serializer keeps the original Python-dump check.
-    A fresh seen-set only avoids revisiting aliases within this ONE validation.
-    """
-    kind = type(value)
-    if kind in (type(None), bool, int, float, str):
-        return True
-    if kind not in (dict, list, tuple) and not _plain_native_model(kind):
-        return False
-    seen = set() if seen is None else seen
-    if id(value) in seen:
-        return True
-    seen.add(id(value))
-    if kind is dict:
-        return all(_plain_native_state(key, seen) and _plain_native_state(item, seen)
-                   for key, item in value.items())
-    if kind in (list, tuple):
-        return all(_plain_native_state(item, seen) for item in value)
-    return (not value.__pydantic_extra__
-            and all(_plain_native_state(getattr(value, name), seen)
-                    for name in kind.model_fields))
-
-
 class NativeProgressError(ValueError):
     """A claimed continuation cannot safely consume its native progress."""
 
@@ -431,7 +337,8 @@ class CompiledProgressJournal:
     the native claimed-delivery boundary; a store's mere presence is not a lease.
     """
 
-    schema = "compiled-progress-v2"
+    # S1: body slots are ValueRefs ({digest,size}) published by the run's value owner.
+    schema = "compiled-progress-v3"
 
     def __init__(self, store: CheckpointStore) -> None:
         self.store = store
@@ -487,104 +394,58 @@ class CompiledProgressJournal:
         usage["event_refs"] = [self._put(run_id, event) for event in usage.pop("events", [])]
         return usage
 
-    def _pack_result(self, run_id: str, result: dict) -> dict:
-        return {**{k: v for k, v in result.items() if k != "output"},
-                "output_ref": self._put(run_id, result.get("output"))}
+    def _compact_machine(self, run_id: str, packed: dict) -> dict:
+        """The snapshot fields of a packed manifest; metadata decoded, NO body decoded."""
+        machine = deepcopy(packed)
+        for key in ("goal", "run_context"):
+            machine[key] = self._get(run_id, machine.pop(key + "_ref"))
+        for key in ("payload", "plan_artifact"):
+            machine[key] = machine.pop(key + "_ref")
+        machine["artifacts"] = [self._get(run_id, digest) for digest in machine["artifacts"]]
+        machine["usage"] = dict(machine["usage"])
+        machine["usage"]["events"] = [self._get(run_id, digest) for digest in machine["usage"].pop("event_refs")]
+        return machine
 
-    def _unpack_result(self, run_id: str, result: dict) -> dict:
-        return {**{k: v for k, v in result.items() if k != "output_ref"},
-                "output": self._get(run_id, result["output_ref"])}
-
-    def _pack_snapshot(self, run_id: str, snapshot: Any, *, isolated: bool = False) -> dict:
-        if isolated:
-            return self._pack_snapshot_slots(run_id, snapshot)
+    def _pack_snapshot(self, run_id: str, snapshot: Any) -> dict:
+        """Compact manifest: body slots are already references; only identity/metadata
+        values (goal, run context, artifacts, usage events) cross the value port here."""
         data = snapshot.model_dump(mode="json")
-        # These are explicit native slots, never marker-shaped user dictionaries.
-        for key in ("payload", "goal", "run_context", "plan_artifact"):
+        for key in ("goal", "run_context"):
             data[key + "_ref"] = self._put(run_id, data.pop(key))
-        for key in ("node_inputs", "node_outputs"):
-            data[key] = {name: self._put(run_id, value) for name, value in data[key].items()}
-        data["node_results"] = [self._pack_result(run_id, result) for result in data["node_results"]]
+        for key in ("payload", "plan_artifact"):
+            data[key + "_ref"] = data.pop(key)
         data["artifacts"] = [self._put(run_id, artifact) for artifact in data["artifacts"]]
         data["usage"] = self._pack_usage(run_id, data["usage"])
         return data
 
-    def _pack_snapshot_slots(self, run_id: str, snapshot: Any) -> dict:
-        # Keep control-key/ref order identical to whole-dump packing. Only ONE
-        # logical value projection is retained at a time, never a full JSON tree.
-        body_fields = {"payload", "goal", "run_context", "plan_artifact"}
-        collections = {"node_inputs", "node_outputs", "node_results", "artifacts"}
-        data = snapshot.model_dump(mode="json", include=set(type(snapshot).model_fields) - body_fields - collections - {"usage"})
-        for field in type(snapshot).model_fields:
-            if field in {"node_inputs", "node_outputs"}:
-                data[field] = {}
-            elif field in {"node_results", "artifacts"}:
-                data[field] = []
-            elif field == "usage":
-                data[field] = None
-        # Reestablish the ORIGINAL relative control/collection field order;
-        # references are appended in the old payload/goal/context/plan order.
-        data = {field: data[field] for field in type(snapshot).model_fields if field in data}
-        references = {}
-        for field, include, _value in _native_snapshot_slots(snapshot):
-            if field not in body_fields | collections | {"usage"}:
-                continue
-            projected = snapshot.model_dump(mode="json", include=include)[field]
-            if field in body_fields:
-                references[field] = self._put(run_id, projected)
-            elif field in {"node_inputs", "node_outputs"}:
-                name, value = next(iter(projected.items()))
-                data[field][name] = self._put(run_id, value)
-                del value
-            elif field == "node_results":
-                data[field].append(self._pack_result(run_id, projected[0]))
-            elif field == "artifacts":
-                data[field].append(self._put(run_id, projected[0]))
-            else:
-                data[field] = self._pack_usage(run_id, projected)
-            del projected
-        for field in ("payload", "goal", "run_context", "plan_artifact"):
-            data[field + "_ref"] = references[field]
-        return data
+    def values_incarnation(self, run_id: str) -> str | None:
+        """The run value owner's persisted incarnation (None before the first record)."""
+        saved = self._manifest(run_id)
+        return None if saved is None else saved.data.get("values_incarnation")
 
     def load(self, run_id: str) -> WorkflowCheckpoint | None:
-        """Materialize only at an actual recovery/public snapshot boundary."""
+        """The committed manifest with its COMPACT snapshot wire (references only)."""
         loaded = self.load_snapshot(run_id)
         if loaded is None:
             return None
         saved, snapshot = loaded
-        return saved.model_copy(update={"data": {**saved.data, "snapshot_json": snapshot.to_json()}})
+        return saved.model_copy(update={"data": {**saved.data, "snapshot_json": snapshot.to_compact_json()}})
+
 
     def load_snapshot(self, run_id: str) -> tuple[WorkflowCheckpoint, Any] | None:
-        """Native typed boundary; authenticate each body without a wire round trip.
+        """Native typed boundary: the committed position as a REFERENCE-backed snapshot.
 
-        Every get decodes fresh bytes. Equal content in separate slots therefore
-        remains independently mutable; no live payload is kept on the journal.
+        No accepted body is decoded here. Each selected body is authenticated later, at
+        its own read, before use; full verification belongs to explicit export/adoption.
         """
         from ai_workflow_engine.snapshot import MachineSnapshot
 
         saved = self._manifest(run_id)
         if saved is None:
             return None
-        data = saved.data
-        # Control metadata also belongs to this snapshot, not the returned
-        # manifest or a custom store's mutable row. Large bodies remain refs here.
-        machine = deepcopy(data["machine"])
-        for key in ("payload", "goal", "run_context", "plan_artifact"):
-            machine[key] = self._get(run_id, machine.pop(key + "_ref"))
-        for key in ("node_inputs", "node_outputs"):
-            machine[key] = {name: self._get(run_id, digest) for name, digest in machine[key].items()}
-        machine["node_results"] = [self._unpack_result(run_id, result) for result in machine["node_results"]]
-        machine["artifacts"] = [self._get(run_id, digest) for digest in machine["artifacts"]]
-        machine["usage"] = dict(machine["usage"])
-        machine["usage"]["events"] = [self._get(run_id, digest) for digest in machine["usage"].pop("event_refs")]
-        progress = {
-            node: {**entry, "accepted": {index: self._unpack_result(run_id, value)
-                                        for index, value in entry["accepted"].items()}}
-            for node, entry in data["fanout_progress"].items()
-        }
-        snapshot = MachineSnapshot.model_validate(machine)
-        return saved.model_copy(update={"data": {**data, "fanout_progress": progress}}), snapshot
+        snapshot = MachineSnapshot.model_validate(self._compact_machine(run_id, saved.data["machine"]))
+        return saved, snapshot
+
 
     def validate_snapshot(self, definition: Any, snapshot: Any) -> tuple[WorkflowCheckpoint, Any]:
         loaded = self.load_snapshot(snapshot.run_context.workflow_id)
@@ -595,135 +456,22 @@ class CompiledProgressJournal:
         return saved, committed
 
     def _visit_committed_slots(self, definition: Any, saved: WorkflowCheckpoint, *, wire: bool):
-        """Validate the existing packed layout one decoded body at a time.
+        """The committed compact position, its identity bindings and (optionally) its wire.
 
-        The compact envelope runs the real snapshot validators. Every body then
-        passes through that same model with only its own slot populated. JSON
-        fragments come from Pydantic, including its coercion, Unicode and float
-        spelling; only the native container punctuation is assembled here.
+        S1: the wire is the COMPACT snapshot JSON; bodies stay in the value store.
         """
-        from pydantic import TypeAdapter
         from ai_workflow_engine.snapshot import MachineSnapshot
 
         run_id = saved.workflow_id
-        packed = saved.data["machine"]
-        header = deepcopy(packed)
-        for field in ("payload", "goal", "run_context", "plan_artifact"):
-            reference = header.pop(field + "_ref")
-            header[field] = self._get(run_id, reference) if field in {"goal", "run_context"} else None
-        for field in ("node_inputs", "node_outputs"):
-            header[field] = {}
-        for field in ("node_results", "artifacts"):
-            header[field] = []
-        header["usage"] = dict(packed["usage"])
-        header["usage"].pop("event_refs")
-        header["usage"]["events"] = []
-        compact = MachineSnapshot.model_validate(header)
+        compact = MachineSnapshot.model_validate(self._compact_machine(run_id, saved.data["machine"]))
         if compact.run_context.workflow_id != run_id:
             raise ValueError("native progress run/input/definition/goal binding changed")
-        bindings = {
-            "definition_digest": definition.definition_digest(),
-            "goal_id": compact.goal.goal_id,
-            "goal_digest": self._digest(compact.goal.model_dump(mode="json")),
-        }
-        if wire and not _plain_native_state(compact):
-            assert_byte_safe(compact.model_dump(), mode="persist", path="durable_wait.snapshot")
+        bindings = self._snapshot_bindings(definition, compact)
+        return compact, bindings, (compact.to_compact_json() if wire else None)
 
-        def slot(field: str, value: Any) -> str | None:
-            model = MachineSnapshot.model_validate({**header, field: value})
-            input_slot = True
-            if (field == "payload" and "__input__" not in packed["node_outputs"]):
-                initial = model.payload
-            elif field == "node_outputs" and "__input__" in model.node_outputs:
-                initial = model.node_outputs["__input__"]
-            else:
-                input_slot = False
-            if input_slot:
-                bindings["input_digest"] = self._digest(json.loads(TypeAdapter(Any).dump_json(initial)))
-            if not wire:
-                return None
-            if not _plain_native_state(getattr(model, field)):
-                assert_byte_safe(model.model_dump(include={field}), mode="persist", path="durable_wait.snapshot")
-            # Include only a schema field, never a user key such as __all__.
-            text = model.model_dump_json(include={field})
-            return text[len(field) + 4:-1]  # {"<field>":<value>}
-
-        pieces = ["{"] if wire else None
-        for field in MachineSnapshot.model_fields:
-            if wire:
-                if len(pieces) > 1:
-                    pieces.append(",")
-                pieces.append('"' + field + '":')
-            if field in {"payload", "plan_artifact"}:
-                value = self._get(run_id, packed[field + "_ref"])
-                text = slot(field, value)
-                del value
-                if wire:
-                    pieces.append(text)
-            elif field in {"node_inputs", "node_outputs", "node_results", "artifacts"}:
-                mapping = field in {"node_inputs", "node_outputs"}
-                if wire:
-                    pieces.append("{" if mapping else "[")
-                entries = packed[field].items() if mapping else enumerate(packed[field])
-                first = True
-                for name, reference in entries:
-                    value = (self._unpack_result(run_id, reference) if field == "node_results"
-                             else self._get(run_id, reference))
-                    text = slot(field, {name: value} if mapping else [value])
-                    del value
-                    if wire:
-                        if not first:
-                            pieces.append(",")
-                        pieces.append(text[1:-1])
-                    del text
-                    first = False
-                if wire:
-                    pieces.append("}" if mapping else "]")
-            elif field == "usage":
-                if wire:
-                    pieces.append("{")
-                for index, (key, metadata) in enumerate(compact.usage.items()):
-                    if wire and index:
-                        pieces.append(",")
-                    if key != "events":
-                        text = slot(field, {key: metadata})
-                        if wire:
-                            pieces.append(text[1:-1])
-                        continue
-                    if wire:
-                        pieces.append('"events":[')
-                    for event_index, reference in enumerate(packed["usage"]["event_refs"]):
-                        value = self._get(run_id, reference)
-                        text = slot(field, {"events": [value]})
-                        del value
-                        if wire:
-                            if event_index:
-                                pieces.append(",")
-                            pieces.append(text[len('{"events":['):-2])
-                        del text
-                    if wire:
-                        pieces.append("]")
-                if wire:
-                    pieces.append("}")
-            elif wire:
-                text = compact.model_dump_json(include={field})
-                pieces.append(text[len(field) + 4:-1])
-        # The old loader also authenticated all accepted fanout bodies, even
-        # when the caller discarded the reconstructed progress. Retain that fence.
-        for entry in saved.data["fanout_progress"].values():
-            for value in entry["accepted"].values():
-                self._unpack_result(run_id, value)
-        if wire:
-            pieces.append("}")
-            result = "".join(pieces)
-            del pieces  # No fragment accumulator survives registration.
-        else:
-            result = None
-        return compact, bindings, result
 
     def registration_wire(self, definition: Any, run_id: str, initial: Any, goal: Any):
-        """The exact committed wire, without constructing a discarded live machine."""
-        from pydantic import TypeAdapter
+        """The exact committed COMPACT wire, without constructing a discarded live machine."""
         from ai_workflow_engine.models import WorkflowGoal
 
         saved = self._manifest(run_id)
@@ -732,13 +480,14 @@ class CompiledProgressJournal:
         goal = WorkflowGoal.model_validate(goal)
         expected = {
             "definition_digest": definition.definition_digest(),
-            "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
+            "input_digest": self._input_binding(initial),
             "goal_id": goal.goal_id,
             "goal_digest": self._digest(goal.model_dump(mode="json")),
         }
         compact, committed, wire = self._visit_committed_slots(definition, saved, wire=True)
         self._validate_bindings(definition, saved, [expected, committed])
         return saved, compact, wire
+
 
     def validate_loaded_snapshot(self, definition: Any, snapshot: Any, saved: WorkflowCheckpoint,
                                  *, additional_snapshots: tuple[Any, ...] = ()) -> None:
@@ -750,16 +499,24 @@ class CompiledProgressJournal:
             expected_bindings.append(self._snapshot_bindings(definition, candidate))
         self._validate_bindings(definition, saved, expected_bindings)
 
-    def _snapshot_bindings(self, definition: Any, snapshot: Any) -> dict[str, str]:
-        from pydantic import TypeAdapter
+    @staticmethod
+    def _input_binding(initial: Any) -> str:
+        """The run-input identity binding: the ``__input__`` value reference's digest."""
+        from ai_workflow_engine.run_values import ValueRef
 
+        if initial is None:
+            raise ValueError("native progress requires the run's published __input__ reference")
+        return ValueRef.model_validate(initial).digest
+
+    def _snapshot_bindings(self, definition: Any, snapshot: Any) -> dict[str, str]:
         initial = snapshot.node_outputs.get("__input__", snapshot.payload)
         return {
             "definition_digest": definition.definition_digest(),
-            "input_digest": self._digest(json.loads(TypeAdapter(Any).dump_json(initial))),
+            "input_digest": self._input_binding(initial),
             "goal_id": snapshot.goal.goal_id,
             "goal_digest": self._digest(snapshot.goal.model_dump(mode="json")),
         }
+
 
     @staticmethod
     def _same_revision(saved: WorkflowCheckpoint, current: WorkflowCheckpoint | None) -> None:
@@ -783,23 +540,16 @@ class CompiledProgressJournal:
             raise ValueError("native progress run/input/definition/goal binding changed")
 
     def restore_progress(self, definition: Any, snapshot: Any) -> WorkflowCheckpoint:
-        """Restore execution controls against an ALREADY restored typed machine.
+        """Restore execution controls against an ALREADY restored reference-backed machine.
 
-        Accepted fanout outputs still get independent digest-checked decodes;
-        payload, node slots and the full machine are not loaded again.
+        Accepted fanout items stay references; the active fanout node resolves them.
         """
         saved = self._manifest(snapshot.run_context.workflow_id)
         if saved is None:
             raise NativeProgressError("native progress record missing; refusing continuation")
-        progress = {
-            node: {**entry, "accepted": {index: self._unpack_result(saved.workflow_id, value)
-                                        for index, value in entry["accepted"].items()}}
-            for node, entry in saved.data["fanout_progress"].items()
-        }
-        # Binding validation performs the ONE fresh revision check AFTER every
-        # accepted body read, just as the full typed validator does.
         self.validate_loaded_snapshot(definition, snapshot, saved)
-        return saved.model_copy(update={"data": {**saved.data, "fanout_progress": progress}})
+        return saved
+
 
     @staticmethod
     def _native_selection(saved: WorkflowCheckpoint, delivery: Any) -> tuple[bool, Any]:
@@ -1063,32 +813,17 @@ class CompiledProgressJournal:
             )
         return summary
 
-    def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None, time_recovery: Any = None) -> None:
+    def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None, time_recovery: Any = None, values_incarnation: Any = None) -> None:
         from ai_workflow_engine.byte_safety import assert_byte_safe
-        from ai_workflow_engine.snapshot import MachineSnapshot
         from pydantic import TypeAdapter
 
         if position not in {"before", "after"}:
             raise ValueError("native progress cursor position must be before or after")
-        # Check the typed values BEFORE encoding: a JSON string must not launder bytes.
-        # Exact plain JSON needs no projection to establish byte-freedom. User
-        # models retain the old Python projection, including excludes/serializers.
-        isolated = (type(snapshot) is MachineSnapshot and _isolated_native_projection(snapshot)
-                    # Pydantic treats this literal legal slot name as an include
-                    # wildcard. Preserve it through the existing whole projection.
-                    and "__all__" not in snapshot.node_inputs
-                    and "__all__" not in snapshot.node_outputs)
-        if isolated:
-            for _field, include, value in _native_snapshot_slots(snapshot):
-                # A failed proof's seen set must never authorize a later alias.
-                if not _plain_native_state(value):
-                    assert_byte_safe(snapshot.model_dump(mode="python", include=include),
-                                     mode="persist", path="native_progress.snapshot")
-        elif not _plain_native_state(snapshot):
-            assert_byte_safe(snapshot.model_dump(), mode="persist", path="native_progress.snapshot")
+        # S1: every body was admitted (byte-checked BEFORE projection) once, at publication.
+        # This machine carries references and metadata only, so recording is O(metadata).
+        assert_byte_safe(snapshot.model_dump(), mode="persist", path="native_progress.snapshot")
         run_id = snapshot.run_context.workflow_id
-        initial_input = snapshot.node_outputs.get("__input__", snapshot.payload)
-        input_digest = self._digest(json.loads(TypeAdapter(Any).dump_json(initial_input)))
+        input_digest = self._input_binding(snapshot.node_outputs.get("__input__", snapshot.payload))
         if not self._initialized:
             self._previous = self._manifest(run_id)
             self._initialized = True
@@ -1101,19 +836,19 @@ class CompiledProgressJournal:
         }
         if previous is not None and any(previous.data.get(k) != v for k, v in identity.items()):
             raise ValueError("native progress run/input/definition binding changed")
+        prior_incarnation = previous.data.get("values_incarnation") if previous is not None else None
+        if prior_incarnation is not None and values_incarnation is not None and values_incarnation != prior_incarnation:
+            raise ValueError("native progress run value owner incarnation changed")
         data = {
             "schema_version": self.schema,
             **identity,
+            "values_incarnation": prior_incarnation or values_incarnation,
             "cursor": {"node_id": snapshot.suspended_node, "position": position},
-            "machine": self._pack_snapshot(run_id, snapshot, isolated=isolated),
+            "machine": self._pack_snapshot(run_id, snapshot),
         }
+        # Accepted fanout items already hold output references (published once).
         assert_byte_safe(fanout_progress or {}, mode="persist", path="native_progress.items")
-        progress = json.loads(TypeAdapter(Any).dump_json(fanout_progress or {}))
-        data["fanout_progress"] = {
-            node: {**entry, "accepted": {index: self._pack_result(run_id, value)
-                                        for index, value in entry["accepted"].items()}}
-            for node, entry in progress.items()
-        }
+        data["fanout_progress"] = json.loads(TypeAdapter(Any).dump_json(fanout_progress or {}))
         data["pending_invocations"] = jsonable_checkpoint_data(pending_invocations or {})
         data["delivery"] = dict(delivery or {})
         prior_limits = previous.data["limits"] if previous is not None else {}
@@ -1136,6 +871,35 @@ class CompiledProgressJournal:
             else "running"
         )
         self._save(run_id, definition.workflow_id, data, status=status)
+
+    def record_result(self, run_id: str, workflow_type: str, association: dict, *, status: str) -> WorkflowCheckpoint:
+        """Write ONE return-boundary revision carrying the compact result association.
+
+        It repeats the committed position unchanged and goes through the same fenced save
+        (claim/revision/hash-chain checks). Returns the written revision for exact binding.
+        """
+        previous = self._manifest(run_id)
+        if previous is None:
+            raise ValueError("native progress record missing; a result revision needs its run")
+        self._previous, self._initialized = previous, True
+        manifest_status = {"completed": "completed", "partial": "completed",
+                           "failed": "failed", "requires_user_input": "waiting"}[status]
+        self._save(run_id, workflow_type, {**previous.data, "result": association}, status=manifest_status)
+        return self._previous
+
+    def result_revision(self, run_id: str, step_index: int, content_sha256: str) -> dict:
+        """The exact committed revision a manifest-bound result names (integrity checked)."""
+        for checkpoint in self.store.list(run_id):
+            if checkpoint.step_index != step_index:
+                continue
+            checkpoint = WorkflowCheckpoint.model_validate(checkpoint.model_dump(mode="json"))
+            data = checkpoint.data
+            if (checkpoint.workflow_id != run_id or data.get("schema_version") != self.schema
+                    or checkpoint.metadata.get("content_sha256") != content_sha256
+                    or self._digest(data) != content_sha256 or "result" not in data):
+                break
+            return data
+        raise ValueError("the committed result revision is unavailable or does not match its binding")
 
     def _save(self, run_id: str, workflow_type: str, data: dict, *, status: str) -> None:
         previous = self._previous

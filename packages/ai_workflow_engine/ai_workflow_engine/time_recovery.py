@@ -7,11 +7,7 @@ the only code which can execute it.
 
 from __future__ import annotations
 
-import json
 from datetime import timedelta
-from typing import Any
-
-from pydantic import TypeAdapter
 
 from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
 from ai_workflow_engine.models import WorkflowGoal, WorkflowUsageSummary
@@ -69,10 +65,16 @@ def _request_binding(journal, definition, source, payload, goal):
     from ai_workflow_engine.byte_safety import assert_byte_safe
 
     assert_byte_safe(payload, mode="persist", path="time_recovery.original_payload")
+    from ai_workflow_engine.run_values import admit_value, canonical_value_digest
+
     saved = journal._manifest(source.run_id)
+    # The run-input identity is the ``__input__`` reference digest: the value port's canonical,
+    # ORDER-PRESERVING encoding of the admitted request (as registration recovery computes it),
+    # never a key-sorted re-encoding.
+    input_digest, _size = canonical_value_digest(admit_value(payload, node="__input__", slot="input"))
     expected = {
         "definition_digest": definition.definition_digest(),
-        "input_digest": journal._digest(json.loads(TypeAdapter(Any).dump_json(payload))),
+        "input_digest": input_digest,
         "goal_id": goal.goal_id,
         "goal_digest": journal._digest(goal.model_dump(mode="json")),
     }
@@ -235,11 +237,14 @@ async def continue_time_exhausted(engine, workflow_id, payload, *, goal, executi
             if any(item["recovery"] == "never" for item in saved.data["pending_invocations"].values()):
                 raise NativeProgressError("unsettled effects have no safe retry disposition", reason="unsafe_recovery")
             terminal = await runtime.coordinator.load_committed_outcome(source.wait_id, command.source_event_id)
-            if not _time_failure(terminal.commit.result, source.run_id):
+            from ai_workflow_engine.result_binding import committed_compact
+
+            committed = committed_compact(terminal.commit.result)
+            if not _time_failure(committed, source.run_id):
                 raise NativeProgressError("committed outcome does not prove contained run time exhaustion", reason="ineligible_recovery")
-            usage = WorkflowUsageSummary.model_validate(terminal.commit.result.get("usage", {}))
+            usage = WorkflowUsageSummary.model_validate(committed.get("usage", {}))
             terminal_digest, event_digest = terminal.content_digest, terminal.commit.event_digest
-            del terminal  # Release the large result BEFORE accepted-state materialization.
+            del terminal, committed  # Release the large result BEFORE accepted-state materialization.
             usage_ref = engine.checkpoint_store.put_value(source.run_id, usage.model_dump(mode="json"))
             link = TimeExhaustionRecovery(
                 amendment=command, source_registration_id=receipt.registration_id, source_wait_version=source.version,

@@ -176,9 +176,12 @@ class WorkflowRunSession:
         definition: Any = None,
         artifacts: Iterable[WorkflowArtifact | dict[str, Any]] = (),
         capture_active_time: bool = False,
+        values: Any = None,
     ) -> None:
         self.workflow_id = workflow_id
         self.context = context
+        # S1: the run's ONE accepted-value owner (RunValues). Child runs share it.
+        self.values = values
         self.usage_summary = usage_summary if usage_summary is not None else WorkflowUsageSummary()
         self.bundle = bundle
         self.definition = definition

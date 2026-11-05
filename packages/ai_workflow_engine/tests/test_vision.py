@@ -70,14 +70,39 @@ def _frame_images() -> list[ImageInput]:
     ]
 
 
+class FrameRequest(BaseModel):
+    frame_id: str
+    images: list[EvidenceRef] = []
+
+
+_FRAME_BYTES = {"frame://cam-1/candidate": base64.b64decode(B64_PIXEL)}
+
+
+def _frame_refs() -> list[EvidenceRef]:
+    """Byte-free run data (S1): the same two frames as ``_frame_images`` by reference."""
+    return [
+        EvidenceRef(role="candidate_frame", uri="frame://cam-1/candidate", media_type="image/png"),
+        EvidenceRef(role="context", uri="https://cam.local/frame-2.jpg"),
+    ]
+
+
+def _call_images(refs: list[EvidenceRef]) -> list[ImageInput]:
+    """Transport objects exist only at the call boundary; bytes load here, never in state."""
+    return [
+        ImageInput(source="url", data=ref.uri, role=ref.role) if ref.uri.startswith("https://")
+        else ImageInput.from_evidence(ref, lambda evidence: _FRAME_BYTES[evidence.uri])
+        for ref in refs
+    ]
+
+
 def _engine_for(llm, *, limits: RuntimeLimits | None = None):
     node = _vision_node(llm)
 
     async def inspect(ctx, payload):
-        return await node.run({"frame_id": payload["frame_id"]}, images=payload["images"])
+        return await node.run({"frame_id": payload.frame_id}, images=_call_images(payload.images))
 
     builder = WorkflowEngineBuilder()
-    builder.register_capability("inspect_frame", inspect, kind="llm", metered=True)
+    builder.register_capability("inspect_frame", inspect, kind="llm", metered=True, input_model=FrameRequest)
     profile = WorkflowProfile(workflow_type="frame_inspection", limits=limits or RuntimeLimits())
     builder.register_workflow(
         WorkflowBuilder("frame_inspection").step("inspect_frame").build(), profile=profile
@@ -88,7 +113,7 @@ def _engine_for(llm, *, limits: RuntimeLimits | None = None):
 # ---------------------------------------------------------------- AC-G1 core
 
 async def test_same_vision_workflow_runs_on_openai_and_ollama_style_backends():
-    payload = {"frame_id": "f-1", "images": _frame_images()}
+    payload = {"frame_id": "f-1", "images": _frame_refs()}
 
     openai_engine = _engine_for(CapturingVisionLLM())
     ollama_engine = _engine_for(WeakOllamaStyleLLM())
@@ -98,10 +123,10 @@ async def test_same_vision_workflow_runs_on_openai_and_ollama_style_backends():
 
     # Zero workflow-definition changes between backends; both produce structured output.
     assert openai_result.status == "completed"
-    assert openai_result.output.objects == ["mug"]
+    assert openai_result.read_output()["objects"] == ["mug"]
     assert ollama_result.status == "completed"
-    assert ollama_result.output.objects == ["mug"]
-    assert ollama_result.output.confidence == 0.7  # parsed from think-tagged, fenced output
+    assert ollama_result.read_output()["objects"] == ["mug"]
+    assert ollama_result.read_output()["confidence"] == 0.7  # parsed from think-tagged, fenced output
 
 
 async def test_images_are_attached_as_content_parts_and_resent_on_repair():
@@ -136,10 +161,17 @@ async def test_images_are_attached_as_content_parts_and_resent_on_repair():
 # ---------------------------------------------------------------- privacy invariant
 
 async def test_no_image_bytes_in_trace_usage_or_checkpoint():
-    engine = _engine_for(CapturingVisionLLM())
-    result = await engine.run("frame_inspection", {"frame_id": "f-3", "images": _frame_images()})
+    llm = CapturingVisionLLM()
+    engine = _engine_for(llm)
+    result = await engine.run("frame_inspection", {"frame_id": "f-3", "images": _frame_refs()})
 
     assert result.status == "completed"
+    image_parts = [p for p in llm.last_messages[-1].content if isinstance(p, dict) and p.get("type") == "image_url"]
+    assert image_parts[0]["image_url"]["url"] == "data:image/png;base64," + B64_PIXEL  # loaded at the call
+    # S1: run state is byte-free by construction; the lossless export carries refs, never bytes.
+    assert B64_PIXEL not in json.dumps(result.export_full(), default=str)
+    with pytest.raises(ValueError, match="EvidenceRef"):
+        await engine.run("frame_inspection", {"frame_id": "f-4", "images": _frame_images()})
     trace_dump = json.dumps([event.model_dump() for event in result.trace], default=str)
     usage_dump = json.dumps([event.model_dump() for event in result.usage.events], default=str)
     assert B64_PIXEL not in trace_dump

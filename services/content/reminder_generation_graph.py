@@ -14,6 +14,7 @@ ReminderProcessor, exactly as Anki's processor owns package delivery after its g
 from __future__ import annotations
 
 import asyncio
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, TypedDict
 
@@ -46,7 +47,9 @@ _FALLBACK_TITLE_LEN = 100
 
 class ReminderGraphState(TypedDict, total=False):
     content: str
-    screenshot_data: Optional[dict]
+    # Byte-free key of this run's screenshot. The raw image bytes never enter engine state
+    # (accepted values are JSON data); the graph holds them for the run's create step.
+    screenshot_key: Optional[str]
     owner_name: Optional[str]
     owner_id: int
     location: Optional[str]
@@ -73,6 +76,8 @@ class ReminderGenerationGraph:
         self._workflow_engine: Optional[WorkflowEngine] = None
         self._capabilities_registered = False
         self.last_run_state: Optional[ReminderGraphState] = None
+        # Run-scoped screenshot payloads (raw media stays in this adapter, never in state).
+        self._screenshots: Dict[str, dict] = {}
 
     async def run(
         self,
@@ -95,17 +100,25 @@ class ReminderGenerationGraph:
             user_id=owner_id,
             metadata={"telegram_chat_id": chat_id, "telegram_message_id": message_id},
         )
+        screenshot_key = uuid.uuid4().hex if screenshot_data is not None else None
+        if screenshot_key is not None:
+            self._screenshots[screenshot_key] = screenshot_data
         initial_state: ReminderGraphState = {
             "content": content,
-            "screenshot_data": screenshot_data,
+            "screenshot_key": screenshot_key,
             "owner_name": owner_name,
             "owner_id": owner_id,
             "location": location,
             "chat_id": chat_id,
             "message_id": message_id,
         }
-        result = await engine.run("reminder_generation", initial_state, goal=goal)
-        final_state = result.output if isinstance(result.output, dict) else {}
+        try:
+            result = await engine.run("reminder_generation", initial_state, goal=goal)
+        finally:
+            if screenshot_key is not None:
+                self._screenshots.pop(screenshot_key, None)
+        output = result.read_output()
+        final_state = output if isinstance(output, dict) else {}
         self.last_run_state = final_state
         return {
             "task_data": final_state.get("task_data"),
@@ -212,6 +225,22 @@ class ReminderGenerationGraph:
             )
         return {**state, "task_data": task_data.model_dump()}
 
+    def _run_screenshot(self, screenshot_key: Optional[str]) -> Optional[dict]:
+        """This run's screenshot; ``run`` holds it only for the engine call's lifetime.
+
+        A key whose payload is gone means the run outlived its media (for example a later
+        pausing or durable configuration resumed elsewhere). Fail the step loudly instead of
+        creating the task without the screenshot the user sent.
+        """
+        if screenshot_key is None:
+            return None
+        try:
+            return self._screenshots[screenshot_key]
+        except KeyError:
+            raise LookupError(
+                f"screenshot for run key {screenshot_key!r} is no longer held by this graph"
+            ) from None
+
     async def _create_reminder_task(self, _context: CapabilityContext, state: ReminderGraphState) -> Dict[str, Any]:
         task_data = state.get("task_data") or {}
         result = await asyncio.to_thread(
@@ -221,7 +250,7 @@ class ReminderGenerationGraph:
             description=task_data.get("description"),
             due_time=task_data.get("due_time"),
             specific_recipients=None,
-            screenshot_data=state.get("screenshot_data"),
+            screenshot_data=self._run_screenshot(state.get("screenshot_key")),
             chat_id=state.get("chat_id"),
             message_id=state.get("message_id"),
         )

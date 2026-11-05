@@ -23,7 +23,8 @@ def build_branch_node(services, definition: WorkflowDefinition, node: WorkflowNo
 
     async def branch_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        payload = services.node_input(state, node)
+        selected = services.select_input(state, node)
+        payload = selected.value
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
         result = await services.invoke_bound(node, decider, payload, context, state, attempt=attempt, definition=definition)
         label = _extract_label(result)
@@ -65,7 +66,7 @@ def build_branch_node(services, definition: WorkflowDefinition, node: WorkflowNo
             node,
             result,
             attempts=attempt,
-            input_payload=payload,
+            input_ref=selected.ref,
             branch_label=taken if valid and taken != "__halt__" else label,
             force_status="failed" if failed else None,
             error=error,
@@ -81,7 +82,7 @@ def build_branch_node(services, definition: WorkflowDefinition, node: WorkflowNo
         update["transition_counts"] = counts
         # A branch is a routing decision, not a transform: the running payload passes through
         # unchanged so the selected downstream node sees the real data, not the decision.
-        update[RUNNING_PAYLOAD] = payload
+        update[RUNNING_PAYLOAD] = selected.ref  # pass the accepted reference through, unchanged
         services.runtime.trace_sink.record(
             WorkflowTraceEvent(
                 node=node.id,

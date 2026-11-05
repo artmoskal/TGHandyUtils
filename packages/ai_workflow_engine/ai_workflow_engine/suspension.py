@@ -50,9 +50,14 @@ class SuspensionCoordinator:
         saved, snapshot = loaded
         # Validate both the stored snapshot and THIS public run request. Reusing a
         # run id alone cannot expose another input/goal/definition's registration.
+        # The request input is compared by its canonical accepted-value digest; nothing is
+        # published by this read.
+        from ai_workflow_engine.run_values import ValueRef, admit_value, canonical_value_digest
+
+        digest, size = canonical_value_digest(admit_value(payload, node="__input__", slot="input"))
         journal.validate_loaded_snapshot(definition, snapshot, saved, additional_snapshots=(snapshot.model_copy(update={
             "goal": context.goal, "run_context": context.run_context,
-            "node_outputs": {"__input__": payload},
+            "node_outputs": {"__input__": ValueRef(digest=digest, size=size)},
         }),))
         if (saved.status != "waiting" or not snapshot.durable_wait_id
                 or saved.data["cursor"] != {"node_id": snapshot.suspended_node, "position": "after"}
@@ -114,9 +119,8 @@ class SuspensionCoordinator:
                     self.suspension_occurrence(final_state, suspended),
                 )
         node_results: List[Any] = list(final_state.get("node_results", []))
+        # S1: bodies stay references; a live body here would fail the snapshot schema loudly.
         plan = final_state.get("plan_artifact")
-        if plan is not None and hasattr(plan, "model_dump"):
-            plan = plan.model_dump()
         usage = final_state.get("usage_summary") or WorkflowUsageSummary()
         state_context = final_state.get(CONTEXT)
         goal = final_state.get("workflow_goal") or getattr(state_context, "goal", None)
@@ -151,6 +155,7 @@ class SuspensionCoordinator:
             payload=final_state.get(RUNNING_PAYLOAD),
             node_outputs=dict(final_state.get("node_outputs", {})),
             node_inputs=dict(final_state.get("node_inputs", {})),
+            node_events=dict(final_state.get("node_events", {})),
             node_status=dict(final_state.get("node_status", {})),
             routes=dict(final_state.get("routes", {})),
             branch_decisions=dict(final_state.get("branch_decisions", {})),
@@ -315,9 +320,13 @@ class SuspensionCoordinator:
             if saved.data["cursor"] != {"node_id": suspended, "position": "after"}:
                 raise ValueError("durable suspension has no committed native cursor")
         else:
-            snapshot = self.build_snapshot(definition, suspended, final_state, session)
+            # No durable value store: the coordinator persists the PORTABLE form (bodies
+            # inline, digest-checked on import), so a cold process can still deliver.
+            active = session or current_run_session()
+            snapshot = self.build_snapshot(definition, suspended, final_state, session).bind_values(
+                getattr(active, "values", None))
             assert_byte_safe(snapshot.model_dump(), mode="persist", path="durable_wait.snapshot")
-            snapshot_json = snapshot.model_dump_json()
+            snapshot_json = snapshot.to_json()
         occurrence = self.suspension_occurrence(final_state, suspended)
         expected_wait_id = self._wait_runtime.wait_id_for(run_id, suspended, occurrence)
         if snapshot.durable_wait_id != expected_wait_id:

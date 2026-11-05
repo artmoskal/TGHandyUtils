@@ -280,6 +280,23 @@ async def test_reminder_graph_threads_parsed_task_into_create():
 
 
 @pytest.mark.unit
+async def test_reminder_graph_fails_loudly_when_run_screenshot_is_gone():
+    """A run outliving its held screenshot must never create the task without it."""
+    task_svc = _FakeTaskSvc(ServiceResult.success_with_data("✅ created", {"add_actions": []}))
+
+    class _LosingParsing(_FakeParsing):
+        def parse_content_to_task(self, *args, **kwargs):
+            graph._screenshots.clear()  # e.g. a later durable configuration resumed elsewhere
+            return super().parse_content_to_task(*args, **kwargs)
+
+    graph = ReminderGenerationGraph(_LosingParsing({"title": "Call Bob"}), task_svc)
+    out = await graph.run(content="call bob", owner_id=7, screenshot_data={"file_id": "f1"})
+
+    assert task_svc.calls == []  # never created without the user's screenshot
+    assert out["create_result"] is None  # -> the processor's existing generic error reply
+
+
+@pytest.mark.unit
 async def test_reminder_graph_fallback_when_parse_returns_none():
     from datetime import datetime, timezone
 

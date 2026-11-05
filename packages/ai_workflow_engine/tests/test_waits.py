@@ -3,7 +3,7 @@
 import json as _json
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ai_workflow_engine import (
     DurableWaitPolicy,
@@ -602,7 +602,7 @@ async def test_local_wait_keeps_v08_suspend_resume_semantics():
         return Gate(status="answered", value=str(event))
 
     engine.register_capability("ask", ask)
-    engine.register_capability("finish", lambda ctx, p: {"answer": p.value})
+    engine.register_capability("finish", lambda ctx, p: {"answer": p.value}, input_model=Gate)  # S1: typed boundary
     engine.register_workflow(
         WorkflowBuilder("local_flow")
         .human("ask", wait_policy=LocalWaitPolicy())
@@ -616,7 +616,7 @@ async def test_local_wait_keeps_v08_suspend_resume_semantics():
 
     resumed = await engine.resume(first.snapshot, "blue")
     assert resumed.status == "completed"
-    assert resumed.output == {"answer": "blue"}
+    assert resumed.read_output() == {"answer": "blue"}
 
 
 def test_run_result_never_carries_both_public_wait_doors():
@@ -624,7 +624,7 @@ def test_run_result_never_carries_both_public_wait_doors():
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     snapshot = MachineSnapshot(
-        schema_version="v0.11",
+        schema_version="v0.13",
         workflow_id="w", suspended_node="ask", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
@@ -707,7 +707,7 @@ def test_run_result_wait_door_matrix_is_status_dependent_and_typed():
     from ai_workflow_engine.snapshot import MachineSnapshot
 
     snapshot = MachineSnapshot(
-        schema_version="v0.11",
+        schema_version="v0.13",
         workflow_id="w", suspended_node="ask", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "w", "objective": "t", "goal_id": "g-w"},
@@ -1532,7 +1532,7 @@ async def test_registration_mechanics_live_in_the_lifecycle_service():
     clock = _clock()
     runtime = DurableWaitRuntime(InMemoryWaitCoordinator(clock=clock), clock=clock)
     snapshot_json = MachineSnapshot(
-        schema_version="v0.11",
+        schema_version="v0.13",
         workflow_id="wf", suspended_node="gate", node_status={}, routes={},
         node_results=[], artifacts=[],
         goal={"workflow_type": "wf", "objective": "t", "goal_id": "g-wf"},
@@ -1564,7 +1564,7 @@ def _registration_request(**overrides):
         run_id="run-1", workflow_id="wf", definition_digest=_definition_digest(),
         suspended_node="gate", occurrence=0, policy=DurableWaitPolicy(timeout_s=60),
         snapshot_json=MachineSnapshot(
-            schema_version="v0.11",
+            schema_version="v0.13",
             workflow_id="wf", suspended_node="gate", node_status={}, routes={},
             node_results=[], artifacts=[],
             goal={"workflow_type": "wf", "objective": "t", "goal_id": "g-wf"},
@@ -1794,7 +1794,7 @@ def _delivery_engine(shared=None, *, clock=None, bundle_dir=None, gates=("gate",
 
     def finish(context, payload):
         return {
-            "answer": getattr(payload, "value", None),
+            "answer": payload.get("value") if isinstance(payload, dict) else getattr(payload, "value", None),
             "wait_idempotency": context.metadata.get("wait_idempotency"),
         }
 
@@ -1835,8 +1835,8 @@ async def test_signal_delivery_resumes_the_machine_and_terminalizes_the_wait():
 
     assert outcome.kind == "executed"
     assert outcome.run_result.status == "completed"
-    assert outcome.run_result.output["answer"] == "approved"
-    assert outcome.run_result.output["wait_idempotency"] == f"{wait_id}:evt-1", (
+    assert outcome.run_result.read_output()["answer"] == "approved"
+    assert outcome.run_result.read_output()["wait_idempotency"] == f"{wait_id}:evt-1", (
         "post-wait capabilities must see the stable wait/event idempotency context"
     )
     stored = await coordinator.get(wait_id)
@@ -1860,10 +1860,10 @@ async def test_timeout_delivery_takes_the_declared_transition_without_reentering
 
     assert outcome.kind == "executed"
     assert outcome.run_result.status == "completed"
-    assert outcome.run_result.output.get("escalated") is True, (
-        f"timeout must take the declared route: {outcome.run_result.output}"
+    assert outcome.run_result.read_output().get("escalated") is True, (
+        f"timeout must take the declared route: {outcome.run_result.read_output()}"
     )
-    assert outcome.run_result.output["wait_idempotency"] == f"{wait_id}:evt-t"
+    assert outcome.run_result.read_output()["wait_idempotency"] == f"{wait_id}:evt-t"
     stored = await coordinator.get(wait_id)
     assert stored.status == "completed" and stored.resolution_kind == "timeout"
     assert any(e.decision == "wait:timeout_route" for e in outcome.run_result.trace)
@@ -1991,9 +1991,22 @@ async def test_unpersistable_delivery_result_is_typed_retryable_and_not_terminal
     runtime = engine.executor.wait_runtime
     calls = []
 
+    from ai_workflow_engine.models import WorkflowTraceEvent
+    from ai_workflow_engine.run_values import RunValues, RunValuesBinding
+
     async def resumed(*args):
         calls.append("resume")
-        return WorkflowRunResult(workflow_id="durable_flow", output={"value": raw if len(calls) == 1 else "safe"})
+        if len(calls) == 1:
+            # S1: accepted values are admitted at publication, so raw bytes can still reach a
+            # result only through a free-form public field; the commit check must refuse them.
+            return WorkflowRunResult(workflow_id="durable_flow", trace=[
+                WorkflowTraceEvent(node="resume", metadata={"value": raw})])
+        owner = RunValues.memory(initial.wait_handle.run_id)
+        result = WorkflowRunResult(
+            workflow_id="durable_flow", output_ref=owner.publish({"value": "safe"}, node="resume", slot="output"),
+            values=RunValuesBinding(namespace=owner.namespace, incarnation=owner.incarnation))
+        result._values = owner
+        return result
 
     runtime._resume_port = resumed
     event = WaitEvent(kind="signal", event_id="byte-refusal", payload="yes")
@@ -2009,7 +2022,7 @@ async def test_unpersistable_delivery_result_is_typed_retryable_and_not_terminal
     # changed payload or automatic execution retry; the fixture returns safe JSON now.
     current[0] += timedelta(seconds=301)
     recovered = await engine.deliver_wait_event(initial.wait_handle, event)
-    assert recovered.kind == "executed" and recovered.run_result.output == {"value": "safe"}
+    assert recovered.kind == "executed" and recovered.run_result.read_output() == {"value": "safe"}
     duplicate = await engine.deliver_wait_event(initial.wait_handle, event)
     assert duplicate.run_result.model_dump(mode="json") == recovered.run_result.model_dump(mode="json")
     assert len(calls) == 2
@@ -2176,7 +2189,7 @@ async def test_changed_machine_is_refused_when_lease_expires_during_delivery(mon
     current["now"] += timedelta(seconds=301)
     recovered = await matching.deliver_wait_event(handle, event)
     assert recovered.kind == "executed" and recovered.run_result.status == "completed"
-    assert recovered.run_result.output["answer"] == "yes"
+    assert recovered.run_result.read_output()["answer"] == "yes"
     assert (await coordinator.get(handle.wait_id)).resume_attempts == 3
     assert dispatched == []
 
@@ -2628,7 +2641,7 @@ async def test_local_wait_snapshots_keep_the_public_resume_door():
         return Gate(status="pending") if event is None else Gate(status="answered", value=str(event))
 
     builder.register_capability("gate", gate)
-    builder.register_capability("finish", lambda ctx, p: {"answer": p.value})
+    builder.register_capability("finish", lambda ctx, p: {"answer": p.value}, input_model=Gate)  # S1: typed boundary
     builder.register_workflow(
         WorkflowBuilder("local_flow").human("gate", wait_policy=LocalWaitPolicy()).step("finish").build()
     )
@@ -2638,7 +2651,7 @@ async def test_local_wait_snapshots_keep_the_public_resume_door():
     assert first.status == "requires_user_input"
     assert first.snapshot is not None and first.snapshot.durable_wait_id is None
     resumed = await engine.resume(first.snapshot.to_json(), "direct")
-    assert resumed.status == "completed" and resumed.output["answer"] == "direct"
+    assert resumed.status == "completed" and resumed.read_output()["answer"] == "direct"
 
 
 async def test_wait_failures_without_continuation_are_observable_and_prunable(tmp_path):
@@ -2790,7 +2803,7 @@ def _budgeted_durable_engine(max_estimated_usd, outbox=None, crash_once=None, cl
             assert key, "post-wait side effects must see the stable idempotency key"
             outbox.setdefault(key, {"sends": 0})
             outbox[key]["sends"] += 1
-            outbox[key]["last_payload"] = getattr(payload, "value", None)
+            outbox[key]["last_payload"] = payload.get("value") if isinstance(payload, dict) else getattr(payload, "value", None)
         return {"delivered": True}
 
     builder.register_capability("spend_before", paid("spend_before"))
@@ -3360,7 +3373,7 @@ async def test_pricing_truth_survives_snapshot_resume_group_and_viewer(tmp_path)
         .register_capability("priced", priced("priced"))
         .register_capability("priced_after", priced("priced_after"))
         .register_capability("ask", ask)
-        .register_capability("finish", lambda _ctx, gate: {"answer": gate.value})
+        .register_capability("finish", lambda _ctx, gate: {"answer": gate.value}, input_model=Gate)  # S1: typed boundary
         .register_workflow(
             WorkflowBuilder("priced_resume")
             .step("priced")
@@ -3389,7 +3402,7 @@ async def test_pricing_truth_survives_snapshot_resume_group_and_viewer(tmp_path)
 
     resumed = await engine.resume(first.snapshot.to_json(), "approved")
     assert resumed.status == "completed"
-    assert resumed.output == {"answer": "approved"}
+    assert resumed.read_output() == {"answer": "approved"}
     assert len(resumed.usage.events) == 2
     assert {
         event.notional_pricing.catalog_version for event in resumed.usage.events
@@ -4133,7 +4146,7 @@ def _exposure_probe_engine(coordinator, clock):
 
     def finish(context, payload):
         calls["finish"] += 1
-        return {"answer": getattr(payload, "value", None)}
+        return {"answer": payload.get("value") if isinstance(payload, dict) else getattr(payload, "value", None)}
 
     def escalate(context, _payload):
         calls["escalate"] += 1
@@ -5540,3 +5553,534 @@ async def test_foreign_registration_under_same_id_is_not_ours_to_settle():
         "a registration this attempt did not commit is NEVER touched by compensation"
     )
     assert await coordinator.load_snapshot(wait_id) == '{"foreign": "snapshot"}'
+
+
+# ======================================================================================
+# S1 — reference-backed pause/delivery/results (agreed plan 58b7efa7 + fc53b39c + 0c90d0c3)
+# ======================================================================================
+
+_S1_BODY = "unselected-" + "x" * 200_000
+
+
+class _S1Gate(BaseModel):
+    status: str
+    value: str = ""
+    length: int = 0
+
+
+def _s1_store_engine(store, shared, body=_S1_BODY):
+    """big -> shrink -> gate (durable; timeout -> escalate) -> finish. Only the small shrink
+    output and the gate answer are ever SELECTED after the wait; big's body is retained history."""
+    from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
+
+    clock = _clock()
+    coordinator = InMemoryWaitCoordinator(clock=clock, shared_state=shared)
+
+    def big(_context, _payload):
+        return {"body": body}
+
+    def shrink(_context, payload):
+        return {"length": len(payload["body"])}
+
+    def gate(context, payload):
+        event = context.metadata.get("resume_event")
+        if event is None:
+            return _S1Gate(status="pending", length=payload["length"])
+        return _S1Gate(status="answered", value=str(event), length=payload["length"])
+
+    def finish(_context, payload):
+        return {"answer": payload.value, "length": payload.length}
+
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=clock).with_checkpoint_store(store)
+    for name, fn in (("big", big), ("shrink", shrink), ("gate", gate)):
+        builder.register_capability(name, fn)
+    # Declared typed boundary: finish receives the gate answer as _S1Gate on any engine version.
+    builder.register_capability("finish", finish, input_model=_S1Gate)
+    builder.register_capability("escalate", lambda _context, _payload: {"escalated": True})
+    # Canonical normal-successor shape (test_timeout_route_is_rendered_in_the_machine_diagram):
+    # finish is gate's fall-through successor; escalate, already a timeout target when appended,
+    # is the timeout-only landing pad and gets no fall-through edge.
+    definition = (
+        WorkflowBuilder("s1_durable").step("big").step("shrink")
+        .human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
+        .step("finish").step("escalate").build()
+    )
+    gate_routes = {(t.target, t.policy) for t in definition.outgoing("gate")}
+    assert gate_routes == {("finish", "always"), ("escalate", "on_timeout")}, gate_routes
+    builder.register_workflow(definition)
+    return builder.build(), coordinator
+
+
+def _s1_digest(value):
+    import hashlib
+
+    return hashlib.sha256(_json.dumps(value, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+async def test_s1_durable_registration_wire_is_compact_with_a_value_store(tmp_path):
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    engine, coordinator = _s1_store_engine(JsonlCheckpointStore(tmp_path / "progress.jsonl"), {})
+    first = await engine.run("s1_durable", {"seed": 1})
+    assert first.status == "requires_user_input"
+
+    wire = await coordinator.load_snapshot(first.wait_handle.wait_id)
+    assert _S1_BODY[:1000] not in wire  # retained bodies stay in the value store
+    assert len(wire) < 20_000, len(wire)  # metadata-sized, not body-sized
+
+
+async def test_s1_cold_delivery_never_decodes_an_unselected_body(tmp_path, monkeypatch):
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    shared = {}
+    engine, _coordinator = _s1_store_engine(JsonlCheckpointStore(tmp_path / "progress.jsonl"), shared)
+    first = await engine.run("s1_durable", {"seed": 1})
+    handle = first.wait_handle
+
+    loads = []
+    original = JsonlCheckpointStore.load_value
+
+    def counting(self, workflow_id, digest):
+        loads.append(digest)
+        return original(self, workflow_id, digest)
+
+    monkeypatch.setattr(JsonlCheckpointStore, "load_value", counting)
+    cold, _ = _s1_store_engine(JsonlCheckpointStore(tmp_path / "progress.jsonl"), shared)
+    outcome = await cold.deliver_wait_event(
+        handle, WaitEvent(kind="signal", event_id="s1-cold", payload="approved"))
+
+    assert outcome.kind == "executed", outcome
+    big = _s1_digest({"body": _S1_BODY})
+    assert big not in loads  # cold delivery itself: unselected history stays encoded
+    assert outcome.run_result.read_output() == {"answer": "approved", "length": len(_S1_BODY)}
+    assert big not in loads  # ...and the selected output read decodes only what it reads
+    assert loads  # the selected inputs were genuinely resolved through the store
+
+
+async def test_s1_bind_result_accepts_only_the_exact_committed_result(tmp_path):
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    shared = {}
+    store_path = tmp_path / "progress.jsonl"
+    engine, _coordinator = _s1_store_engine(JsonlCheckpointStore(store_path), shared)
+    first = await engine.run("s1_durable", {"seed": 1})
+    outcome = await engine.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="s1-bind", payload="approved"))
+    committed = outcome.run_result.model_dump(mode="json")
+
+    cold, _ = _s1_store_engine(JsonlCheckpointStore(store_path), shared)
+    bound = await cold.bind_result(committed)
+    assert bound.read("finish") == {"answer": "approved", "length": len(_S1_BODY)}
+    assert bound.read("big") == {"body": _S1_BODY}  # history is still selectable on demand
+
+    rows = committed["node_results"]
+    big_ref = next(row["output_ref"] for row in rows if row["node_id"] == "big")
+    substituted = _json.loads(_json.dumps(committed))
+    for row in substituted["node_results"]:
+        if row["node_id"] == "finish":
+            row["output_ref"] = big_ref  # a VALID ref of the same run, wrong association
+    with pytest.raises(ValueError, match="(?i)committed|binding|association"):
+        await cold.bind_result(substituted)
+
+    forged = _json.loads(_json.dumps(committed))
+    forged["status"] = "failed"
+    with pytest.raises(ValueError, match="(?i)committed|binding|association"):
+        await cold.bind_result(forged)
+
+
+async def test_s1_bind_result_pins_a_pause_to_its_registration(tmp_path):
+    """R1: a durable pause rebinds only exactly as registered. Its wait and registration ids
+    and record digest are not enough: the whole handle, error, workflow and the run value
+    binding must equal what the registration's own records vouch for."""
+    import re
+
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    shared = {}
+    store_path = tmp_path / "progress.jsonl"
+    engine, _coordinator = _s1_store_engine(JsonlCheckpointStore(store_path), shared)
+    paused = (await engine.run("s1_durable", {"seed": 1})).model_dump(mode="json")
+    # A second legitimate pause in the same store: same bodies, its own run namespace.
+    other = (await engine.run("s1_durable", {"seed": 2})).model_dump(mode="json")
+    assert paused["status"] == other["status"] == "requires_user_input"
+    assert paused["values"]["record"]["kind"] == "wait_registration"
+    assert paused["values"]["namespace"] != other["values"]["namespace"]
+
+    cold, _ = _s1_store_engine(JsonlCheckpointStore(store_path), shared)
+    bound = await cold.bind_result(paused)  # control: the exact registered pause binds
+    assert bound.read("shrink") == {"length": len(_S1_BODY)}
+    assert bound.wait_handle == WaitHandle.model_validate(paused["wait_handle"])
+    assert bound.values.namespace == paused["values"]["namespace"]
+    assert (await cold.bind_result(other)).read("shrink") == {"length": len(_S1_BODY)}
+
+    def handle(**fields):
+        return lambda data: data["wait_handle"].update(fields)
+
+    tampers = {
+        "error": lambda data: data.update(error="forged failure"),
+        "workflow_id": lambda data: data.update(workflow_id="another_workflow"),
+        "handle.run_id": handle(run_id=other["wait_handle"]["run_id"]),
+        "handle.workflow_id": handle(workflow_id="another_workflow"),
+        "handle.suspended_node": handle(suspended_node="big"),
+        "handle.deadline_at": handle(deadline_at="2031-01-01T00:00:00Z"),
+        "handle.status": handle(status="claimed"),
+        "values.namespace": lambda data: data["values"].update(
+            namespace=other["values"]["namespace"], incarnation=other["values"]["incarnation"]),
+    }
+    accepted = []
+    for name, edit in tampers.items():
+        data = _json.loads(_json.dumps(paused))
+        edit(data)  # wait_id, registration_id and the record digest stay intact
+        try:
+            await cold.bind_result(data)
+        except ValueError as exc:
+            assert re.search("(?i)committed|binding|association|registration", str(exc)), (name, exc)
+        else:
+            accepted.append(name)
+    assert accepted == [], f"tampered pause fields rebound: {accepted}"
+
+
+def _s1_event_engine(store, shared, calls, *, durable, echo=True):
+    """start -> gate (human; its handler MUTATES the resume event it receives) -> finish.
+    ``store`` None is a memory-only run; ``durable`` seals the pause to a wait coordinator;
+    ``echo`` False makes the gate only acknowledge, never echoing the answer in its output."""
+    from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
+
+    def gate(context, _payload):
+        calls.append("gate")
+        event = context.metadata.get("resume_event")
+        if event is None:
+            return _S1Gate(status="pending")
+        if not echo:
+            return _S1Gate(status="answered")
+        received = _json.dumps(event, sort_keys=True)
+        event["answer"] = "handler-local"  # a handler may freely mutate its private event
+        event["items"].append("handler-local")
+        return _S1Gate(status="answered", value=received)
+
+    builder = WorkflowEngineBuilder()
+    if store is not None:
+        builder.with_checkpoint_store(store)
+    if durable:
+        clock = _clock()
+        builder.with_wait_coordinator(InMemoryWaitCoordinator(clock=clock, shared_state=shared), clock=clock)
+    builder.register_capability("start", lambda _context, payload: {"seed": payload["seed"]})
+    builder.register_capability("gate", gate)
+    builder.register_capability("finish", lambda _context, payload: {"answer": payload.value}, input_model=_S1Gate)
+    builder.register_capability("escalate", lambda _context, _payload: {"escalated": True})
+    workflow = WorkflowBuilder("s1_event").step("start")
+    if durable:  # the same canonical shape as _s1_store_engine: escalate is the timeout-only pad
+        workflow = (workflow.human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
+                    .step("finish").step("escalate"))
+    else:
+        workflow = workflow.human("gate", wait_policy=LocalWaitPolicy()).step("finish")
+    builder.register_workflow(workflow.build())
+    return builder.build()
+
+
+@pytest.mark.parametrize("path", ["local", "durable", "unsupported"])
+async def test_s1_resume_event_is_published_before_the_handler_and_decoded_privately(tmp_path, path):
+    """S1-B1 (R2): a resume event from outside the run is admitted and published through the
+    run's value owner before the resumed node runs, and the handler receives a private decode.
+    Its mutation reaches neither the caller's object nor the claimed delivery identity, so the
+    durable commit succeeds and a cold duplicate returns it with no extra invocation. A local
+    event that is not an admissible value is refused before the handler runs."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    sent = {"answer": "approved", "items": [1, 2]}
+    original = _json.loads(_json.dumps(sent))
+    expected = {"answer": _json.dumps(original, sort_keys=True)}
+    calls = []
+    if path in ("local", "unsupported"):
+        local = _s1_event_engine(None, {}, calls, durable=False)
+        paused = await local.run("s1_event", {"seed": 1})
+        assert paused.status == "requires_user_input" and paused.wait_handle is None, paused
+        if path == "unsupported":
+            for unsupported in (("tuple", "event"), b"raw-bytes", object()):
+                with pytest.raises(ValueError, match="not an admitted value"):
+                    await local.resume(paused.snapshot, unsupported)
+            assert calls == ["gate"]  # only the pause: each refusal came before the handler
+            return
+        resumed = await local.resume(paused.snapshot, sent)
+        assert resumed.status == "completed", resumed
+        assert resumed.read_output() == expected  # the handler received the event as sent...
+        assert sent == original  # ...and its mutation never reached the caller's object
+        return
+
+    shared = {}
+    store_path = tmp_path / "progress.jsonl"
+    engine = _s1_event_engine(JsonlCheckpointStore(store_path), shared, calls, durable=True)
+    first = await engine.run("s1_event", {"seed": 1})
+    event = WaitEvent(kind="signal", event_id="s1-event", payload=sent)
+    outcome = await engine.deliver_wait_event(first.wait_handle, event)
+    assert outcome.kind == "executed" and outcome.run_result.status == "completed", outcome
+    assert outcome.run_result.read_output() == expected
+    assert sent == original and event.payload == original
+    assert calls == ["gate", "gate"]  # the pause, then exactly one resumed execution
+
+    cold = _s1_event_engine(JsonlCheckpointStore(store_path), shared, calls, durable=True)
+    duplicate = await cold.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="s1-event", payload=original))
+    assert duplicate.kind == "duplicate", duplicate
+    assert duplicate.run_result.read_output() == expected  # the committed result, rebound
+    assert calls == ["gate", "gate"]  # the committed duplicate executes nothing
+
+
+async def test_s1_earlier_results_bind_to_their_own_records_after_later_progress(tmp_path):
+    """Amendment 2 point 5: an earlier pause bound after the run moved on binds to its OWN
+    record and reads its own values, both for a durable pause (wait registration) and for a
+    store-backed local pause (manifest revision); the terminal manifest result binds as the
+    control. A memory-only result's JSON has no owner and is refused loudly."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    shared = {}
+    durable_path = tmp_path / "durable.jsonl"
+    engine, _coordinator = _s1_store_engine(JsonlCheckpointStore(durable_path), shared)
+    first = await engine.run("s1_durable", {"seed": 1})
+    paused = first.model_dump(mode="json")
+    delivered = await engine.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="s1-later", payload="approved"))
+    assert delivered.kind == "executed" and delivered.run_result.status == "completed", delivered
+    cold, _ = _s1_store_engine(JsonlCheckpointStore(durable_path), shared)
+    earlier = await cold.bind_result(paused)
+    assert earlier.status == "requires_user_input"
+    assert earlier.read("gate") == {"status": "pending", "value": "", "length": len(_S1_BODY)}
+    assert delivered.run_result.read("gate")["status"] == "answered"  # later progress differs
+
+    calls = []
+    local_path = tmp_path / "local.jsonl"
+    local = _s1_event_engine(JsonlCheckpointStore(local_path), {}, calls, durable=False)
+    start = await local.run("s1_event", {"seed": 1})
+    pause = start.model_dump(mode="json")
+    answer = {"answer": "go", "items": []}
+    expected_final = {"answer": _json.dumps(answer, sort_keys=True)}  # fixed before any handler runs
+    final = (await local.resume(start.snapshot, answer)).model_dump(mode="json")
+    assert pause["values"]["record"]["kind"] == final["values"]["record"]["kind"] == "manifest"
+    assert (pause["status"], final["status"]) == ("requires_user_input", "completed")
+    cold_local = _s1_event_engine(JsonlCheckpointStore(local_path), {}, calls, durable=False)
+    terminal = await cold_local.bind_result(final)  # control: the terminal revision binds
+    assert terminal.read_output() == expected_final
+    historical = await cold_local.bind_result(pause)  # its earlier revision, after later progress
+    assert historical.status == "requires_user_input"
+    assert historical.read("gate") == {"status": "pending", "value": "", "length": 0}
+    forged = _json.loads(_json.dumps(pause))
+    forged["status"] = "completed"
+    with pytest.raises(ValueError, match="(?i)committed|binding|association"):
+        await cold_local.bind_result(forged)
+
+    memory = _s1_event_engine(None, {}, calls, durable=False)
+    ownerless = (await memory.run("s1_event", {"seed": 1})).model_dump(mode="json")
+    assert ownerless["values"]["record"]["kind"] == "memory"
+    with pytest.raises(ValueError, match="memory-only"):
+        await memory.bind_result(ownerless)
+
+
+async def test_s1_return_association_binds_its_original_input_and_resume_event(tmp_path):
+    """S1-R1 (amendment 2 point 2): a return's association names the run's original input and
+    its node inputs, including the admitted resume event, even when the resumed node's output
+    does NOT echo the answer. A cold rebind (manifest revision, durable registration, delivery
+    commit), a portable local snapshot and a committed duplicate bind exactly those references;
+    an earlier return keeps its own membership after a later event and cannot claim it."""
+    import hashlib
+
+    from ai_workflow_engine import JsonlCheckpointStore
+    from ai_workflow_engine.run_values import ValueRef
+
+    def ref(value):
+        encoded = _json.dumps(value, separators=(",", ":"), allow_nan=False).encode()
+        return ValueRef(digest=hashlib.sha256(encoded).hexdigest(), size=len(encoded))
+
+    # The input differs from every node output, and the gate only acknowledges: neither
+    # accepted input can reach the association through an output that happens to equal it.
+    run_input, event = {"seed": 7, "note": "original"}, {"answer": "approved", "detail": [1, 2]}
+    input_ref, event_ref = ref(run_input), ref(event)
+    acknowledged = {"status": "answered", "value": "", "length": 0}
+
+    def named(result):
+        compact = _json.dumps(result.model_dump(mode="json", exclude={"values"}))
+        return [input_ref.digest in compact, event_ref.digest in compact]
+
+    calls = []
+    local_path = tmp_path / "local.jsonl"
+    local = _s1_event_engine(JsonlCheckpointStore(local_path), {}, calls, durable=False, echo=False)
+    start = await local.run("s1_event", run_input)
+    final = await local.resume(start.snapshot, event)
+    assert final.status == "completed" and final.read("gate") == acknowledged, final
+    assert named(final) == [True, True]
+    cold_local = _s1_event_engine(JsonlCheckpointStore(local_path), {}, calls, durable=False, echo=False)
+    bound = await cold_local.bind_result(final.model_dump(mode="json"))
+    assert bound._values.resolve(input_ref) == run_input and bound._values.resolve(event_ref) == event
+    swapped = final.model_dump(mode="json")
+    swapped["input_refs"]["node_events.gate"] = input_ref.model_dump()  # valid ref, wrong slot
+    with pytest.raises(ValueError, match="(?i)committed|binding|association"):
+        await cold_local.bind_result(swapped)
+
+    memory = _s1_event_engine(None, {}, calls, durable=False, echo=False)
+    pause = await memory.run("s1_event", run_input)
+    assert named(pause) == [True, False]
+    resumed = await _s1_event_engine(None, {}, calls, durable=False, echo=False).resume(
+        pause.snapshot.to_json(), event)  # the portable local form, in another engine
+    assert resumed.status == "completed" and named(resumed) == [True, True]
+    assert resumed._values.resolve(input_ref) == run_input
+
+    shared = {}
+    durable_path = tmp_path / "durable.jsonl"
+    engine = _s1_event_engine(JsonlCheckpointStore(durable_path), shared, calls, durable=True, echo=False)
+    first = await engine.run("s1_event", run_input)
+    paused = first.model_dump(mode="json")
+    assert named(first) == [True, False]  # the registered pause names its original input
+    outcome = await engine.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="s1-r1", payload=event))
+    assert outcome.kind == "executed" and outcome.run_result.status == "completed", outcome
+    assert named(outcome.run_result) == [True, True]
+    cold = _s1_event_engine(JsonlCheckpointStore(durable_path), shared, calls, durable=True, echo=False)
+    delivered = await cold.bind_result(outcome.run_result.model_dump(mode="json"))
+    assert delivered._values.resolve(input_ref) == run_input and delivered._values.resolve(event_ref) == event
+    duplicate = await cold.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="s1-r1", payload=event))
+    assert duplicate.kind == "duplicate" and duplicate.run_result._values.resolve(event_ref) == event
+    earlier = await cold.bind_result(paused)  # the earlier pause, bound after the later event
+    assert earlier._values.resolve(input_ref) == run_input
+    assert not earlier._values.is_member(event_ref)
+    claimed = _json.loads(_json.dumps(paused))
+    claimed["input_refs"]["node_events.gate"] = event_ref.model_dump()  # valid, NOT its member
+    with pytest.raises(ValueError, match="(?i)committed|binding|association|registration"):
+        await cold.bind_result(claimed)
+    assert calls == ["gate"] * 6  # three pauses, three resumed executions; the duplicate ran none
+
+
+async def test_s1_two_size_cold_lifecycle_selects_only_what_it_reads(tmp_path, monkeypatch):
+    """Agreed S1 proof, deterministic part: the same lifecycle at two retained-body sizes in a
+    cold engine (start -> step -> durable pause/save -> cold Continue -> new accepted result
+    -> compact result -> bound selected read). Unselected history is never decoded at either
+    size and the selected decode count does not depend on retained size; export_full is the
+    explicit full-cost read and is lossless."""
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    loads_by_size = {}
+    for label, body in (("small", "u" * 64 * 1024), ("large", "u" * 1024 * 1024)):
+        root = tmp_path / label
+        root.mkdir()
+        shared = {}
+        engine, _ = _s1_store_engine(JsonlCheckpointStore(root / "progress.jsonl"), shared, body=body)
+        first = await engine.run("s1_durable", {"seed": 1})
+        assert first.status == "requires_user_input"
+
+        loads = []
+        original = JsonlCheckpointStore.load_value
+
+        def counting(self, workflow_id, digest, _loads=loads, _original=original):
+            _loads.append(digest)
+            return _original(self, workflow_id, digest)
+
+        monkeypatch.setattr(JsonlCheckpointStore, "load_value", counting)
+        cold, _ = _s1_store_engine(JsonlCheckpointStore(root / "progress.jsonl"), shared, body=body)
+        outcome = await cold.deliver_wait_event(
+            first.wait_handle, WaitEvent(kind="signal", event_id=f"s1-{label}", payload="approved"))
+        assert outcome.kind == "executed", outcome
+        big_digest = _s1_digest({"body": body})
+        assert big_digest not in loads, f"{label}: cold delivery decoded unselected history"
+        delivery_loads = list(loads)
+        assert outcome.run_result.read_output() == {"answer": "approved", "length": len(body)}
+        assert big_digest not in loads, f"{label}: unselected history was decoded"
+        loads_by_size[label] = (len(delivery_loads), len(loads))
+
+        exported = outcome.run_result.export_full()
+        assert [row["node_id"] for row in exported["node_results"]] == [
+            row.node_id for row in outcome.run_result.node_results]
+        big_rows = [row for row in exported["node_results"] if row["node_id"] == "big"]
+        assert big_rows and big_rows[-1]["output"] == {"body": body}  # explicit export is lossless
+        assert big_digest in loads  # ...and is the one place that pays for the retained body
+        monkeypatch.setattr(JsonlCheckpointStore, "load_value", original)
+
+    assert loads_by_size["small"] == loads_by_size["large"], loads_by_size
+
+
+
+def _s1_slope_engine(store, count, shared):
+    """seed -> fanout of ``count`` items (each output a DISTINCT 4 KiB body) -> durable gate.
+    With a value store the fanout is item-GATED and records native per-item acceptance progress;
+    an item gate requires a configured CheckpointStore, so the memory-only run fans out ungated."""
+    from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
+    from ai_workflow_engine.models import CapabilitySpec
+
+    clock = _clock()
+    builder = WorkflowEngineBuilder().with_wait_coordinator(
+        InMemoryWaitCoordinator(clock=clock, shared_state=shared), clock=clock)
+    if store is not None:
+        builder.with_checkpoint_store(store)
+
+    def gate(context, _payload):
+        event = context.metadata.get("resume_event")
+        return _S1Gate(status="pending") if event is None else _S1Gate(status="answered", value=str(event))
+
+    handlers = {
+        "seed": lambda _c, _p: {"items": [f"item-{index:04d}" for index in range(count)]},
+        "work": lambda _c, item: {"item": item, "body": item * 455},  # 4095 B, distinct per item
+        "accept": lambda _c, _p: "accept",
+        "gate": gate,
+        "escalate": lambda _c, _p: {"escalated": True},
+    }
+    for name, handler in handlers.items():
+        builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    builder.register_workflow(
+        WorkflowBuilder("s1_slope").step("seed")
+        .fanout("units", capability="work", item_gate="accept" if store is not None else None,
+                items_key="seed.items", max_parallel=1)
+        .human("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="escalate")
+        .step("escalate").build()
+    )
+    return builder.build()
+
+
+async def test_s1_r3_live_metadata_slope_and_memory_only_retention(tmp_path, record_property):
+    """Agreed R3 reporting items (amendment 1 fc53b39c), apart from the bound cold-phase proof.
+
+    Live metadata slope: with N accepted fanout items at two values, the durable manifest and the
+    registered compact control state grow per accepted item by METADATA (a reference plus its
+    acceptance facts), never by the item's body. Memory-only encoded retention: a run with no
+    value store holds, by design, exactly one encoding per distinct accepted value in memory;
+    durable cold residency holds none and is reported apart."""
+    import json as _jsonlib
+
+    from ai_workflow_engine import JsonlCheckpointStore
+
+    item_body = len(("item-0000" * 455).encode())
+    measured = {}
+    for count in (8, 32):
+        shared = {}
+        store = JsonlCheckpointStore(tmp_path / f"slope-{count}.jsonl")
+        paused = await _s1_slope_engine(store, count, shared).run("s1_slope", {"count": count})
+        assert paused.status == "requires_user_input", paused
+        run_id = paused.wait_handle.run_id
+        manifest = store.latest(run_id)
+        accepted = manifest.data["fanout_progress"]["units"]["accepted"]
+        assert len(accepted) == count and all(set(row["output_ref"]) == {"digest", "size"} for row in accepted.values())
+        from ai_workflow_engine import InMemoryWaitCoordinator
+
+        wire = await InMemoryWaitCoordinator(clock=_clock(), shared_state=shared).load_snapshot(
+            paused.wait_handle.wait_id)
+        measured[count] = {
+            "manifest_bytes": len(_jsonlib.dumps(manifest.model_dump(mode="json")).encode()),
+            "control_state_bytes": len(wire.encode()),
+        }
+    slope = {key: (measured[32][key] - measured[8][key]) / 24 for key in ("manifest_bytes", "control_state_bytes")}
+    # Memory-only owner: the same workflow with no value store holds its encodings in memory.
+    memory = await _s1_slope_engine(None, 8, {}).run("s1_slope", {"count": 8})
+    assert memory.status == "requires_user_input", (memory.status, memory.error)
+    owner = memory._values
+    assert owner is not None, "a compact result holds its run's value owner (plan draft4 2f)"
+    held = {digest: len(encoded) for (namespace, digest), encoded in owner.store._values.items()
+            if namespace == owner.namespace}
+    report = {"item_body_bytes": item_body, "measured": measured, "per_item_slope": slope,
+              "memory_only": {"durable": owner.durable, "distinct_values": len(held),
+                              "encoded_bytes_held": sum(held.values())}}
+    record_property("s1_r3_slope_and_retention", _jsonlib.dumps(report, sort_keys=True))
+    # Per-item acceptance lives in the manifest's fanout progress (a reference plus facts); the
+    # registered control state carries node-level references only, so its slope may be zero.
+    assert slope["manifest_bytes"] > 0, report
+    for key, per_item in slope.items():
+        assert 0 <= per_item < item_body, (key, report)  # metadata-sized: never the item body
+    assert owner.durable is False
+    assert held == {digest: size for digest, size in owner._members.items()}, report  # one encoding each
+    assert sum(held.values()) >= 8 * item_body, report  # the memory-only bodies really are held

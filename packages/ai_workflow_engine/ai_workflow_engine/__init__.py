@@ -7,7 +7,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.12.18"
+__version__ = "0.13.0"
 
 
 # F-C1 (typed public surface): the SAME export map, statically visible. Type checkers
@@ -95,9 +95,15 @@ if TYPE_CHECKING:
         format_trace_events,
         gather_capabilities,
     )
+    from ai_workflow_engine.run_values import (
+        CommittedRecordRef,
+        RunValuesBinding,
+        ValueAdmissionError,
+        ValueReferenceError,
+        ValueRef,
+    )
     from ai_workflow_engine.executor import (
         CapabilityBindingError,
-        NodeExecutionState,
         NodeResult,
         UnsupportedNodeError,
         WorkflowExecutor,
@@ -340,8 +346,12 @@ _EXPORTS: dict[str, tuple[str, str]] = {
         "NormalizedTokenUsage",
     ),
     "NodeExecutionServices": ("ai_workflow_engine.node_services", "NodeExecutionServices"),
-    "NodeExecutionState": ("ai_workflow_engine.executor", "NodeExecutionState"),
     "NodeResult": ("ai_workflow_engine.executor", "NodeResult"),
+    "ValueRef": ("ai_workflow_engine.run_values", "ValueRef"),
+    "RunValuesBinding": ("ai_workflow_engine.run_values", "RunValuesBinding"),
+    "CommittedRecordRef": ("ai_workflow_engine.run_values", "CommittedRecordRef"),
+    "ValueAdmissionError": ("ai_workflow_engine.run_values", "ValueAdmissionError"),
+    "ValueReferenceError": ("ai_workflow_engine.run_values", "ValueReferenceError"),
     "NodeSchedulingServices": ("ai_workflow_engine.node_services", "NodeSchedulingServices"),
     "ObservationConfig": ("ai_workflow_engine.config_loader", "ObservationConfig"),
     "HydratedObservationDetail": (
@@ -547,9 +557,13 @@ __all__ = [
     "WorkflowNode",
     "WorkflowValidationError",
     "CapabilityBindingError",
-    "NodeExecutionState",
     "NodeExecutionServices",
     "NodeResult",
+    "ValueRef",
+    "RunValuesBinding",
+    "CommittedRecordRef",
+    "ValueAdmissionError",
+    "ValueReferenceError",
     "NodeSchedulingServices",
     "UnsupportedNodeError",
     "WorkflowExecutor",

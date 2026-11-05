@@ -35,8 +35,9 @@ async def main() -> None:
         "normalize_text", NormalizeInput(text="too   many spaces")
     )
     assert result.status == "completed"
-    assert result.output == NormalizeOutput(normalized="too many spaces")
-    print(result.output.model_dump_json())
+    # Accepted values are JSON data; a declared model reads them back typed.
+    assert result.read_output(model=NormalizeOutput) == NormalizeOutput(normalized="too many spaces")
+    print(result.read_output(model=NormalizeOutput).model_dump_json())
 
 
 if __name__ == "__main__":

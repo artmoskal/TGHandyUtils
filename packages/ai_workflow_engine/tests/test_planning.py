@@ -87,17 +87,18 @@ async def test_planner_executes_tasks_with_partial_failure_isolation_and_trace()
     result = await engine.run("planned", {})
 
     assert result.status == "partial"
-    assert isinstance(result.output, PlanArtifact)
-    assert [(task.task_id, task.status) for task in result.output.tasks] == [
+    assert isinstance(result.read_output(), dict)  # accepted values are JSON data
+    assert isinstance(result.read_output(model=PlanArtifact), PlanArtifact)
+    assert [(task.task_id, task.status) for task in result.read_output(model=PlanArtifact).tasks] == [
         ("extract", "done"),
         ("bad", "failed"),
         ("render", "done"),
     ]
-    assert result.output.tasks[0].output_ref == "make_plan.extract"
+    assert result.read_output(model=PlanArtifact).tasks[0].output_ref == "make_plan.extract"
     assert result.node("make_plan").status == "partial"
     assert any(event.decision == "plan:task_started" for event in result.trace)
     assert any(event.decision == "plan:task_failed" and event.metadata["task_id"] == "bad" for event in result.trace)
-    assert result.output.model_dump_json()
+    assert result.read_output(model=PlanArtifact).model_dump_json()
 
 
 async def test_planner_records_planner_output_detail_when_enabled():
@@ -341,8 +342,8 @@ async def test_evaluator_can_boundedly_replan_without_rerunning_done_tasks():
 
     assert result.status == "completed"
     assert calls == {"planner": 2, "a": 1, "b": 1}
-    assert result.output.revision == 1
-    assert [(task.task_id, task.status) for task in result.output.tasks] == [
+    assert result.read_output(model=PlanArtifact).revision == 1
+    assert [(task.task_id, task.status) for task in result.read_output(model=PlanArtifact).tasks] == [
         ("a", "done"),
         ("b", "done"),
     ]
@@ -416,11 +417,11 @@ async def test_planner_can_resume_from_checkpoint_safe_plan_artifact_payload():
 
     assert result.status == "completed"
     assert planner_calls["count"] == 0
-    assert [(task.task_id, task.status) for task in result.output.tasks] == [
+    assert [(task.task_id, task.status) for task in result.read_output(model=PlanArtifact).tasks] == [
         ("done", "done"),
         ("pending", "done"),
     ]
-    assert result.output.tasks[1].output_ref == "make_plan.pending"
+    assert result.read_output(model=PlanArtifact).tasks[1].output_ref == "make_plan.pending"
 
 
 async def test_planned_metered_task_uses_shared_run_budget_cap():
@@ -455,5 +456,5 @@ async def test_planned_metered_task_uses_shared_run_budget_cap():
 
     assert result.status == "failed"
     assert calls["paid"] == 0
-    assert result.output.tasks[0].status == "failed"
+    assert result.read_output(model=PlanArtifact).tasks[0].status == "failed"
     assert "budget_exhausted" in (result.error or "")

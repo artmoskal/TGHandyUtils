@@ -18,13 +18,16 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
 
     async def fanout_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        items = _resolve_items(state, node)
+        items, items_ref = _resolve_items(services, state, node)
         if not isinstance(items, list):
             failed = CapabilityResult(
                 status="failed",
                 error=f"fanout '{node.id}' items source '{node.fan_items_key}' is not a list",
             )
-            return services.record(state, node, failed, attempts=1, input_payload=items)
+            return services.record(
+                state, node, failed, attempts=1,
+                input_ref=items_ref if items_ref is not None else services.publish(node, items, slot="input"),
+            )
 
         if node.max_items is not None and len(items) > node.max_items:
             # Declared structural bound (required on AI-authored fanout): refuse loudly,
@@ -36,7 +39,9 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
                     f"max_items={node.max_items} — refusing to truncate"
                 ),
             )
-            return services.record(state, node, failed, attempts=1, input_payload=len(items))
+            return services.record(
+                state, node, failed, attempts=1, input_ref=services.publish(node, len(items), slot="input"),
+            )
 
         # R2: distinguish None (not set → profile bound) from a configured value — no falsy
         # `or` fallback may rewrite an explicit setting; the default comes from the MODEL.
@@ -46,6 +51,9 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
             limit = context.limits.max_parallel_children
         else:
             limit = _DEFAULT_LIMITS.max_parallel_children
+        # R2: the accepted input is published BEFORE any item handler can mutate its item.
+        if items_ref is None:
+            items_ref = services.publish(node, items, slot="input")
         calls = [CapabilityCall(item_capability, item) for item in items]
 
         results = await services.gather_bound(
@@ -85,7 +93,7 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
                 "failed": len(failures),
             },
         )
-        update = services.record(state, node, combined, attempts=1, input_payload=items)
+        update = services.record(state, node, combined, attempts=1, input_ref=items_ref)
         if node.item_gate:
             update["fanout_progress"] = state["fanout_progress"]
         services.runtime.trace_sink.record(
@@ -105,15 +113,20 @@ def build_fanout_node(services, definition: WorkflowDefinition, node: WorkflowNo
 
     return fanout_fn
 
-def _resolve_items(state: Dict[str, Any], node: WorkflowNode) -> Any:
+def _resolve_items(services, state: Dict[str, Any], node: WorkflowNode) -> tuple[Any, Any]:
+    """Resolve the declared item source privately. Returns the items and, when they ARE a
+    whole accepted value, its reference (a derived sub-path has none until published)."""
+
     key = node.fan_items_key
     if not key:
-        return state.get(RUNNING_PAYLOAD)
+        ref = state.get(RUNNING_PAYLOAD)
+        return services.resolve(ref), ref
     parts = key.split(".")
     head = parts[0]
-    value = state.get(RUNNING_PAYLOAD) if head == "payload" else state.get("node_outputs", {}).get(head)
+    ref = state.get(RUNNING_PAYLOAD) if head == "payload" else state.get("node_outputs", {}).get(head)
+    value = services.resolve(ref)
     for attr in parts[1:]:
         if value is None:
             break
         value = value.get(attr) if isinstance(value, dict) else getattr(value, attr, None)
-    return value
+    return value, (ref if len(parts) == 1 else None)

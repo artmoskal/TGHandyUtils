@@ -61,7 +61,7 @@ class SummaryPack:
 async def run_toy_summary(text: str):
     engine = WorkflowEngineBuilder().register_pack(SummaryPack()).build()
     result = await engine.run("toy_summary", ToySummaryInput(text=text))
-    return result.output, engine.trace_sink
+    return result.read_output(model=ToySummaryOutput), engine.trace_sink
 
 
 # ======================================================================================
@@ -157,7 +157,9 @@ class CalendarPack:
             "draft_calendar", _draft_calendar, kind="deterministic",
             input_model=CalendarBuilderInput, output_model=CalendarWork,
         )
-        builder.register_capability("evaluate_calendar", _evaluate_calendar, kind="deterministic")
+        builder.register_capability(
+            "evaluate_calendar", _evaluate_calendar, kind="deterministic", input_model=CalendarWork,
+        )
         builder.register_capability(
             "repair_calendar", _repair_calendar, kind="deterministic",
             input_model=CalendarWork, output_model=CalendarWork,
@@ -181,7 +183,7 @@ async def run_toy_calendar_builder(payload: CalendarBuilderInput):
             "focus_projects": payload.focus_projects,
         },
     )
-    work: CalendarWork = result.output
+    work = result.read_output(model=CalendarWork)
     gate = result.node("evaluate_calendar")
     retraced = bool(gate and gate.fallback_reason)
     return work.plan, engine.trace_sink, retraced
@@ -256,6 +258,8 @@ def _run_site_scenario(_context, payload: SiteScenarioInput) -> SiteScenarioResu
 
 
 def _write_audit_report(_context, results: list) -> SiteAuditReport:
+    # A fanout gathers accepted JSON data; restore the declared scenario result type here.
+    results = [SiteScenarioResult.model_validate(result) for result in results]
     # Adjudicate grounded findings, then perform the external write (engine-gated side effect).
     url = results[0].url if results else ""
     evidence_ids = {ev.ref_id for r in results for ev in r.evidence_refs}
@@ -297,7 +301,7 @@ class SiteAuditPack:
 async def run_toy_site_audit_pilot(payload: SiteAuditInput):
     engine = WorkflowEngineBuilder().register_pack(SiteAuditPack()).build()
     result = await engine.run("site_audit", payload)
-    return result.output, engine.trace_sink
+    return result.read_output(model=SiteAuditReport), engine.trace_sink
 
 
 # ======================================================================================
@@ -381,8 +385,8 @@ class InventoryPack:
 async def run_toy_inventory_pilot(payload: InventoryPilotInput):
     engine = WorkflowEngineBuilder().register_pack(InventoryPack()).build()
     result = await engine.run("inventory_observation", payload)
-    work: InventoryWork = result.node("dedupe_inventory_observations").output
-    write: ExternalWriteResult = result.output
+    work = result.read("dedupe_inventory_observations", model=InventoryWork)
+    write = result.read_output(model=ExternalWriteResult)
     return (
         InventoryPilotResult(
             observations=work.observations,
@@ -428,7 +432,7 @@ def _render_visual_card(_context, plan: CardPlan) -> GeneratedCard:
 class CardGenerationPack:
     def register(self, builder) -> None:
         builder.register_capability("plan_card", _plan_card, kind="llm", output_model=CardPlan)
-        builder.register_capability("route_card_kind", _route_card_kind, kind="deterministic", output_model=BranchDecision)
+        builder.register_capability("route_card_kind", _route_card_kind, kind="deterministic", input_model=CardPlan, output_model=BranchDecision)
         builder.register_capability("render_text_card", _render_text_card, kind="llm", input_model=CardPlan, output_model=GeneratedCard)
         builder.register_capability("render_visual_card", _render_visual_card, kind="media", input_model=CardPlan, output_model=GeneratedCard)
         builder.register_workflow(
@@ -444,7 +448,7 @@ class CardGenerationPack:
 async def run_toy_card_generation(text: str):
     engine = WorkflowEngineBuilder().register_pack(CardGenerationPack()).build()
     result = await engine.run("card_generation", text)
-    return result.output, engine.trace_sink
+    return result.read_output(model=GeneratedCard), engine.trace_sink
 
 
 # ======================================================================================

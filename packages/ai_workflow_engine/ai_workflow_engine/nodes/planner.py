@@ -21,10 +21,14 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
 
     async def planner_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        payload = services.node_input(state, node)
+        selected = services.select_input(state, node)
+        payload = selected.value
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
 
-        frozen_plan = services.native_plan(definition, node, context, state, payload) if node.item_gate else None
+        frozen_plan = (
+            services.native_plan(definition, node, context, state, payload, input_ref=selected.ref)
+            if node.item_gate else None
+        )
         resume_plan = frozen_plan or _coerce_plan_artifact(payload)
         if resume_plan is None:
             planner_result = await services.invoke_bound(
@@ -36,7 +40,7 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                     node,
                     planner_result,
                     attempts=attempt,
-                    input_payload=payload,
+                    input_ref=selected.ref,
                     force_status="failed",
                     error=planner_result.error or "planner failed",
                 )
@@ -51,9 +55,9 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                     error=error,
                 )
                 return services.record(
-                    state, node, failed, attempts=attempt, input_payload=payload
+                    state, node, failed, attempts=attempt, input_ref=selected.ref
                 )
-            prior_plan = _coerce_plan_artifact(state.get("plan_artifact"))
+            prior_plan = _coerce_plan_artifact(services.resolve(state.get("plan_artifact")))
             if prior_plan is not None:
                 plan = _merge_replanned_plan(prior_plan, plan)
         else:
@@ -75,15 +79,18 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             )
             failed = CapabilityResult(status="failed", output=plan, error=error)
             update = services.record(
-                state, node, failed, attempts=attempt, input_payload=payload
+                state, node, failed, attempts=attempt, input_ref=selected.ref
             )
-            update["plan_artifact"] = plan
+            update["plan_artifact"] = update[RUNNING_PAYLOAD]  # the plan, already published
             return update
 
         if node.item_gate:
             if frozen_plan is None:
-                plan = services.native_plan(definition, node, context, state, payload, plan=plan)
-            state["plan_artifact"] = plan
+                plan = services.native_plan(
+                    definition, node, context, state, payload, input_ref=selected.ref, plan=plan)
+            # The live state keeps the plan as an accepted reference; execution below uses the
+            # explicit ``plan`` object, never a decode per task.
+            state["plan_artifact"] = services.publish(node, plan, slot="plan_artifact")
             executed_plan, task_outputs, task_artifacts, task_failures = await _execute_gated_plan(
                 services, definition=definition, node=node, plan=plan, context=context, state=state,
             )
@@ -123,17 +130,18 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
             node,
             result,
             attempts=attempt,
-            input_payload=payload,
+            input_ref=selected.ref,
             force_status="failed" if status == "failed" else status,
             error=result.error if status == "failed" else None,
         )
         node_outputs = {**update.get("node_outputs", {})}
-        node_outputs.update(task_outputs)
+        for key, value in task_outputs.items():
+            node_outputs[key] = services.publish(node, value, slot=f"task_outputs.{key}")
         update["node_outputs"] = node_outputs
-        update["plan_artifact"] = executed_plan
+        # record() published the executed plan as this visit's output (and running payload).
+        update["plan_artifact"] = update[RUNNING_PAYLOAD]
         if node.item_gate:
             update["fanout_progress"] = state["fanout_progress"]
-        update[RUNNING_PAYLOAD] = executed_plan
         return update
 
     return planner_fn

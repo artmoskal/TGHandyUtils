@@ -134,15 +134,15 @@ class CapturingRunner:
         self.goal = goal
         self.recursion_fallback = recursion_fallback
         # The engine executor reads the final workflow state from the runner result; the running
-        # workflow payload (the merged Anki state) lives under the "payload" key.
-        return {
-            "payload": {
-                "rendered": RenderedCardSet(
-                    cards=[AnkiCard(type="basic", question="Q", answer="A")],
-                    image_asset_plan=ImageAssetPlan(image_role="ignore_media"),
-                )
-            }
+        # workflow payload (the merged Anki state) lives under the "payload" key. S1: it is an
+        # accepted reference, published once through the run session's value owner.
+        state = {
+            "rendered": RenderedCardSet(
+                cards=[AnkiCard(type="basic", question="Q", answer="A")],
+                image_asset_plan=ImageAssetPlan(image_role="ignore_media"),
+            )
         }
+        return {"payload": session.values.publish(state, node="capturing_runner", slot="output")}
 
 
 class FailingRunner:
@@ -1695,6 +1695,40 @@ async def test_graph_uses_uploaded_image_as_generation_reference(tmp_path):
     assert rendered.image_asset_plan.image_role == "use_as_reference"
     assert generator.requests[0].reference_image_paths
     assert rendered.generated_media[0].metadata["reference_image_count"] == "1"
+
+
+@pytest.mark.unit
+async def test_graph_fails_loudly_when_run_image_bytes_are_gone(tmp_path):
+    """A run outliving its held upload must never generate silently without the reference."""
+    svc = Mock()
+    svc.extract_cards.return_value = [AnkiCard(question="What is shown?", answer="A valve")]
+    generator = FakeImageGenerator()
+    source = build_content_source(
+        [("U", "[i ref] valve diagram", {"image_data": b"img", "file_id": "f1"})],
+        user_id=10,
+        owner_name="U",
+    )
+    graph = AnkiGenerationGraph(
+        svc,
+        image_generator=generator,
+        enable_image_generation=True,
+        generated_media_root=str(tmp_path),
+    )
+
+    class _LosingUploads(dict):
+        """The run's held upload is gone by the time a node reads it (e.g. a later durable
+        configuration resumed in another process)."""
+
+        def __setitem__(self, key, value):
+            pass
+
+    graph._run_image_bytes = _LosingUploads()
+    rendered = await graph.run(source)
+
+    assert generator.requests == []  # never generated without the user's reference image
+    failures = [event for event in graph.last_run_state["trace"] if event.node == "generate_image"]
+    assert failures and "no longer held" in failures[-1].error
+    assert rendered.fallback_used is True  # the existing node-failure policy, now with a reason
 
 
 @pytest.mark.unit

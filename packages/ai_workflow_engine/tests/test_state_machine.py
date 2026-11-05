@@ -165,7 +165,8 @@ def _clarify_engine():
 
     builder.register_capability("a", cap_a, kind="tool")
     builder.register_capability("ask", ask, kind="deterministic")
-    builder.register_capability("b", cap_b, kind="deterministic")
+    # S1: b consumes the clarification as its declared type (accepted values are JSON data).
+    builder.register_capability("b", cap_b, kind="deterministic", input_model=ClarificationOut)
     builder.register_workflow(WorkflowBuilder("clarify_machine").step("a").human("ask", wait_policy=LocalWaitPolicy()).step("b").build())
     return builder.build(), calls
 
@@ -247,7 +248,7 @@ def _agent_memory_replay_engine(
         return {"resumed": True, "answer": answer}
 
     builder.register_capability("ask", ask, kind="deterministic")
-    builder.register_capability("finish", finish, kind="deterministic")
+    builder.register_capability("finish", finish, kind="deterministic", input_model=ClarificationOut)
     builder.register_workflow(
         WorkflowBuilder("agent_memory_replay")
         .step("agent", capability="agent_memory_probe")
@@ -285,7 +286,7 @@ async def test_resume_continues_without_reexecuting_completed_nodes():
     resumed = await engine.resume(first.snapshot, {"answer": "blue"})
 
     assert resumed.status == "completed"
-    assert resumed.output == {"done": True, "answer": {"answer": "blue"}}
+    assert resumed.read_output() == {"done": True, "answer": {"answer": "blue"}}
     assert calls["a"] == 1  # upstream ran exactly once across BOTH halves
     assert calls["b"] == 1
     assert calls["ask"] == 2  # pending once, answered once
@@ -333,8 +334,10 @@ async def test_memory_projection_is_input_only_for_snapshot_replay_determinism()
     blob = first.snapshot.to_json()
     assert "memory://frame-1" in blob
     assert "raw-image-bytes" not in blob
-    recorded = MachineSnapshot.model_validate_json(blob)
-    recorded_agent = recorded.node_outputs["agent"]
+    from ai_workflow_engine.snapshot import load_machine_snapshot
+
+    recorded = load_machine_snapshot(blob)  # S1: the portable form carries the accepted bodies
+    recorded_agent = recorded.values_owner.resolve(recorded.node_outputs["agent"])
     assert recorded_agent["steps"][0]["output"]["uri"] == "memory://frame-1"
 
     fresh_calls = {"screenshots": 0, "loads": 0, "ask": 0, "finish": 0}
@@ -343,7 +346,7 @@ async def test_memory_projection_is_input_only_for_snapshot_replay_determinism()
     resumed = await fresh_engine.resume(blob, {"answer": "blue"})
 
     assert resumed.status == "completed"
-    assert resumed.output == {"resumed": True, "answer": {"answer": "blue"}}
+    assert resumed.read_output() == {"resumed": True, "answer": {"answer": "blue"}}
     assert fresh_client.requests == []
     assert fresh_calls == {"screenshots": 0, "loads": 0, "ask": 1, "finish": 1}
     assert any(e.decision == "machine:fastforward" and e.node == "agent" for e in resumed.trace)
@@ -631,7 +634,8 @@ def test_machine_snapshot_rejects_non_current_schemas_loudly():
         run_context={"workflow_id": "r", "workflow_type": "w", "goal_id": "g-1"},
     )
     snap = MachineSnapshot(**current)
-    assert MachineSnapshot.model_validate_json(snap.to_json()).schema_version == SNAPSHOT_SCHEMA_VERSION
+    # The model's own (compact) JSON; ``to_json()`` is the portable envelope with bodies.
+    assert MachineSnapshot.model_validate_json(snap.model_dump_json()).schema_version == SNAPSHOT_SCHEMA_VERSION
 
     old_style = {k: v for k, v in current.items() if k != "schema_version"}
     with _pytest.raises(_VE, match="unsupported machine-snapshot schema"):
@@ -677,7 +681,9 @@ def test_machine_snapshot_rejects_non_current_schemas_loudly():
     schema = MachineSnapshot.model_json_schema()
     assert schema.get("additionalProperties") is False
     version_schema = schema["properties"]["schema_version"]
-    assert version_schema.get("const") == "v0.11" or version_schema.get("enum") == ["v0.11"]
+    # S1 (plan draft4 2e, ledgered): the snapshot schema moved to v0.13 (reference slots).
+    assert SNAPSHOT_SCHEMA_VERSION == "v0.13"
+    assert version_schema.get("const") == SNAPSHOT_SCHEMA_VERSION or version_schema.get("enum") == [SNAPSHOT_SCHEMA_VERSION]
     for field, model_name in (("goal", "WorkflowGoal"), ("run_context", "WorkflowRunContext")):
         ref = schema["properties"][field].get("$ref", "")
         assert model_name in ref, f"{field} must be the typed model, got {schema['properties'][field]}"
@@ -736,7 +742,7 @@ def test_snapshot_identity_invariant_is_representation_independent():
     good_rc = WorkflowRunContext(workflow_id="r", workflow_type="w", goal_id="g-1")
 
     ok = MachineSnapshot(
-        schema_version="v0.11", workflow_id="w", suspended_node="n",
+        schema_version="v0.13", workflow_id="w", suspended_node="n",
         goal=goal, run_context=good_rc,
     )
     assert ok.goal.goal_id == "g-1"
@@ -744,28 +750,28 @@ def test_snapshot_identity_invariant_is_representation_independent():
     # typed mismatch
     with _pytest.raises(_VE, match="conflicting identities"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal=goal,
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="w", goal_id="OTHER"),
         )
     # typed missing run-context goal id
     with _pytest.raises(_VE, match="run_context.goal_id is missing"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal=goal,
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="w"),
         )
     # typed workflow_type conflict
     with _pytest.raises(_VE, match="conflicting workflow_type"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal=goal,
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="zzz", goal_id="g-1"),
         )
     # mixed dict/model mismatch
     with _pytest.raises(_VE, match="conflicting identities"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal={"workflow_type": "w", "objective": "o", "goal_id": "g-1"},
             run_context=WorkflowRunContext(workflow_id="r", workflow_type="w", goal_id="OTHER"),
         )
@@ -824,21 +830,248 @@ def test_mixed_representation_identity_gets_full_decode_rules():
     # raw goal with unknown key + typed run_context
     with _pytest.raises(_VE, match="unknown goal fields"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal={"workflow_type": "w", "objective": "o", "goal_id": "g-1", "smuggled": 1},
             run_context=typed_rc,
         )
     # typed goal + raw run_context with unknown key
     with _pytest.raises(_VE, match="unknown run_context fields"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal=typed_goal,
             run_context={"workflow_id": "r", "workflow_type": "w", "goal_id": "g-1", "extra": 2},
         )
     # mixed with a missing raw ID: the dict side's no-minting rule fires
     with _pytest.raises(_VE, match="goal.goal_id is missing"):
         MachineSnapshot(
-            schema_version="v0.11", workflow_id="w", suspended_node="n",
+            schema_version="v0.13", workflow_id="w", suspended_node="n",
             goal={"workflow_type": "w", "objective": "o"},
             run_context=typed_rc,
         )
+
+
+# ======================================================================================
+# S1 — reference-backed run state (agreed plan 58b7efa7 + fc53b39c + 0c90d0c3)
+# ======================================================================================
+
+
+def _s1_engine(steps, workflow):
+    builder = WorkflowEngineBuilder()
+    for name, fn, extra in steps:
+        builder.register_capability(name, fn, kind="deterministic", **extra)
+    builder.register_workflow(workflow)
+    return builder.build()
+
+
+async def test_s1_handler_mutation_keeps_history_and_recorded_retry_input():
+    """R2: a handler owns a PRIVATE input. Mutating it in place must not rewrite accepted
+    history, and an evaluator retry must re-feed the ORIGINAL recorded input."""
+    import json as _json
+
+    from ai_workflow_engine.models import CapabilityResult
+    from ai_workflow_engine.workflow import Retry
+
+    seen = []
+
+    def produce(_context, _payload):
+        return {"items": [1]}
+
+    def mutate(_context, payload):
+        seen.append(_json.loads(_json.dumps(payload)))
+        payload["items"].append(len(seen) + 1)
+        return payload
+
+    def gate(_context, payload):
+        if len(seen) >= 2:
+            return CapabilityResult(status="accepted", output=payload)
+        return CapabilityResult(status="rejected", output=payload, metadata={"criticism": "again"})
+
+    engine = _s1_engine(
+        [("produce", produce, {}), ("mutate", mutate, {}), ("gate", gate, {})],
+        WorkflowBuilder("s1_mutation").step("produce").step("mutate").evaluate("gate", on_reject=Retry()).build(),
+    )
+    result = await engine.run("s1_mutation", {"seed": True})
+
+    assert result.status == "completed"
+    assert seen[0] == {"items": [1]}
+    # The retry base is mutate's recorded ORIGINAL input, never the handler-mutated object.
+    assert seen[1]["items"] == [1], seen
+    assert result.read("produce") == {"items": [1]}  # accepted history is immutable
+    assert result.read("mutate")["items"] == [1, 3]  # the new output carries the mutation
+
+
+async def test_s1_read_selects_latest_recorded_visit_including_failure():
+    """Amendment 2: read(node_id) is the latest RECORDED visit whatever its status (the same
+    record result.node() selects); export_full keeps every visit in order, losslessly."""
+    from ai_workflow_engine.models import CapabilityResult
+    from ai_workflow_engine.workflow import Retry
+
+    calls = {"draft": 0}
+
+    def draft(_context, _payload):
+        calls["draft"] += 1
+        if calls["draft"] == 1:
+            return {"value": "first"}
+        raise RuntimeError("second draft visit fails")
+
+    def gate(_context, payload):
+        return CapabilityResult(status="rejected", output=payload, metadata={"criticism": "redo"})
+
+    engine = _s1_engine(
+        [("draft", draft, {}), ("gate", gate, {})],
+        WorkflowBuilder("s1_latest").step("draft").evaluate("gate", on_reject=Retry()).build(),
+    )
+    result = await engine.run("s1_latest", {"seed": 1})
+
+    latest = result.node("draft")
+    assert latest.status == "failed"
+    assert latest.output_ref is not None  # every recorded output is published, None included
+    assert result.read("draft") is None  # NOT the earlier accepted {"value": "first"}
+    exported = result.export_full()
+    drafts = [row for row in exported["node_results"] if row["node_id"] == "draft"]
+    assert [row["output"] for row in drafts] == [{"value": "first"}, None]
+    assert [row["status"] for row in drafts] == ["accepted", "failed"]
+    assert exported["status"] == result.status
+
+
+async def test_s1_publication_refuses_values_json_would_silently_change():
+    """Admission: JSON-native data and models only. A datetime/tuple outside a model, or
+    bytes hidden behind a model serializer, are refused loudly, naming node and slot."""
+    from datetime import datetime
+
+    class Blob(BaseModel):
+        data: bytes
+
+    class Stamp(BaseModel):
+        when: datetime
+
+    cases = {
+        "stamp": lambda _c, _p: {"when": datetime(2026, 11, 4)},
+        "pair": lambda _c, _p: {"pair": (1, 2)},
+        "blob": lambda _c, _p: Blob(data=b"raw"),
+    }
+    for name, fn in cases.items():
+        engine = _s1_engine([(name, fn, {})], WorkflowBuilder(f"s1_{name}").step(name).build())
+        with pytest.raises(ValueError, match=rf"(?s)node '{name}'.*output"):
+            await engine.run(f"s1_{name}", {})
+
+    # A model is admitted as its JSON projection; a typed consumer gets its declared type back.
+    received = {}
+
+    def make(_context, _payload):
+        return Stamp(when=datetime(2026, 11, 4, 12))
+
+    def use(_context, payload):
+        received["value"] = payload
+        return {"year": payload.when.year}
+
+    engine = _s1_engine(
+        [("make", make, {}), ("use", use, {"input_model": Stamp})],
+        WorkflowBuilder("s1_model").step("make").step("use").build(),
+    )
+    result = await engine.run("s1_model", {})
+    assert result.status == "completed"
+    assert isinstance(received["value"], Stamp) and received["value"].when == datetime(2026, 11, 4, 12)
+    assert result.read_output() == {"year": 2026}
+
+
+async def test_s1_typed_handoff_is_private_and_untyped_consumer_gets_json():
+    """Selection decodes a fresh private value in every mode: a typed consumer gets a NEW
+    validated instance (never the producer's object); an untyped consumer gets JSON data."""
+
+    class Box(BaseModel):
+        items: list
+
+    produced, received = {}, {}
+
+    def make(_context, _payload):
+        produced["box"] = Box(items=[1])
+        return produced["box"]
+
+    def typed(_context, payload):
+        received["typed"] = payload
+        payload.items.append(9)
+        return payload
+
+    def untyped(_context, payload):
+        received["untyped"] = payload
+        return {"kind": type(payload).__name__}
+
+    engine = _s1_engine(
+        [("make", make, {}), ("typed", typed, {"input_model": Box}), ("untyped", untyped, {})],
+        WorkflowBuilder("s1_handoff").step("make").step("typed").step("untyped").build(),
+    )
+    result = await engine.run("s1_handoff", {})
+
+    assert result.status == "completed"
+    assert isinstance(received["typed"], Box)
+    assert received["typed"] is not produced["box"]  # private, not the accepted object
+    assert type(received["untyped"]) is dict  # untyped consumers get JSON data, live as cold
+    assert result.read("make") == {"items": [1]}  # the typed handler's mutation stayed private
+    assert result.read("typed") == {"items": [1, 9]}
+
+
+async def test_s1_portable_local_snapshot_refuses_tampered_body():
+    """A local snapshot's public JSON stays portable (bodies inline) and digest-checked:
+    a fresh engine resumes the genuine blob and refuses a tampered body loudly."""
+    engine, _calls = _clarify_engine()
+    first = await engine.run("clarify_machine", "plain-question")
+    blob = first.snapshot.to_json()
+    assert "plain-question" in blob  # portable: bodies travel with the snapshot
+
+    tampered = blob.replace("plain-question", "forged-question")
+    fresh_engine, fresh_calls = _clarify_engine()
+    with pytest.raises(ValueError, match="(?i)digest|integrity"):
+        await fresh_engine.resume(tampered, "blue")
+    assert fresh_calls["b"] == 0  # nothing ran on forged data
+
+    genuine_engine, genuine_calls = _clarify_engine()
+    resumed = await genuine_engine.resume(blob, "blue")
+    assert resumed.status == "completed" and genuine_calls["a"] == 0
+
+
+@pytest.mark.parametrize("shape", ["excluded", "private", "field_serializer", "annotated_serializer", "model_serializer"])
+def test_s1_admission_byte_checks_each_models_persisted_projection(shape):
+    """The persisted-projection guard carried into S1 publication: bytes a serializer would
+    emit are refused BEFORE JSON projection (never laundered into text), while excluded and
+    private fields — never part of the persisted projection — do not block admission."""
+    from typing import Annotated
+
+    from pydantic import Field, PlainSerializer, PrivateAttr, field_serializer, model_serializer
+
+    from ai_workflow_engine.run_values import RunValues, ValueAdmissionError
+
+    class Excluded(BaseModel):
+        value: str = "safe"
+        hidden: bytes = Field(default=b"not-persisted", exclude=True)
+
+    class Private(BaseModel):
+        value: str = "safe"
+        _hidden: bytes = PrivateAttr(default=b"not-persisted")
+
+    class FieldSerialized(BaseModel):
+        value: str = "safe"
+
+        @field_serializer("value")
+        def serialize_value(self, value):
+            return b"serializer-bytes"
+
+    class AnnotatedSerialized(BaseModel):
+        value: Annotated[str, PlainSerializer(lambda value: b"serializer-bytes")] = "safe"
+
+    class ModelSerialized(BaseModel):
+        value: str = "safe"
+
+        @model_serializer
+        def serialize_model(self):
+            return {"value": b"serializer-bytes"}
+
+    models = {"excluded": Excluded, "private": Private, "field_serializer": FieldSerialized,
+              "annotated_serializer": AnnotatedSerialized, "model_serializer": ModelSerialized}
+    owner = RunValues.memory("s1-admission")
+    if shape in {"excluded", "private"}:
+        ref = owner.publish(models[shape](), node="custom", slot="output")
+        assert owner.resolve(ref) == {"value": "safe"}
+    else:
+        with pytest.raises(ValueAdmissionError, match="raw bytes"):
+            owner.publish(models[shape](), node="custom", slot="output")

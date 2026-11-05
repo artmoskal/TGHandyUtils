@@ -412,7 +412,7 @@ async def test_decorated_human_timeout_route_never_invokes_the_capability():
         return {"escalated": True}
 
     def finish(_context, payload):
-        return {"done": True, "from": getattr(payload, "value", None)}
+        return {"done": True, "from": payload.get("value") if isinstance(payload, dict) else getattr(payload, "value", None)}
 
     clock = lambda: datetime(2026, 7, 16, 12, 0, 0, tzinfo=timezone.utc)  # noqa: E731
     coordinator = InMemoryWaitCoordinator(clock=clock, shared_state={})
@@ -453,7 +453,7 @@ async def test_decorated_human_timeout_route_never_invokes_the_capability():
     )
     assert outcome.kind == "executed"
     assert outcome.run_result.status == "completed"
-    assert outcome.run_result.output.get("escalated") is True
+    assert outcome.run_result.read_output().get("escalated") is True
     assert calls["gate"] == 1, (
         "timeout resolution must NOT re-enter the gate capability — decorations bind at "
         "invocation time and the timeout path has no invocation"
@@ -595,11 +595,11 @@ async def test_state_algebra_rules_hold_across_retrace_and_three_suspensions():
     # proves the pinned '__input__' key survived every merge, and fin's 'evidence' field
     # proves cross-node input_key reads see the retraced node's ROUND-2 value while the
     # sibling keys stayed alive (accumulate(key=node_id) through the public door)
-    assert final.output == {
+    assert final.read_output() == {
         "original": {"goal": "ship it"},
         "audited": True,
     }
-    fin_output = [r.output for r in final.node_results if r.node_id == "fin"][-1]
+    fin_output = final.read("fin")
     assert fin_output == {"shipped": True, "evidence": {"round": 2}}, (
         "input_key readers must see the retraced node's latest value — a wrong-rule write "
         "that clobbers sibling node_outputs keys breaks exactly this"
@@ -608,9 +608,9 @@ async def test_state_algebra_rules_hold_across_retrace_and_three_suspensions():
     # accumulate(key=node_id) with sibling survival, proven through the node results the
     # engine exposes: the retraced collect key was REPLACED (its terminal record is round 2)
     # while the untouched sibling outputs survived alongside it.
-    collect_final = [r.output for r in final.node_results if r.node_id == "collect"][-1]
+    collect_final = final.read("collect")
     assert collect_final == {"round": 2}, "revisit replaces the retraced node's own value"
-    review_final = [r.output for r in final.node_results if r.node_id == "review"][-1]
+    review_final = final.read("review")
     review_value = (
         review_final.get("value") if isinstance(review_final, dict)
         else getattr(review_final, "value", None)

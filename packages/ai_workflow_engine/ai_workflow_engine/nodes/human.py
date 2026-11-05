@@ -15,13 +15,20 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
 
     async def human_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        payload = services.node_input(state, node)
-        resume_event = state.get("resume_event")
+        selected = services.select_input(state, node)
+        payload = selected.value
+        resuming = (
+            state.get("resume_event") is not None
+            and state.get("resume_suspended_node") == node.id
+            and not state.get("machine_replay_done")
+        )
+        # R2: the event was published at delivery (continuation_state). Only the resumed node
+        # decodes it, privately: a handler mutation never reaches the caller's object or the
+        # claimed delivery event.
+        resume_event = services.resolve(state["resume_event"]) if resuming else None
         if (
             isinstance(resume_event, dict)
             and resume_event.get("__wait_timeout__")  # wait_runtime.WAIT_TIMEOUT_MARKER
-            and state.get("resume_suspended_node") == node.id
-            and not state.get("machine_replay_done")
         ):
             # W3.2: TIMEOUT resolution takes the DECLARED on_timeout transition — the wait
             # capability is NOT re-entered; the node resolves with resolution_kind=timeout.
@@ -38,16 +45,16 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
                 metadata={"resolution_kind": "timeout"},
             )
             update = services.record(
-                state, node, timeout_result, attempts=1, input_payload=None
+                state, node, timeout_result, attempts=1,
+                # A timeout resolution consumed no input: record the published null, as before.
+                input_ref=services.publish(node, None, slot="input"),
             )
             update["routes"] = {**state.get("routes", {}), node.id: "__timeout__"}
             update["machine_replay_done"] = True
+            # The consumed (admitted) timeout event stays an accepted input of this return.
+            update["node_events"] = {**state.get("node_events", {}), node.id: state["resume_event"]}
             return update
-        if (
-            resume_event is not None
-            and state.get("resume_suspended_node") == node.id
-            and not state.get("machine_replay_done")
-        ):
+        if resuming:
             # Resuming THIS suspension: the clarification capability sees the event and
             # decides whether it answers the question (engine injects, product interprets).
             context = context.model_copy(
@@ -77,9 +84,13 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
             error=result.error,
         )
         update = services.record(
-            state, node, cap, attempts=1, input_payload=payload, force_status=node_status, error=result.error
+            state, node, cap, attempts=1, input_ref=selected.ref, force_status=node_status, error=result.error
         )
         update["routes"] = {**state.get("routes", {}), node.id: route}
+        if resuming:
+            # Amendment 2 point 2: the admitted event is an accepted input of this visit even
+            # when the capability's output does not echo the answer.
+            update["node_events"] = {**state.get("node_events", {}), node.id: state["resume_event"]}
         if node_status == "requires_user_input":
             update["status"] = "requires_user_input"
         services.runtime.trace_sink.record(

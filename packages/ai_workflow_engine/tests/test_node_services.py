@@ -20,6 +20,7 @@ from ai_workflow_engine.node_services import (
     ExecutorNodeServices,
     NodeExecutionServices,
     NodeSchedulingRuntime,
+    SelectedInput,
     build_child_context,
 )
 from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD
@@ -59,13 +60,23 @@ class FakeNodeServices:
         self.scheduling = None  # not exercised by these nodes
         self.recorded = []
 
-    def node_input(self, state, node):
+    # S1 surface: a node selects its accepted input (reference + fresh private value) and
+    # records the reference; this in-memory fake uses each value as its own reference.
+    def select_input(self, state, node):
         if node.input_key:
-            return state.get("node_outputs", {}).get(node.input_key)
-        return state.get(RUNNING_PAYLOAD)
+            value = state.get("node_outputs", {}).get(node.input_key)
+        else:
+            value = state.get(RUNNING_PAYLOAD)
+        return SelectedInput(ref=value, value=value)
 
-    def record(self, state, node, result, *, attempts, input_payload=None, branch_label=None,
-               force_status=None, error=None, fallback_reason=None):
+    def resolve(self, ref):
+        return ref
+
+    def publish(self, node, value, *, slot):
+        return value
+
+    def record(self, state, node, result, *, attempts, input_ref=None, output_ref=None,
+               branch_label=None, force_status=None, error=None, fallback_reason=None):
         self.recorded.append((node.id, force_status or result.status, result.output))
         return {
             RUNNING_PAYLOAD: result.output,

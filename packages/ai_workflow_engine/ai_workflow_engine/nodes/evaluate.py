@@ -10,7 +10,7 @@ from typing import Any, Dict, Optional
 from ai_workflow_engine.models import CapabilityContext, CapabilityResult, CriticismEnvelope, EvaluationDecision, WorkflowTraceEvent
 from ai_workflow_engine.planning import PlanArtifact
 from ai_workflow_engine.workflow import Fallback, Replan, Retrace, Retry, WorkflowDefinition, WorkflowNode
-from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD
+from ai_workflow_engine._runtime_state import CONTEXT
 
 
 def build_evaluate_node(services, definition: WorkflowDefinition, node: WorkflowNode):
@@ -18,7 +18,8 @@ def build_evaluate_node(services, definition: WorkflowDefinition, node: Workflow
 
     async def evaluate_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        evaluated_payload = services.node_input(state, node)
+        selected = services.select_input(state, node)
+        evaluated_payload = selected.value
         attempt = state.get("attempts", {}).get(node.id, 0) + 1
         eval_result = await services.invoke_bound(node, evaluator, evaluated_payload, context, state, attempt=attempt, definition=definition)
         decision = _eval_decision(node, eval_result)
@@ -30,7 +31,7 @@ def build_evaluate_node(services, definition: WorkflowDefinition, node: Workflow
         counters.setdefault("retry", 0)
         counters.setdefault("retrace", 0)
         counters.setdefault("replan", 0)
-        effect = await _apply_eval(services, node, decision, counters, context, definition, state, evaluated_payload)
+        effect = await _apply_eval(services, node, decision, counters, context, definition, state, selected)
 
         cap_status = (
             "accepted"
@@ -39,23 +40,25 @@ def build_evaluate_node(services, definition: WorkflowDefinition, node: Workflow
         )
         combined = CapabilityResult(
             status=cap_status,
-            output=effect["output"],
+            output=effect.get("output"),
             artifacts=effect.get("artifacts", []),
             error=effect.get("error"),
         )
+        # Pass-through routes forward the evaluated input's ACCEPTED reference; corrective
+        # routes publish their new payload. record() sets the running payload to it.
         update = services.record(
             state,
             node,
             combined,
             attempts=attempt,
-            input_payload=evaluated_payload,
+            input_ref=selected.ref,
+            output_ref=effect.get("output_ref"),
             force_status=effect["status"],
             error=effect.get("error"),
             fallback_reason=effect.get("fallback_reason"),
         )
         update["routes"] = {**state.get("routes", {}), node.id: effect["route"]}
         update["eval_counters"] = {**state.get("eval_counters", {}), node.id: counters}
-        update[RUNNING_PAYLOAD] = effect["output"]
         # v0.10: carry the retrace provenance stamp (set only by the retrace route) into
         # state so the target node consumes it on its next invocation.
         if "pending_retrace_provenance" in effect:
@@ -137,11 +140,18 @@ async def _apply_eval(
     context: CapabilityContext,
     definition: WorkflowDefinition,
     state: Dict[str, Any],
-    evaluated_payload: Any,
+    selected: Any,
 ) -> Dict[str, Any]:
     from ai_workflow_engine.workflow import Replan, Retrace, Retry
 
     limits = context.limits
+    passthrough = selected.ref  # the evaluated input, exactly as accepted
+
+    def recorded_input(node_id: Optional[str]) -> Any:
+        """A fresh private decode of a node's recorded ORIGINAL input (R2), else the
+        evaluated input's accepted value."""
+        ref = state.get("node_inputs", {}).get(node_id) if node_id is not None else None
+        return services.resolve(ref if ref is not None else passthrough)
     action = decision.action
 
     # Bound retry/retrace; exhaustion downgrades to fallback (if any) else fail — never loops.
@@ -168,19 +178,19 @@ async def _apply_eval(
                 rationale="evaluation policy exhausted",
             )
         else:
-            return {"route": "halt", "status": "failed", "output": evaluated_payload, "error": "evaluation policy exhausted; no fallback"}
+            return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": "evaluation policy exhausted; no fallback"}
 
     if action == "accept":
-        return {"route": "accept", "status": "accepted", "output": evaluated_payload}
+        return {"route": "accept", "status": "accepted", "output_ref": passthrough}
     if action in ("retry_capability", "repair"):
         counters["retry"] += 1
         pred = services.sequential_predecessor(definition, node.id)
-        base = state.get("node_inputs", {}).get(pred, evaluated_payload)
+        base = recorded_input(pred)
         return {"route": "retry", "status": "rejected", "output": _with_criticism(base, decision.criticism), "error": decision.rationale}
     if action == "retrace_to":
         counters["retrace"] += 1
         target = decision.retrace_to or (node.on_reject.target if isinstance(node.on_reject, Retrace) else None)
-        base = state.get("node_inputs", {}).get(target, evaluated_payload)
+        base = recorded_input(target)
         # v0.10: typed retrace provenance for the target's next invocation (consumed once
         # when that node re-runs). ONLY the retrace route stamps it — retry/replan do not.
         from ai_workflow_engine.models import RetraceProvenance
@@ -202,10 +212,10 @@ async def _apply_eval(
     if action == "replan":
         counters["replan"] += 1
         target = decision.retrace_to or (node.on_reject.target if isinstance(node.on_reject, Replan) else None)
-        base = state.get("node_inputs", {}).get(target, evaluated_payload)
+        base = recorded_input(target)
         payload = {
             "input": base,
-            "plan_artifact": _dump_plan_for_payload(state.get("plan_artifact")),
+            "plan_artifact": _dump_plan_for_payload(services.resolve(state.get("plan_artifact"))),
         }
         return {
             "route": "replan",
@@ -221,9 +231,9 @@ async def _apply_eval(
         # or injection flags. Explicit fallback binding requires an extension-lifecycle
         # schema change driven by a concrete consumer. See architecture doc
         # "Node-Context Binding Tiers".
-        fb = await services.runtime.invoke(target, _with_criticism(evaluated_payload, decision.criticism), context)
+        fb = await services.runtime.invoke(target, _with_criticism(services.resolve(passthrough), decision.criticism), context)
         if fb.status == "failed":
-            return {"route": "halt", "status": "failed", "output": evaluated_payload, "error": fb.error or "fallback failed"}
+            return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": fb.error or "fallback failed"}
         return {
             "route": "accept",
             "status": "accepted",
@@ -232,8 +242,8 @@ async def _apply_eval(
             "artifacts": fb.artifacts,
         }
     if action == "ask_user":
-        return {"route": "halt", "status": "requires_user_input", "output": evaluated_payload, "error": decision.rationale}
-    return {"route": "halt", "status": "failed", "output": evaluated_payload, "error": decision.rationale or "evaluation failed"}
+        return {"route": "halt", "status": "requires_user_input", "output_ref": passthrough, "error": decision.rationale}
+    return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": decision.rationale or "evaluation failed"}
 
 def _with_criticism(payload: Any, criticism: Optional[CriticismEnvelope]) -> Any:
     if not criticism:

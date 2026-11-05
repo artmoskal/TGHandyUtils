@@ -1,13 +1,13 @@
 {
   "contract": "v0.12 current-contract seal",
-  "corpus_sha256": "2c2653ae7b96d2b83973f2223f494bedd7ef514b9ac0ffaedcadbbef019f858d",
+  "corpus_sha256": "c0d07ccd600b3d9d5e515503bedf69c7b7823b4546af93e91aac7aafc3d7aa7e",
   "determinism": "two-run-equal",
   "fixture_sha256": "9f884c26da3ce3e5e219e83248e2d8b830e9d9b405a8ccdb389fcf6e7bc4a33d",
   "how_to_verify": "re-run this sealer in verify mode (rebuilds the candidate wheel and compares to the sealed fixture); the hermetic per-run gate re-hashes every sealed input and compares the live corpus inside ./test.sh.",
-  "ledger_sha256": "93a22fc9ea6eb7382be15569c3c8d4e0b8ed5b8a9c254ac634645734b7c83f89",
-  "public_surface_sha256": "2adbe5db1aad0ddc21c38ad27bb5999ff5f66f4b586c652d0647e1cfdddda7a4",
+  "ledger_sha256": "ba22511527a853848be8a57d2f4a732a63b3e8b7b528afdc63dbeef260a51041",
+  "public_surface_sha256": "0d1924ef78f762ba17f5c297601f4d847046866c9c7cac839633f04982f20af3",
   "pydantic_pin": "2.13.4",
   "python_version": "3.14",
-  "sealed_at": "2026-11-04T13:28:53+00:00",
+  "sealed_at": "2026-11-05T02:47:26+00:00",
   "sealer_sha256": "f47c0c3fafbcaf0c1f2ff82d2961dce4785a80f0dad5a2aca50f5a807d7f3d55"
 }

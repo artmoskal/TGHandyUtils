@@ -210,7 +210,7 @@ async def test_structured_node_runs_against_plain_callable():
     result = await engine.run("classifier", "a mug")
 
     assert result.status == "completed"
-    assert result.output.label == "ok"
+    assert result.read_output()["label"] == "ok"
     request = client.requests[0]
     assert "Classify a mug." in request.user
 
@@ -275,7 +275,7 @@ async def test_pre_parse_cleaners_apply_to_callable_output():
     result = await engine.run("classifier", "a mug")
 
     assert result.status == "completed"
-    assert result.output.label == "clean"
+    assert result.read_output()["label"] == "clean"
     assert len(client.requests) == 1  # no repair call needed
 
 

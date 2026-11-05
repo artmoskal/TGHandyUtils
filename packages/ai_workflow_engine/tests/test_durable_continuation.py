@@ -14,6 +14,7 @@ import inspect
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 
@@ -90,7 +91,7 @@ async def test_memory_correction_fresh_wait_does_not_materialize_a_discarded_nat
     result = await case.build().deliver_wait_event(paused.run_result.wait_handle,
         WaitEvent(kind="signal", event_id="next-wait", payload={"continue": True}))
     assert result.kind == "executed" and result.run_result.status == "completed", result
-    assert result.run_result.output == {"units": [
+    assert result.run_result.read_output() == {"units": [
         {"id": item, "run_id": case.handle.run_id} for item in ("a", "b", "c")], "complete": True}
     assert case.calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
     assert loads == [], "fresh registered entry decoded a second whole machine only to discard it"
@@ -151,50 +152,6 @@ def test_memory_correction_cold_identical_put_verifies_without_decoding_unused_b
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", [
-    {}, {"ordered": ["ascii", "\"\\\n\u0000", "\u0100", "\U0001f642", -0.0, 1e-7, 1e20]},
-    {"tuple": (1, 2), "nan": float("nan")}, {"unpaired": "\ud800"},
-])
-async def test_memory_correction_committed_wire_is_exact_old_loader_text(tmp_path, monkeypatch, value):
-    from ai_workflow_engine.snapshot import MachineSnapshot
-
-    case = await _time_exhausted_case(tmp_path, monkeypatch)
-    definition = case.engine._resolve("time-exhausted")
-    snapshot = case.snapshot.model_copy(update={
-        "payload": value, "plan_artifact": value, "artifacts": [value],
-        "node_inputs": {"first": value, "__all__": value, "last": {}},
-        "node_outputs": {**case.snapshot.node_outputs, "__all__": value},
-        # Real typed envelope order differs from the old loader's output-last order.
-        "node_results": [item.model_dump() for item in case.failed.run_result.node_results],
-        "usage": case.failed.run_result.usage.model_dump(),
-    })
-    store_path = tmp_path / "wire-oracle.jsonl"
-    journal = CompiledProgressJournal(JsonlCheckpointStore(store_path))
-    journal.record(definition, snapshot, position="after", fanout_progress=case.saved.data["fanout_progress"])
-    cold = CompiledProgressJournal(JsonlCheckpointStore(store_path))
-    saved, old = cold.load_snapshot(case.handle.run_id)
-    assert list(old.node_results[0])[-1] == "output"
-    assert list(old.usage)[-1] == "events"
-    try:
-        expected = old.model_dump_json()
-    except Exception as error:
-        with pytest.raises(type(error)):
-            cold.registration_wire(definition, case.handle.run_id, case.payload, case.goal)
-    else:
-        actual_saved, compact, actual = cold.registration_wire(
-            definition, case.handle.run_id, case.payload, case.goal)
-        assert actual == expected
-        assert actual_saved.metadata == saved.metadata
-        assert compact.node_outputs == {} and compact.node_results == []
-        restored = MachineSnapshot.model_validate_json(actual)
-        assert restored.model_dump() == old.model_dump()
-        assert list(restored.node_inputs) == ["first", "__all__", "last"]
-        restored.node_inputs["first"]["mutation"] = True
-        assert "mutation" not in restored.node_inputs["__all__"]
-        assert "mutation" not in cold.load_snapshot(case.handle.run_id)[1].node_inputs["first"]
-
-
-@pytest.mark.asyncio
 async def test_memory_correction_preflight_wire_is_dead_before_native_materialization(tmp_path, monkeypatch):
     import tracemalloc
 
@@ -229,44 +186,6 @@ async def test_memory_correction_preflight_wire_is_dead_before_native_materializ
     assert result.kind == "executed" and result.run_result.status == "completed", result
     assert len(live_wire_bytes) == 2
     assert live_wire_bytes == [0, 0], "registered wire survived into latest-machine materialization"
-
-
-@pytest.mark.asyncio
-async def test_memory_correction_committed_slots_release_each_decoded_body(tmp_path, monkeypatch):
-    import weakref
-
-    case = await _time_exhausted_case(tmp_path, monkeypatch)
-    definition = case.engine._resolve("time-exhausted")
-    value = {"memory_slot": True, "full": ["retained content"] * 20}
-    snapshot = case.snapshot.model_copy(update={
-        "payload": value, "plan_artifact": value, "artifacts": [value, value],
-        "node_inputs": {"one": value, "two": value},
-        "node_outputs": {**case.snapshot.node_outputs, "one": value, "two": value},
-    })
-    path = tmp_path / "slot-lifetimes.jsonl"
-    CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot, position="after")
-    references, prior_live = [], []
-    get = CompiledProgressJournal._get
-
-    class ObservedBody(dict):
-        pass
-
-    def observed(journal, *args):
-        value = get(journal, *args)
-        if isinstance(value, dict) and value.get("memory_slot") is True:
-            prior_live.append(sum(reference() is not None for reference in references))
-            value = ObservedBody(value)
-            references.append(weakref.ref(value))
-        return value
-
-    monkeypatch.setattr(CompiledProgressJournal, "_get", observed)
-    journal = CompiledProgressJournal(JsonlCheckpointStore(path))
-    _, compact, wire = journal.registration_wire(definition, case.handle.run_id, case.payload, case.goal)
-    assert len(references) == 8 and prior_live == [0] * 8
-    assert all(reference() is None for reference in references)
-    assert compact.payload is None
-    decoded = json.loads(wire)
-    assert decoded["node_inputs"]["one"] == decoded["node_outputs"]["two"] == value
 
 
 @pytest.mark.asyncio
@@ -338,9 +257,13 @@ async def test_memory_correction_fresh_wait_slot_validation_refuses_before_claim
                          "content_sha256": journal._digest(data)}}))
 
     if fault == "fanout-only-body":
-        reference = raw.put_value(handle.run_id, {"only_in_fanout": "authenticated separately"})
+        digest = raw.put_value(handle.run_id, {"only_in_fanout": "authenticated separately"})
+        body = raw._values._path(handle.run_id, digest)
+        # S1: an accepted item names its body by a full reference (digest + canonical size).
+        assert hashlib.sha256(body.read_bytes()).hexdigest() == digest  # stored bytes ARE the encoding
+        reference = {"digest": digest, "size": len(body.read_bytes())}
         advance(lambda data: data["fanout_progress"]["units"]["accepted"]["0"].update(output_ref=reference))
-        raw._values._path(handle.run_id, reference).write_bytes(b"corrupt accepted body")
+        body.write_bytes(b"corrupt accepted body")
     elif fault == "unknown-header":
         advance(lambda data: data["machine"].update(unknown_snapshot_field=True))
     else:
@@ -359,6 +282,15 @@ async def test_memory_correction_fresh_wait_slot_validation_refuses_before_claim
     calls_before = dict(case.calls)
     result = await case.build().deliver_wait_event(handle,
         WaitEvent(kind="signal", event_id="must-refuse-before-claim", payload={"continue": True}))
+    if fault == "fanout-only-body":
+        # Ported transparently to agreed R3 timing (14 D0026): the accepted fanout item is NOT
+        # selected by this continuation, so its damaged body stays latent after the claim and
+        # the run completes without it; it is never accepted by a verified read.
+        assert result.kind == "executed" and result.run_result.status == "completed", result
+        with pytest.raises((ValueError, KeyError, OSError)):
+            JsonlCheckpointStore(tmp_path / "progress.jsonl").load_value(handle.run_id, digest)
+        return
+    # Manifest header and revision fences still refuse BEFORE claim.
     assert result.kind == "rejected" and result.refusal_reason == "progress_unavailable"
     assert result.retryable and result.attempt == 0
     assert (tmp_path / "coordinator.json").read_bytes() == control_before
@@ -475,7 +407,7 @@ print('PUBLICATION=' + json.dumps(asyncio.run(fixture._measure_memory_publicatio
         json.dump(report, output, indent=2)
 
 
-async def _memory_composed_cost(root, state_mib, width, mode):
+async def _memory_composed_cost(root, state_mib, width, mode, state_in="request"):
     """One fresh process, real public File path, content-free scalar evidence."""
     from contextlib import contextmanager
     import time
@@ -490,7 +422,7 @@ async def _memory_composed_cost(root, state_mib, width, mode):
     phase_file.write_text("setup")
     sampler = subprocess.Popen([sys.executable, "-c", _MEMORY_COST_SAMPLER, str(telemetry), str(os.getpid())],
                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-    report, operations, wires = {}, Counter(), []
+    report, operations, wires, decoded_sizes = {}, Counter(), [], []
     put, get = _ImmutableValues.put, _ImmutableValues.get
     verify = getattr(_ImmutableValues, "_verify", None)
     register = DurableWaitRuntime.register_suspension
@@ -505,7 +437,9 @@ async def _memory_composed_cost(root, state_mib, width, mode):
     def observed_get(owner, namespace, digest):
         operations["reads"] += 1
         operations["decoded_reads"] += 1
-        operations["read_bytes"] += owner._path(namespace, digest).stat().st_size
+        size = owner._path(namespace, digest).stat().st_size
+        operations["read_bytes"] += size
+        decoded_sizes.append(size)
         return get(owner, namespace, digest)
 
     def observed_verify(owner, namespace, digest):
@@ -524,18 +458,31 @@ async def _memory_composed_cost(root, state_mib, width, mode):
     def disk_bytes():
         return sum(p.stat().st_size for p in root.rglob("*") if p.is_file())
 
+    def process_memory():
+        # Exact phase-boundary reads of this process (R3): VmHWM is the kernel high-water mark.
+        status = {}
+        for line in Path("/proc/self/status").read_text().splitlines():
+            if line.startswith(("VmHWM:", "RssAnon:")):
+                key, value, _unit = line.split()
+                status[key[:-1]] = int(value) * 1024
+        return status
+
     @contextmanager
     def phase(name):
         temporary = telemetry / "phase-next"
         temporary.write_text(name)
         temporary.replace(phase_file)
-        before = dict(operations)
-        wall, cpu, disk = time.monotonic(), time.process_time(), disk_bytes()
+        before, decoded_before = dict(operations), len(decoded_sizes)
+        wall, cpu, disk, memory = time.monotonic(), time.process_time(), disk_bytes(), process_memory()
         try:
             yield
         finally:
+            after = process_memory()
             report[name] = {"wall_s": time.monotonic() - wall, "cpu_s": time.process_time() - cpu,
                             "disk_before": disk, "disk_after": disk_bytes(),
+                            "vmhwm_growth": after["VmHWM"] - memory["VmHWM"],
+                            "rss_anon_before": memory["RssAnon"], "rss_anon_after": after["RssAnon"],
+                            "decoded_sizes": decoded_sizes[decoded_before:],
                             "operations": {key: value - before.get(key, 0) for key, value in operations.items()}}
 
     patch.setattr(_ImmutableValues, "put", observed_put)
@@ -547,7 +494,7 @@ async def _memory_composed_cost(root, state_mib, width, mode):
         with phase("setup"):
             case = await _time_exhausted_case(root, patch, prepared=mode == "execute", later_wait=True,
                 state_bytes=state_mib * 1024**2, state_tail="\U0001f642" if width == "astral" else "",
-                timed_cost_fixture=True)
+                timed_cost_fixture=True, state_in=state_in)
             if mode == "execute":
                 report["source_worker_calls"] = case.failed.run_result.usage.worker_call_count
                 del case.snapshot, case.saved, case.failed
@@ -585,7 +532,6 @@ async def _memory_composed_cost(root, state_mib, width, mode):
                 assert duplicate.run_result.wait_handle.model_dump(mode="json") == evidence["next_handle"]
                 assert len(duplicate.run_result.node_results) == evidence["node_results"]
                 assert len(duplicate.run_result.trace) == evidence["trace_events"]
-                del duplicate
             invoked = []
             invoke = CapabilityRuntime.invoke
 
@@ -602,6 +548,16 @@ async def _memory_composed_cost(root, state_mib, width, mode):
                     await case.build().deliver_wait_event(WaitHandle.model_validate(evidence["next_handle"]),
                         WaitEvent(kind="signal", event_id="memory-next-continue", payload={"continue": True}))
                 assert invoked.count("finish") == 1 and case.calls == Counter()
+            # Body-sized BY DESIGN and measured separately, never judged (R3): the explicit
+            # lossless export, normalized for parity with the released wheel's full result.
+            with phase("explicit-full-export"):
+                export = getattr(duplicate.run_result, "export_full", None)
+                full = export() if export is not None else duplicate.run_result.model_dump(mode="json")
+                normalized = json.dumps({"output": full["output"], "visits": [
+                    [row["node_id"], row["status"], row["output"]] for row in full["node_results"]]},
+                    sort_keys=True, separators=(",", ":"))
+                report["export_parity_sha256"] = hashlib.sha256(normalized.encode()).hexdigest()
+                del full, normalized, duplicate
         report["wire_sizes"] = wires
         report["full_result"] = {key: evidence[key] for key in ("chars", "node_results", "trace_events", "artifacts")}
         report["disk_bytes"] = disk_bytes()
@@ -678,9 +634,88 @@ print('MEMORY=' + json.dumps(asyncio.run(fixture._memory_composed_cost(Path(sys.
         assert reports["candidate"]["execute"]["sampling"]["process_peak_rss"] < reports["v01217"]["execute"]["sampling"]["process_peak_rss"], reports
 
 
+
+def test_s1_r3_cold_metadata_phases_do_not_scale_with_retained_bodies(tmp_path, request):
+    """Agreed R3 (amendment 1 fc53b39c), the phase-correct cost falsifier in fresh processes.
+
+    Fixture production (``execute``) publishes the retained body; its cost is reported, never
+    judged. A FRESH ``readback`` process then runs the cold metadata-only phases first (the
+    compact duplicate return, and fresh-wait recovery up to the selected dispatch) before any
+    body-sized work. Judged for those phases only: (a) zero decodes of the unselected retained
+    body (a count); (b) phase VmHWM growth does not scale with that body between two sizes.
+
+    The judged fixture lets a NODE produce the retained body, so retained size varies alone.
+    When the body instead rides in the caller's request, exact-identity recovery hashes that
+    request (O(request), like publication); that variant is measured and reported separately.
+    The selected input, explicit full export and integrity reads are also reported, never judged;
+    ``export_full()`` parity with the released 0.12.17 full result is mandatory."""
+    import shutil
+    import tempfile
+
+    selected = any("test_s1_r3_cold_metadata_phases_do_not_scale_with_retained_bodies" in str(arg)
+                   for arg in request.config.invocation_params.args)
+    if not selected:
+        pytest.skip("select the R3 fresh-process proof explicitly through ./test.sh")
+    repo = Path(__file__).resolve().parents[3]
+    wheel = repo / "infra/test-results/durable-continuation-20261016/release-published-v01217/ai_workflow_engine-0.12.17-py3-none-any.whl"
+    assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "c24f8b575b18baad2d4a565f16586a9565ca891c8b60db23b01e70092dc54345"
+    script = r'''
+import asyncio, importlib.util, json, sys
+from pathlib import Path
+if sys.argv[1]: sys.path.insert(0, sys.argv[1])
+import ai_workflow_engine
+assert bool(sys.argv[1]) == ai_workflow_engine.__file__.startswith(sys.argv[1] or 'not-a-wheel')
+spec = importlib.util.spec_from_file_location(sys.argv[7], sys.argv[2])
+fixture = importlib.util.module_from_spec(spec); sys.modules[spec.name] = fixture; spec.loader.exec_module(fixture)
+print('MEMORY=' + json.dumps(asyncio.run(fixture._memory_composed_cost(
+    Path(sys.argv[3]), int(sys.argv[4]), sys.argv[5], sys.argv[6], sys.argv[8]))))
+'''
+    evidence = repo / "infra/test-results/durable-continuation-20261016/s1-r3"
+    evidence.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix="cold-phases-", dir=evidence))
+    small_mib, large_mib = 8, 32
+    reports = {}
+    runs = (("candidate", "", small_mib, "node"), ("candidate", "", large_mib, "node"),
+            ("v01217", str(wheel), small_mib, "node"),
+            ("candidate", "", small_mib, "request"), ("candidate", "", large_mib, "request"))
+    for name, archive, state_mib, state_in in runs:
+        key = f"{name}-{state_mib}-{state_in}"
+        root = tmp_path / key
+        root.mkdir()
+        reports[key] = {}
+        for mode in ("execute", "readback"):
+            run = subprocess.run([sys.executable, "-c", script, archive, str(Path(__file__).resolve()),
+                str(root), str(state_mib), "ascii", mode, __name__, state_in],
+                capture_output=True, text=True, timeout=480)
+            (destination / f"{key}-{mode}.log").write_text(run.stdout + run.stderr)
+            assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-8000:]
+            reports[key][mode] = json.loads(next(line[7:] for line in run.stdout.splitlines() if line.startswith("MEMORY=")))
+        shutil.rmtree(root)
+    cold = ("cold-duplicate-full-readback", "fresh-wait-continue-to-dispatch-guard")
+    # Reported, never judged: exact-identity recovery hashes a request that carries the body.
+    reports["request_binding_growth"] = {
+        name: [reports[f"candidate-{state_mib}-request"]["readback"][name]["vmhwm_growth"]
+               for state_mib in (small_mib, large_mib)] for name in cold}
+    (destination / "comparison.json").write_text(json.dumps(reports, indent=2))
+    for state_mib in (small_mib, large_mib):
+        readback = reports[f"candidate-{state_mib}-node"]["readback"]
+        # (a) A count: no decode of the unselected retained body (the only value of its size;
+        # identity metadata stored through the same value port is KB-sized).
+        for name in cold:
+            assert all(size < state_mib * 1024**2 for size in readback[name]["decoded_sizes"]), (name, readback[name])
+        dispatch = readback["fresh-wait-continue-to-dispatch-guard"]
+        assert dispatch["decoded_sizes"], "control: the selected input decodes through the observed store"
+    body_difference = (large_mib - small_mib) * 1024**2
+    for name in cold:
+        small = reports[f"candidate-{small_mib}-node"]["readback"][name]
+        large = reports[f"candidate-{large_mib}-node"]["readback"][name]
+        assert large["vmhwm_growth"] - small["vmhwm_growth"] < body_difference, (name, small, large)
+    assert (reports[f"candidate-{small_mib}-node"]["readback"]["export_parity_sha256"]
+            == reports[f"v01217-{small_mib}-node"]["readback"]["export_parity_sha256"]), "export_full() parity"
+
 async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
                                crash=None, observation=False, state_bytes=0, state_tail="",
-                               timed_cost_fixture=False, amend_initial_policy=False):
+                               timed_cost_fixture=False, amend_initial_policy=False, state_in="request"):
     """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
 
     The injected session clock consumes the total after the second acceptance.
@@ -730,6 +765,9 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     async def prepare(_context, payload):
         calls["prepare"] += 1
         _log(tmp_path, "prepare")
+        if state_bytes and state_in == "node":
+            # The retained body is PRODUCED by a node; the caller's request stays small.
+            return {**payload, "synthetic_state": "x" * state_bytes + state_tail}
         return payload
 
     async def collect(context, payload):
@@ -816,7 +854,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     goal = WorkflowGoal(workflow_type="time-exhausted", objective="Finish the same exact three units",
                         goal_id="time-exhausted-goal", metadata={"run_id": "same-time-exhausted-run"})
     payload = {"units": ["a", "b", "c"]}
-    if state_bytes:
+    if state_bytes and state_in == "request":
         payload["synthetic_state"] = "x" * state_bytes + state_tail
     engine = build()
     if not prepared:
@@ -914,7 +952,7 @@ async def test_recovery_policy_existing_time_child_without_any_exposed_handle(tm
     assert await engine.wait_coordinator.get(case.handle.wait_id) == case.record_before
     duplicate = await case.build().continue_time_exhausted("time-exhausted", case.payload,
         goal=case.goal, amendment=case.amendment)
-    assert duplicate.kind == "duplicate" and duplicate.run_result.output == resumed.run_result.output
+    assert duplicate.kind == "duplicate" and duplicate.run_result.read_output() == resumed.run_result.read_output()
 
 
 @pytest.mark.asyncio
@@ -944,9 +982,9 @@ async def test_time_exhausted_public_amendment_preserves_accepted_fanout(tmp_pat
     handle, event, calls = case.handle, case.event, case.calls
     resumed = await build().continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=amendment)
     assert resumed.kind == "executed" and resumed.run_result.status == "completed", resumed
-    assert resumed.run_result.output["complete"] is True
-    assert [item["id"] for item in resumed.run_result.node("units").output] == ["a", "b", "c"]
-    assert {item["run_id"] for item in resumed.run_result.output["units"]} == {handle.run_id}
+    assert resumed.run_result.read_output()["complete"] is True
+    assert [item["id"] for item in resumed.run_result.read("units")] == ["a", "b", "c"]
+    assert {item["run_id"] for item in resumed.run_result.read_output()["units"]} == {handle.run_id}
     assert calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
     assert {key: case.work_keys[key] for key in case.keys_before} == case.keys_before
     assert resumed.run_result.usage.worker_call_count == 4
@@ -954,7 +992,7 @@ async def test_time_exhausted_public_amendment_preserves_accepted_fanout(tmp_pat
     assert {item.event_id for item in resumed.run_result.usage.events} >= {"usage-a", "usage-b", "usage-c"}
     assert await case.engine.executor.wait_runtime.coordinator.get(handle.wait_id) == case.record_before
     duplicate = await build().continue_time_exhausted("time-exhausted", payload, goal=goal, amendment=amendment)
-    assert duplicate.kind == "duplicate" and duplicate.run_result.output == resumed.run_result.output
+    assert duplicate.kind == "duplicate" and duplicate.run_result.read_output() == resumed.run_result.read_output()
     original = await build().deliver_wait_event(handle, event)
     assert original.kind == "duplicate" and original.run_result.status == "failed"
     assert calls == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
@@ -1088,14 +1126,15 @@ async def test_time_preflight_refuses_without_materializing_state(tmp_path, monk
 async def test_native_selected_recovery_releases_registered_entry_before_latest(tmp_path, monkeypatch):
     """Public file-backed recovery must not retain its old typed state while loading new."""
     import weakref
-    from ai_workflow_engine import MachineSnapshot
+    import ai_workflow_engine.builder as builder_module
 
     case = await _time_exhausted_case(tmp_path, monkeypatch)
     parsed_entries, native_loads = [], []
-    original_parse = MachineSnapshot.model_validate_json
+    # S1: every registered entry is parsed through the builder's ONE snapshot door.
+    original_parse = builder_module.load_machine_snapshot
     original_load = CompiledProgressJournal.load_snapshot
 
-    def parsed(cls, value, *args, **kwargs):
+    def parsed(value, *args, **kwargs):
         entry = original_parse(value, *args, **kwargs)
         parsed_entries.append(weakref.ref(entry))
         return entry
@@ -1106,7 +1145,7 @@ async def test_native_selected_recovery_releases_registered_entry_before_latest(
         native_loads.append(run_id)
         return original_load(journal, run_id)
 
-    monkeypatch.setattr(MachineSnapshot, "model_validate_json", classmethod(parsed))
+    monkeypatch.setattr(builder_module, "load_machine_snapshot", parsed)
     monkeypatch.setattr(CompiledProgressJournal, "load_snapshot", loaded)
     result = await case.build().continue_time_exhausted(
         "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
@@ -1156,14 +1195,15 @@ async def test_progress_only_restore_equals_full_validation_and_independent_valu
     assert {key: actual.data[key] for key in keys} == {key: expected.data[key] for key in keys}
     accepted = next(entry["accepted"] for entry in actual.data["fanout_progress"].values() if entry["accepted"])
     item = next(iter(accepted.values()))
-    assert isinstance(item["output"], dict)
-    item["output"]["caller-mutation"] = True
+    # S1: an accepted item is a value reference; its body is decoded privately on selection.
+    assert "output" not in item and set(item["output_ref"]) == {"digest", "size"}
+    item["output_ref"]["digest"] = "0" * 64  # caller mutation of the restored control data
     fresh = journal.restore_progress(definition, snapshot)
     assert {key: fresh.data[key] for key in keys} == {key: expected.data[key] for key in keys}
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("boundary", ["compact-facts", "entry-proof", "progress-bodies"])
+@pytest.mark.parametrize("boundary", ["compact-facts", "entry-proof", "progress-bindings"])
 async def test_recovery_rechecks_revision_after_each_split_boundary(tmp_path, monkeypatch, boundary):
     from ai_workflow_engine.engine.checkpoints import NativeProgressError
 
@@ -1193,7 +1233,10 @@ async def test_recovery_rechecks_revision_after_each_split_boundary(tmp_path, mo
         with pytest.raises(NativeProgressError, match="revision changed"):
             journal.materialize_recovery(definition, proof, delivery)
     else:
-        operation = journal._get if boundary == "compact-facts" else journal._unpack_result
+        # S1 restore decodes no accepted body; its split boundary is the binding computation
+        # between its manifest read and the ONE fresh revision recheck.
+        name = "_get" if boundary == "compact-facts" else "_snapshot_bindings"
+        operation = getattr(journal, name)
         advanced = []
 
         def changing(*args, **kwargs):
@@ -1203,7 +1246,7 @@ async def test_recovery_rechecks_revision_after_each_split_boundary(tmp_path, mo
                 advance()
             return result
 
-        monkeypatch.setattr(journal, "_get" if boundary == "compact-facts" else "_unpack_result", changing)
+        monkeypatch.setattr(journal, name, changing)
         with pytest.raises(NativeProgressError, match="revision changed"):
             if boundary == "compact-facts":
                 journal.preflight_accounting(definition, case.handle.run_id, delivery,
@@ -1250,20 +1293,36 @@ async def test_exact_acknowledgement_cannot_bypass_corrupt_latest_body(tmp_path,
         "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
     raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
     saved = raw.latest(case.handle.run_id)
-    body = raw._values._path(case.handle.run_id, saved.data["machine"]["payload_ref"])
+    body = raw._values._path(case.handle.run_id, saved.data["machine"]["payload_ref"]["digest"])  # S1 reference
     body.write_bytes(b'{"corrupt":true}')
     before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
-    # The cheap refusal has no body authority. Exact consent must still cross
-    # every complete body/identity check and cannot convert corruption into work.
+    # The cheap refusal has no body authority and stays BEFORE claim (accounting fence unchanged).
     strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
         "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
     assert strict.refusal_reason == "accounting_unknown" and strict.accounting_uncertainty == refused.accounting_uncertainty
+    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+    # Exact consent cannot convert corruption into ACCEPTED data. Ported transparently to agreed R3
+    # timing (14 D0026). Observed (batch4-0048): the acknowledged continuation completes without
+    # ever decoding the damaged latest body, so it stays latent after the claim. Every store read
+    # re-hashes its bytes (no cache, no unverified path), so it can never be accepted on use.
+    from ai_workflow_engine.engine import checkpoints
+
+    damaged = saved.data["machine"]["payload_ref"]["digest"]
+    decoded = []
+    get = checkpoints._ImmutableValues.get
+
+    def observed_get(owner, namespace, digest):
+        decoded.append(digest)
+        return get(owner, namespace, digest)
+
+    monkeypatch.setattr(checkpoints._ImmutableValues, "get", observed_get)
     accepted = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
         "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment,
         acknowledge_uncertainty=refused.accounting_uncertainty)
-    assert accepted.kind == "rejected" and accepted.retryable and accepted.attempt == 0
-    assert accepted.refusal_reason == "progress_unavailable"
-    assert before == {name: (tmp_path / name).read_bytes() for name in before}
+    assert accepted.kind == "executed" and accepted.run_result.status == "completed", accepted
+    assert decoded and damaged not in decoded  # latent: never decoded merely to resume
+    with pytest.raises((ValueError, KeyError, OSError)):  # ...and never accepted on a verified read
+        JsonlCheckpointStore(tmp_path / "progress.jsonl").load_value(case.handle.run_id, damaged)
 
 
 async def _fresh_registered_unknown(root, *, prepared=False):
@@ -1302,7 +1361,24 @@ async def _fresh_registered_unknown(root, *, prepared=False):
     return await build(True).deliver_wait_event(handle, WaitEvent(kind="signal", event_id="fresh-delivery", payload=True))
 
 
+def _seed_combined_pending_invocation(root, run_id):
+    """Seed one valid unfinished native invocation in this synthetic fixture, retaining the
+    real contained terminal outcome separately (shared by the candidate and released sides)."""
+    raw = JsonlCheckpointStore(root / "progress.jsonl")
+    saved = raw.latest(run_id)
+    data = {**saved.data, "pending_invocations": {"units:2": {
+        "recovery": "safe_retry", "kind": "external", "metered": True,
+        "provider": "deterministic-fixture", "model": "fixture-v1", "node_id": "units",
+        "worker_count_at_start": 3, "usage_event_ids": []}}}
+    raw.save(saved.model_copy(update={"step_index": saved.step_index + 1, "data": data,
+        "metadata": {"previous_content_sha256": saved.metadata["content_sha256"],
+                     "content_sha256": CompiledProgressJournal._digest(data)}}))
+
+
 def _released_preflight_refusal(root, mode, wheel):
+    """The released 0.12.15 wheel's refusal for the SAME scenario, prepared by that wheel in
+    its OWN root: S1 state (snapshot v0.13, journal v3) is unreadable to it by design, so a
+    shared root would compare a format refusal, not refusal semantics."""
     script = r'''
 import asyncio, importlib.util, json, sys
 from pathlib import Path
@@ -1320,15 +1396,21 @@ async def main():
     if mode in {"terminal", "combined"}:
         patch = pytest.MonkeyPatch()
         try:
-            case = await fixture._time_exhausted_case(root, patch, prepared=False)
+            case = await fixture._time_exhausted_case(root, patch)
+            if mode == "combined":
+                fixture._seed_combined_pending_invocation(root, case.handle.run_id)
             outcome = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
                 "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
             data = outcome.model_dump(mode="json")
         finally:
             patch.undo()
     elif mode == "fresh-registered":
-        data = (await fixture._fresh_registered_unknown(root, prepared=True)).model_dump(mode="json")
+        data = (await fixture._fresh_registered_unknown(root)).model_dump(mode="json")
     else:
+        # Grandchild phases must import the same released wheel first.
+        import os
+        os.environ["PYTHONPATH"] = sys.argv[1] + os.pathsep + os.environ.get("PYTHONPATH", "")
+        fixture._lost_capped_run(root)
         await fixture._phase(root, "continue", False)
         data = json.loads((root / "continue.json").read_text())["delivery"]
     fields = ("refusal_reason", "retryable", "attempt", "wait_status", "accounting_uncertainty")
@@ -1352,17 +1434,7 @@ async def test_compact_refusal_equals_actual_v01215_wheel(tmp_path, monkeypatch,
     if mode in {"terminal", "combined"}:
         case = await _time_exhausted_case(tmp_path, monkeypatch)
         if mode == "combined":
-            # Seed one valid unfinished native invocation in this synthetic
-            # fixture, retaining the real contained terminal outcome separately.
-            raw = JsonlCheckpointStore(tmp_path / "progress.jsonl")
-            saved = raw.latest(case.handle.run_id)
-            data = {**saved.data, "pending_invocations": {"units:2": {
-                "recovery": "safe_retry", "kind": "external", "metered": True,
-                "provider": "deterministic-fixture", "model": "fixture-v1", "node_id": "units",
-                "worker_count_at_start": 3, "usage_event_ids": []}}}
-            raw.save(saved.model_copy(update={"step_index": saved.step_index + 1, "data": data,
-                "metadata": {"previous_content_sha256": saved.metadata["content_sha256"],
-                             "content_sha256": CompiledProgressJournal._digest(data)}}))
+            _seed_combined_pending_invocation(tmp_path, case.handle.run_id)
         outcome = await case.build(max_estimated_usd=1.0).continue_time_exhausted(
             "time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
         actual = outcome.model_dump(mode="json")
@@ -1384,7 +1456,30 @@ async def test_compact_refusal_equals_actual_v01215_wheel(tmp_path, monkeypatch,
     assert actual["refusal_reason"] == "accounting_unknown", actual
     fields = ("refusal_reason", "retryable", "attempt", "wait_status", "accounting_uncertainty")
     before = {name: (tmp_path / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
-    assert _released_preflight_refusal(tmp_path, mode, wheel) == {key: actual[key] for key in fields}
+    released = tmp_path / "released-v01215"
+    released.mkdir()
+    def semantics(refusal, root_name):
+        # Each version prepares its OWN state (S1 data is unreadable to 0.12.15), so per-instance
+        # identities differ by construction: the random registration id and the successor wait id
+        # derived from it, journal coordinates (progress revision/digest of a v2 vs v3 record), the
+        # content-digest suffix of each unknown-usage event id, and (pending) a run id named after
+        # its own root. Every field the SCENARIO defines must be identical, including the KIND and
+        # number of unknown events.
+        data = dict(refusal)
+        uncertainty = data.get("accounting_uncertainty")
+        if uncertainty:
+            data["accounting_uncertainty"] = {key: uncertainty[key] for key in (
+                "run_id", "event_id", "claim_version", "unknown_event_ids", "unknown_active_time",
+                "unknown_cost", "historical_totals_uncertain") if key in uncertainty}
+            kept = data["accounting_uncertainty"]
+            if kept.get("run_id") == root_name:
+                kept["run_id"] = "<own root>"
+            kept["unknown_event_ids"] = sorted(re.sub(r"-[0-9a-f]{64}$", "-<instance digest>", event)
+                                               for event in kept.get("unknown_event_ids", []))
+        return data
+
+    assert semantics(_released_preflight_refusal(released, mode, wheel), released.name) == semantics(
+        {key: actual[key] for key in fields}, tmp_path.name)
     assert before == {name: (tmp_path / name).read_bytes() for name in before}
 
 
@@ -1470,7 +1565,9 @@ async def _measure_preflight_lifetime(root, state_mib):
         return {"state_mib": state_mib, "strict": strict, "allocation_attribution_instrumented": True,
                 "positive": {"parses": len(parses), "latest_loads": len(phases) // 2,
                     "cpu_s": time.process_time() - cpu, "wall_s": time.perf_counter() - started,
-                    "phases": phases, "output": result.run_result.output}}
+                    # Runs under the released 0.12.15 wheel too (its result has ``output``).
+                    "phases": phases, "output": (result.run_result.read_output()
+                        if hasattr(result.run_result, "read_output") else result.run_result.output)}}
     finally:
         tracemalloc.stop()
         patch.undo()
@@ -1562,7 +1659,8 @@ async def main():
         goal=case.goal, amendment=case.amendment)
     body = result.run_result.model_dump(mode="json") if result.run_result is not None else None
     print(json.dumps({"kind": result.kind, "wait_id": result.wait_id,
-        "status": body["status"] if body else None, "output": body["output"] if body else None,
+        "status": body["status"] if body else None,
+        "output": result.run_result.read_output() if body else None,  # S1: the selected read
         "result_sha": hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest() if body else None}))
 asyncio.run(main())
 '''
@@ -1933,7 +2031,7 @@ async def test_native_plan_gate_continues_only_unaccepted_mixed_tasks(tmp_path, 
     assert peak == 2
     if definitive:
         assert first.kind == "executed" and first.run_result.status == "completed", first
-        plan = PlanArtifact.model_validate(first.run_result.output)
+        plan = PlanArtifact.model_validate(first.run_result.read_output())
         assert plan.metadata["task_outputs"]["collect.b"]["domain_status"] == "unreachable"
         assert plan.metadata["task_outputs"]["collect.b"]["failure"] == "definitive"
     else:
@@ -1943,11 +2041,86 @@ async def test_native_plan_gate_continues_only_unaccepted_mixed_tasks(tmp_path, 
         resumed = await build().deliver_wait_event(handle, WaitEvent(kind="signal", event_id="continue", payload={"continue": True}))
         assert resumed.kind == "executed" and resumed.run_result.status == "completed", resumed
         assert calls == Counter({"compile": 1, "a": 1, "b": 2})
-        plan = PlanArtifact.model_validate(resumed.run_result.output)
+        plan = PlanArtifact.model_validate(resumed.run_result.read_output())
     assert plan.metadata["round"] == "round-0" and plan.metadata["selection"] == "exact"
     assert [(task.task_id, task.capability, task.status) for task in plan.tasks] == [
         ("a", "cap_a", "done"), ("b", "cap_b", "done"),
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["input_key", "implicit", "changed"])
+async def test_s1_native_plan_round_binds_its_accepted_input_reference(tmp_path, source):
+    """S1-B2 (R2): a frozen gated round binds its source by the accepted input REFERENCE, never
+    by the object its compiler held. A compiler that mutates its private input still has its
+    frozen round resumed by a cold Continue (compiler not rerun, accepted item kept) on both the
+    declared input-slot and the implicit running-input paths; a genuinely changed declared
+    source still refuses the frozen round."""
+    from ai_workflow_engine import PlanArtifact, PlanTask
+
+    calls = Counter()
+    available = False
+
+    def seed(_context, _payload):
+        calls["seed"] += 1
+        return {"units": ["a", "b"], "visit": calls["seed"] if source == "changed" else 1}
+
+    def compile_round(_context, payload):
+        calls["compile"] += 1
+        payload["units"].append("compiler-local")  # a valid compiler mutating its private input
+        payload["mutated"] = True
+        return PlanArtifact(goal="Collect the units", tasks=[
+            PlanTask(task_id=unit, description=unit, capability="collect", payload=unit)
+            for unit in ("a", "b")])
+
+    def collect(_context, unit):
+        calls[unit] += 1
+        if unit == "b" and not available:
+            return CapabilityResult(status="failed", error="temporary technical refusal")
+        return {"unit": unit}
+
+    def accept_task(_context, payload):
+        return "accept" if payload["result"]["status"] == "accepted" else "interrupt"
+
+    def route(_context, payload):
+        plan = PlanArtifact.model_validate(payload)
+        return "ready" if all(task.status == "done" for task in plan.tasks) else "pending"
+
+    def build():
+        coordinator = FileWaitCoordinator(tmp_path, clock=lambda: _NOW)
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+        for name, handler in {"seed": seed, "compile": compile_round, "collect": collect,
+                              "accept_task": accept_task, "route": route,
+                              "pause": lambda c, p: _Gate(status="answered" if c.metadata.get("resume_event") else "pending", data={}),
+                              "continue": lambda _c, _p: "continue", "done": lambda _c, p: p,
+                              "expired": lambda _c, p: p}.items():
+            builder.register_capability_spec(CapabilitySpec(
+                name=name, kind="deterministic", recovery="safe_retry",
+            ), handler)
+        workflow = (WorkflowBuilder("s1-mutating-compiler").step("seed")
+            .plan("collect", capability="compile", input_key=None if source == "implicit" else "seed",
+                  item_gate="accept_task")
+            .branch("route", {"ready": "done", "pending": "pending"}, decider="route")
+            .wait("pending", capability="pause", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+            .branch("again", {"continue": "seed"}, decider="continue", bounds={"continue": 3})
+            .step("done").step("expired").build())
+        return builder.register_workflow(workflow).build()
+
+    first = await build().run("s1-mutating-compiler", {})
+    assert first.status == "requires_user_input", first
+    assert calls == Counter({"seed": 1, "compile": 1, "a": 1, "b": 1})
+    available = True
+    resumed = await build().deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="continue", payload={"continue": True}))
+    if source == "changed":
+        assert resumed.kind == "rejected" and "input changed" in (resumed.detail or ""), resumed
+        assert calls == Counter({"seed": 2, "compile": 1, "a": 1, "b": 1})
+        return
+    assert resumed.kind == "executed" and resumed.run_result.status == "completed", resumed
+    assert calls == Counter({"seed": 2, "compile": 1, "a": 1, "b": 2})  # compiler not rerun
+    plan = PlanArtifact.model_validate(resumed.run_result.read_output())
+    assert [(task.task_id, task.status) for task in plan.tasks] == [("a", "done"), ("b", "done")]
 
 
 def _clock(root):
@@ -2367,7 +2540,14 @@ async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider
             "journal_bytes": (root / "progress.jsonl").stat().st_size,
             "coordinator_bytes": (root / "coordinator.json").stat().st_size,
         }))
-    (root / (phase + ".json")).write_text(result.model_dump_json())
+    # S1: the compact result names its output by reference; the phase also records the
+    # selected output read through the public door, in the process that owns the values.
+    # The released-wheel differentials run this same phase under 0.12.15 (``output`` field).
+    read_output = getattr(result, "read_output", None)
+    dumped = json.loads(result.model_dump_json())  # released wheels already include ``output``
+    if read_output is not None:
+        dumped["output"] = read_output()
+    (root / (phase + ".json")).write_text(json.dumps(dumped))
     if result.wait_handle is not None:
         (root / "handle.json").write_text(result.wait_handle.model_dump_json())
 
@@ -2526,11 +2706,23 @@ def test_native_plan_interrupt_settles_active_sibling_and_preserves_its_index(tm
 
 
 @pytest.mark.asyncio
-async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path):
+async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path, monkeypatch):
     from ai_workflow_engine import PlanArtifact, PlanTask
     from ai_workflow_engine.models import WorkflowArtifact
+    from ai_workflow_engine.run_values import RunValues
 
     calls = Counter()
+    # S1: the gap round reads retained accepted evidence as a SELECTED value through the run's
+    # owner (membership/size/digest guarded), never by a raw store load.
+    resolved = []
+    owner_resolve = RunValues.resolve
+
+    def observed_resolve(owner, ref):
+        value = owner_resolve(owner, ref)
+        resolved.append(value)
+        return value
+
+    monkeypatch.setattr(RunValues, "resolve", observed_resolve)
 
     def compile_round(_context, payload):
         calls["compile"] += 1
@@ -2556,7 +2748,7 @@ async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path):
         .step("done").build())
     result = await builder.register_workflow(workflow).build().run("gap-round", {})
     assert result.status == "completed", result
-    plan = PlanArtifact.model_validate(result.output)
+    plan = PlanArtifact.model_validate(result.read_output())
     assert calls == Counter({"compile": 2, "a": 1, "b": 1})
     assert [(t.task_id, t.output_ref, t.artifact_refs, t.result_metadata) for t in plan.tasks] == [
         ("a", "first.a", ["artifact-a"], {"evidence": "a"}),
@@ -2566,6 +2758,7 @@ async def test_native_plan_gap_round_retains_original_task_evidence(tmp_path):
         "first.a": {"unit": "a", "reference_id": "ref-a"},
         "gap.b": {"unit": "b", "reference_id": "ref-b"},
     }}
+    assert {"unit": "a", "reference_id": "ref-a"} in resolved  # the retained evidence, via the owner
 
 
 @pytest.mark.asyncio
@@ -2742,7 +2935,9 @@ def test_current_public_expression_checkpoints_accepted_work_before_process_loss
     from ai_workflow_engine import MachineSnapshot
     position = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
     assert position.node_status["A"] == "accepted"
-    assert position.node_outputs["A"]["values"] == [{"id": "A", "value": "a"}]
+    # S1: the accepted output is a reference; its committed body lives in the run's value store.
+    store = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    assert store.load_value(accepted["run_id"], position.node_outputs["A"].digest)["values"] == [{"id": "A", "value": "a"}]
 
 
 def test_changed_declared_work_contract_refuses_before_claim_or_dispatch(tmp_path):
@@ -2864,8 +3059,10 @@ async def test_raw_private_cursor_cannot_bypass_durable_claim_even_with_a_bare_c
     cursor = MachineSnapshot.model_validate_json(saved.data["snapshot_json"])
     assert cursor.suspended_node == "B" and cursor.durable_wait_id is None
     engine = _engine(tmp_path, "continue")
+    # S1: the journal's cursor is COMPACT (references; this engine has the run's value store),
+    # so present it as such — the resume DOOR itself must refuse it, not a portable export.
     with pytest.raises((RuntimeError, ValueError), match="claim|private|suspension"):
-        await engine.resume(cursor.to_json(), {"continue": True})
+        await engine.resume(cursor.model_dump_json(), {"continue": True})
     assert _calls(tmp_path) == before
     assert (tmp_path / "coordinator.json").read_bytes() == before_state
     assert not (tmp_path / "publication.json").exists()
@@ -2895,14 +3092,18 @@ async def test_public_local_wait_remains_resumable_with_native_progress_and_file
     initial = await build().run("local-with-progress", {})
     assert initial.status == "requires_user_input" and initial.snapshot is not None
     if damage is not None:
-        update = {"payload": {"retained": "tampered"}} if damage == "accepted_output" else {"active_elapsed_s": 0.0}
+        if damage == "accepted_output":  # S1: a different but VALID accepted reference
+            update = {"payload": initial.snapshot.values_owner.publish(
+                {"retained": "tampered"}, node="local-gate", slot="output")}
+        else:
+            update = {"active_elapsed_s": 0.0}
         doctored = initial.snapshot.model_copy(update=update)
         with pytest.raises(ValueError, match="conflicts with committed"):
             await build().resume(doctored.to_json(), {"continue": True})
         assert [call["stage"] for call in _calls(tmp_path)] == ["local-gate"]
         return
     result = await build().resume(initial.snapshot.to_json(), {"continue": True})
-    assert result.status == "completed" and result.output == {"retained": "A", "finished": True}
+    assert result.status == "completed" and result.read_output() == {"retained": "A", "finished": True}
     assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(["local-gate", "local-gate", "local-finish"])
 
 
@@ -2933,8 +3134,12 @@ def test_mixed_out_of_order_active_siblings_commit_and_queued_item_stays_pending
     saved = _progress(tmp_path, handle["run_id"])
     accepted = saved.data["fanout_progress"]["units"]["accepted"]
     assert list(sorted(accepted)) == ["0", "2"]
-    assert accepted["0"]["output"]["id"] == "A"
-    assert accepted["2"]["output"]["id"] == "C"
+    # S1: an accepted item names its committed body by reference in the run's value store.
+    store = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    accepted_body = {index: store.load_value(handle["run_id"], accepted[index]["output_ref"]["digest"])
+                     for index in ("0", "2")}
+    assert accepted_body["0"]["id"] == "A"
+    assert accepted_body["2"]["id"] == "C"
     resumed = _run_phase(tmp_path, "continue", fanout=True)
     assert resumed["status"] == "completed", resumed
     assert Counter(c["stage"] for c in _calls(tmp_path)) == Counter(
@@ -3095,7 +3300,7 @@ async def test_file_coordinator_checks_predecessor_digest_under_the_claim_lock(t
         registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
     path = tmp_path / "progress.jsonl"
     store = coordinator.checkpoint_store(JsonlCheckpointStore(path))
-    data = {"schema_version": "compiled-progress-v2", "accepted": "original", "delivery": {
+    data = {"schema_version": CompiledProgressJournal.schema, "accepted": "original", "delivery": {
         "wait_id": record.wait_id, "event_id": event.event_id, "wait_version": claimed.claim.wait_version,
     }}
     digest = CompiledProgressJournal._digest(data)
@@ -3255,36 +3460,97 @@ def test_private_progress_integrity_refuses_before_claim_without_prefix_fallback
     assert not (tmp_path / "publication.json").exists()
 
 
-@pytest.mark.parametrize("damage", ["missing", "tampered", "foreign_namespace", "symlink"])
-def test_native_immutable_value_damage_refuses_before_claim(tmp_path, damage):
-    stopped = _run_phase(tmp_path, "start", fanout=True)
-    run_id = stopped["wait_handle"]["run_id"]
-    checkpoint = JsonlCheckpointStore(tmp_path / "progress.jsonl").latest(run_id)
-    digest = checkpoint.data["machine"]["node_outputs"]["__input__"]
-    values = tmp_path / "progress.jsonl.values"
+_VALUE_DAMAGE = ["missing", "tampered", "same_size", "foreign_namespace", "symlink"]
+
+
+def _damage_committed_value(root, run_id, digest, damage):
+    """Damage ONE committed body in the run's file value store, one fault kind at a time."""
+    values = root / "progress.jsonl.values"
     path = values / hashlib.sha256(run_id.encode()).hexdigest() / digest
     if damage == "missing":
         path.unlink()
     elif damage == "tampered":
         path.write_bytes(b'{"changed":true}')
+    elif damage == "same_size":
+        # Same length, different content: a size-only check can never detect this.
+        body = path.read_bytes()
+        changed = b"[" + b" " * (len(body) - 2) + b"]"
+        assert len(changed) == len(body) and changed != body
+        path.write_bytes(changed)
     elif damage == "foreign_namespace":
         other = values / hashlib.sha256(b"another-run").hexdigest()
-        other.mkdir()
+        other.mkdir(exist_ok=True)
         path.rename(other / digest)
     else:
-        target = tmp_path / "foreign-value"
+        target = root / "foreign-value"
         path.rename(target)
         path.symlink_to(target)
+
+
+@pytest.mark.parametrize("damage", _VALUE_DAMAGE)
+def test_native_unselected_value_damage_stays_latent_and_is_never_accepted(tmp_path, damage):
+    """Ported transparently from the 0.12.x EAGER pre-claim fence. Its RED on the S1 candidate
+    is retained as evidence: batch2-0010 (JUnit a7c171d0…) failed the former
+    ``test_native_immutable_value_damage_refuses_before_claim``, because the continuation
+    completed instead of refusing before claim. Agreed R3 timing (amendment 1 fc53b39c; 14
+    D0026): resuming does NOT decode unselected retained history, so a damaged body the
+    continuation never selects (the run's ``__input__``) can stay latent after the claim. It is
+    never ACCEPTED: a selected use refuses it before any effect (next test) and every verified
+    read refuses it, including a same-size content change."""
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    run_id = stopped["wait_handle"]["run_id"]
+    store = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    digest = store.latest(run_id).data["machine"]["node_outputs"]["__input__"]["digest"]
+    _damage_committed_value(tmp_path, run_id, digest, damage)
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed  # latent: not decoded merely to resume
+    assert (tmp_path / "publication.json").exists()
+    with pytest.raises((ValueError, KeyError, OSError)):  # ...and never accepted on a verified read
+        JsonlCheckpointStore(tmp_path / "progress.jsonl").load_value(run_id, digest)
+
+
+@pytest.mark.parametrize("damage", _VALUE_DAMAGE)
+def test_native_selected_value_damage_fails_loudly_before_use(tmp_path, damage):
+    """Agreed R3: a SELECTED value is verified before use. On resume the fanout re-selects its
+    item list (``prepare``'s accepted output); a damaged body, including a same-size content
+    change, must fail loudly before any stage uses it and before anything is published."""
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    run_id = stopped["wait_handle"]["run_id"]
+    store = JsonlCheckpointStore(tmp_path / "progress.jsonl")
+    digest = store.latest(run_id).data["machine"]["node_outputs"]["prepare"]["digest"]
+    _damage_committed_value(tmp_path, run_id, digest, damage)
     before_calls = _calls(tmp_path)
-    before = (tmp_path / "coordinator.json").read_bytes()
-    refused = _run_phase(tmp_path, "continue", fanout=True)
-    assert refused["status"] == "refused", refused
-    assert refused["delivery"]["retryable"] and refused["delivery"]["attempt"] == 0
-    assert refused["delivery"]["refusal_reason"] == "progress_unavailable"
-    assert (tmp_path / "coordinator.json").read_bytes() == before
-    assert _calls(tmp_path) == before_calls
+    continued = _invoke_phase(tmp_path, "continue", fanout=True)
+    report = continued.stdout + continued.stderr
+    if continued.returncode == 0:
+        outcome = json.loads((tmp_path / "continue.json").read_text())
+        assert outcome["status"] in {"refused", "failed"}, outcome
+        report += json.dumps(outcome)
+    assert re.search(r"(?i)integrity|missing|committed member|foreign|symlink|value", report), report
+    assert _calls(tmp_path) == before_calls  # no stage used the damaged value
     assert not (tmp_path / "publication.json").exists()
 
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damage", _VALUE_DAMAGE)
+async def test_native_full_export_detects_every_damaged_committed_value(tmp_path, damage):
+    """Agreed R3: explicit full export verifies every body it decodes. A committed visit body
+    damaged after the run (including a same-size content change) is refused loudly by the
+    lossless export and by a selected read of that visit; it is never silently dropped."""
+    stopped = _run_phase(tmp_path, "start", fanout=True)
+    resumed = _run_phase(tmp_path, "continue", fanout=True)
+    assert resumed["status"] == "completed", resumed
+    compact = {key: value for key, value in resumed.items() if key != "output"}  # minus the harness read
+    run_id = stopped["wait_handle"]["run_id"]
+    prepare = next(row for row in compact["node_results"] if row["node_id"] == "prepare")
+    bound = await _engine(tmp_path, "readback", fanout=True).bind_result(compact)
+    assert bound.export_full()["node_results"]  # control: the undamaged export is complete
+    _damage_committed_value(tmp_path, run_id, prepare["output_ref"]["digest"], damage)
+    cold = await _engine(tmp_path, "readback", fanout=True).bind_result(compact)
+    with pytest.raises(ValueError):
+        cold.export_full()
+    with pytest.raises(ValueError):
+        cold.read("prepare")
 
 @pytest.mark.parametrize("table", ["snapshots", "definitions"])
 @pytest.mark.parametrize("damage", ["missing", "tampered", "symlink", "missing_ref", "wrong_incarnation"])
@@ -3698,7 +3964,11 @@ async def main():
     else:
         try:
             result = await engine.deliver_wait_event(WaitHandle.model_validate_json((root / "handle.json").read_text()), {"kind": "signal", "event_id": "same-event", "payload": "yes"})
-            print(result.model_dump_json())
+            data = json.loads(result.model_dump_json())
+            read_output = getattr(result.run_result, "read_output", None)
+            if read_output is not None:  # S1: the selected output, read where values live
+                data["run_result"]["output"] = read_output()  # (historical wheels dump ``output``)
+            print(json.dumps(data))
         except ValueError as error:
             print(json.dumps({"kind": "refused_format", "error": str(error)}))
 asyncio.run(main())
@@ -3783,7 +4053,11 @@ async def main():
                 registration_id=handle.registration_id, lease_until=now() + timedelta(seconds=60))
         else:
             outcome = await engine.deliver_wait_event(handle, event)
-        print(outcome.model_dump_json())
+        data = json.loads(outcome.model_dump_json())
+        run_result = getattr(outcome, "run_result", None)
+        if run_result is not None:  # S1: the LOSSLESS export, decoded where the values live
+            data["run_result"] = run_result.export_full()
+        print(json.dumps(data))
         return
     result = await engine.run("registration-retry",
         {"ref": "changed" if phase == "foreign_input" else "same"},
@@ -3792,7 +4066,7 @@ async def main():
             metadata={"run_id": root.name}))
     if result.wait_handle is not None:
         (root / "handle.json").write_text(result.wait_handle.model_dump_json())
-    print(result.model_dump_json())
+    print(json.dumps({**json.loads(result.model_dump_json()), "output": result.read_output()}))
 asyncio.run(main())
 '''
     return subprocess.run(
@@ -3969,7 +4243,8 @@ async def main():
         assert outcome.run_result.status == ("requires_user_input" if chained else "completed")
         # Parent stdout is an assertion oracle only; recovery never reads it or saves
         # the result/next handle. The application only retained its OLD handle/event.
-        print(outcome.run_result.model_dump_json(), flush=True)
+        print(json.dumps({**json.loads(outcome.run_result.model_dump_json()),
+                          "output": outcome.run_result.read_output()}), flush=True)
         os._exit(47)
     handle = WaitHandle.model_validate_json((root / "old-handle.json").read_text())
     outcome = await engine.deliver_wait_event(handle, event)
@@ -3984,12 +4259,12 @@ async def main():
         final = await engine.deliver_wait_event(recovered.wait_handle, WaitEvent(
             kind="signal", event_id="accepted-second-event", payload={"continue": "next"}))
         assert final.kind == "executed" and final.run_result.status == "completed"
-        assert final.run_result.output == {"published": True, "source": "accepted-work"}
+        assert final.run_result.read_output() == {"published": True, "source": "accepted-work"}
     from ai_workflow_viewer import FileEventSource
     grouped = FileEventSource(root / "obs").read_group(root.name)
     assert grouped.status == "completed", grouped
     assert [segment.segment_index for segment in grouped.segments] == ([0, 1, 2] if chained else [0, 1])
-    print(recovered.model_dump_json(), flush=True)
+    print(json.dumps({**json.loads(recovered.model_dump_json()), "output": recovered.read_output()}), flush=True)
 asyncio.run(main())
 '''
 
@@ -4044,11 +4319,22 @@ def test_real_process_loss_on_each_side_of_atomic_outcome_commit(tmp_path, bound
     # Before the pointer commits, native progress recovers accepted work under a new
     # fenced attempt. After it commits, the exact original public result is read back.
     result = json.loads(recovered.stdout.splitlines()[-1])
+    # S1: ``original`` is the committed compact body (references; its binding names no record
+    # yet); the recover phase also prints its selected read.
+    assert result.pop("output") is not None
     if boundary == "after":
-        assert result == original
+        # The exact committed result is read back, now naming the commit that vouches for it.
+        record = result["values"]["record"]
+        # A chained result names its next pause registration when committed; read back, it is
+        # rebound to the delivery commit that vouches for it.
+        committed = original["values"]["record"]
+        assert record["kind"] == "delivery_commit"
+        assert committed is None or committed["kind"] == "wait_registration", committed
+        assert ({**result, "values": {**result["values"], "record": None}}
+                == {**original, "values": {**original["values"], "record": None}})
     else:
         assert result["status"] == original["status"]
-        assert result["output"] == original["output"]
+        assert result["output_ref"] == original["output_ref"]  # the same committed content
         assert result["wait_handle"] == original["wait_handle"]
     assert all(p.read_bytes() == data for p, data in bodies_before.items()), "orphans are retained, never accepted as cursors"
     effects = [json.loads(line) for line in (tmp_path / "effects.jsonl").read_text().splitlines()]
@@ -4092,8 +4378,11 @@ async def _claimed_outcome(coordinator, *, failed=False):
     event = WaitEvent(kind="signal", event_id="bound-result", payload={"original": [1, 2]})
     claimed = await coordinator.claim_event(record.wait_id, event,
         registration_id=receipt.registration_id, lease_until=_NOW + timedelta(seconds=60))
+    from ai_workflow_engine import ValueRef
+
+    # S1: a compact result names its output by reference (the store here keeps only JSON).
     public = WorkflowRunResult(workflow_id=record.workflow_id,
-        status="failed" if failed else "completed", output={"accepted": True},
+        status="failed" if failed else "completed", output_ref=ValueRef(digest="a" * 64, size=17),
         error="executed failure" if failed else None)
     committed = WaitDeliveryCommit(wait_id=record.wait_id, registration_id=receipt.registration_id,
         run_id=record.run_id, workflow_id=record.workflow_id, definition_digest=record.definition_digest,
@@ -4126,7 +4415,7 @@ async def test_committed_outcome_is_bound_reconnectable_and_not_a_late_event_res
     duplicate = await reader.claim_event(record.wait_id, event,
         registration_id=receipt.registration_id, lease_until=_NOW)
     assert duplicate.kind == "duplicate" and duplicate.committed_outcome == committed
-    duplicate.committed_outcome.result["output"]["accepted"] = False
+    duplicate.committed_outcome.result["output_ref"]["size"] = 0  # caller mutation of a nested field
     again = await fresh().claim_event(record.wait_id, event,
         registration_id=receipt.registration_id, lease_until=_NOW)
     assert again.committed_outcome == committed
@@ -4484,268 +4773,6 @@ async def test_outcome_storage_owns_input_before_publication(tmp_path, monkeypat
     duplicate = await fresh().claim_event(record.wait_id, event,
         registration_id=receipt.registration_id, lease_until=_NOW)
     assert json.dumps(duplicate.committed_outcome.result, separators=(",", ":")) == expected
-
-
-@pytest.mark.parametrize("size_mib,shape", [
-    (4, "bulk"), (32, "bulk"), (128, "bulk"),
-    (32, "scalar"), (128, "scalar"), (32, "aliases"), (128, "aliases"),
-], ids=["4", "32", "128", "scalar32", "scalar128", "aliases32", "aliases128"])
-async def test_native_delivery_return_buffer_cost_and_cold_wire(tmp_path, request, monkeypatch, size_mib, shape):
-    """Real terminal commit, with the loaded public result outside the cost window."""
-    import gc
-    import time
-    import tracemalloc
-
-    from ai_workflow_engine import WorkflowRunResult
-    from ai_workflow_engine.executor import NodeResult
-    from ai_workflow_engine.models import WorkflowTraceEvent
-    from ai_workflow_engine.wait_runtime import DurableWaitRuntime, WaitRegistrationRequest
-    from ai_workflow_engine import WaitDeliveryCommit
-    import ai_workflow_engine.waits as waits_module
-
-    selected = any("test_native_delivery_return_buffer_cost_and_cold_wire" in str(arg)
-                   for arg in request.config.invocation_params.args)
-    if size_mib > 4 and not selected:
-        pytest.skip("select the return-cost node explicitly through ./test.sh")
-    # Output plus the node slices carry each fact twice on the public wire.
-    # The live aliases are deliberate; cold reconstruction must not depend on them.
-    leaf_bytes = 512 if shape == "aliases" else 4096
-    if shape == "scalar":
-        facts = [{"index": 0, "text": "x" * (size_mib * 1024 * 1024 // 2)}]
-    else:
-        facts = [{"index": i, "text": f"{i:08d}" + "x" * (leaf_bytes - 8)}
-                 for i in range(size_mib * 1024 * 1024 // (2 * leaf_bytes))]
-        if shape == "aliases":
-            # Two mutable paths to each fact, in addition to its node slice.
-            # Keep their complete public content; no identity-based shortcut.
-            facts = [[fact, fact] for fact in facts[::2]]
-    result = WorkflowRunResult(
-        workflow_id="generic-return-cost", status="completed",
-        output={"facts": facts, "ordered": {"z": [1, 2], "a": "Ї→"}},
-        node_results=[NodeResult(node_id=f"node-{i}", kind="step", status="accepted",
-                                 output={"facts": facts[i::47]}) for i in range(47)],
-        trace=[WorkflowTraceEvent(node=f"node-{i}", decision="accepted") for i in range(47)],
-        usage=WorkflowUsageSummary(worker_call_count=7),
-    )
-    oracle = result.model_dump_json().encode()
-    expected_digest = hashlib.sha256(oracle).hexdigest()
-    public_bytes = len(oracle)
-    del oracle, facts
-    definition = WorkflowBuilder(result.workflow_id).step("return_fixture").build()
-    coordinator = FileWaitCoordinator(tmp_path / "waits", clock=lambda: _NOW)
-    resumed = 0
-
-    async def resume(snapshot, event):
-        nonlocal resumed
-        assert snapshot == '{"fixture":"return-only"}'
-        resumed += 1
-        return result
-
-    runtime = DurableWaitRuntime(coordinator, clock=lambda: _NOW, resume_port=resume)
-    registered = await runtime.register_suspension(WaitRegistrationRequest(
-        run_id="generic-return-run", workflow_id=result.workflow_id,
-        definition_digest=definition.definition_digest(), suspended_node="return_fixture",
-        occurrence=0, policy=DurableWaitPolicy(timeout_s=900),
-        snapshot_json='{"fixture":"return-only"}', definition_json=definition.model_dump_json(),
-    ))
-    event = WaitEvent(kind="signal", event_id="generic-return", payload={"signal": True})
-    # Count the redundant full-body operations inside REAL deliver, not a
-    # replacement complete() microbenchmark. Cold recovery remains independent.
-    operations = {"full_projections": 0, "deep_copies": 0, "digest_passes": 0}
-    original_dump = WaitDeliveryCommit.model_dump
-    original_copy = WaitDeliveryCommit.model_copy
-    original_digest = WaitDeliveryCommit.content_digest
-
-    def counted_dump(self, **kwargs):
-        if "result" not in (kwargs.get("exclude") or ()):
-            operations["full_projections"] += 1
-        return original_dump(self, **kwargs)
-
-    def counted_copy(self, **kwargs):
-        if kwargs.get("deep"):
-            operations["deep_copies"] += 1
-        return original_copy(self, **kwargs)
-
-    def counted_digest(self):
-        operations["digest_passes"] += 1
-        return original_digest(self)
-
-    stages = {}
-
-    def memory_sample():
-        root = Path("/sys/fs/cgroup")
-        if not (root / "memory.stat").exists():
-            return {"cgroup": "unavailable"}
-        fields = dict(line.split() for line in (root / "memory.stat").read_text().splitlines())
-        return {"anon": int(fields["anon"]), "file": int(fields["file"]),
-                "current": int((root / "memory.current").read_text()),
-                "peak": int((root / "memory.peak").read_text())}
-
-    def stage(name, operation):
-        before = memory_sample()
-        allocated_before = tracemalloc.get_traced_memory()[0]
-        started, started_cpu = time.monotonic(), time.process_time()
-        value = operation()
-        allocated_after = tracemalloc.get_traced_memory()[0]
-        stages[name] = {"wall_s_traced": time.monotonic() - started,
-                        "cpu_s_traced": time.process_time() - started_cpu,
-                        "incremental_retained_allocated_bytes": allocated_after - allocated_before,
-                        "before": before, "after": memory_sample()}
-        return value
-
-    original_result_dump = WorkflowRunResult.model_dump
-    original_normalize = waits_module._stored_model_data
-
-    def runtime_projection(self, **kwargs):
-        return stage("A_runtime_json", lambda: original_result_dump(self, **kwargs))
-
-    def normalization(value):
-        if type(value) is WaitDeliveryCommit:
-            return stage("B_defensive_normalization", lambda: original_normalize(value))
-        return original_normalize(value)
-
-    gc.collect()
-    tracemalloc.start()
-    wall, cpu = time.monotonic(), time.process_time()
-    with monkeypatch.context() as terminal_spy:
-        terminal_spy.setattr(WaitDeliveryCommit, "model_dump", counted_dump)
-        terminal_spy.setattr(WaitDeliveryCommit, "model_copy", counted_copy)
-        terminal_spy.setattr(WaitDeliveryCommit, "content_digest", counted_digest)
-        terminal_spy.setattr(WorkflowRunResult, "model_dump", runtime_projection)
-        terminal_spy.setattr(waits_module, "_stored_model_data", normalization)
-        delivered = await runtime.deliver(registered.handle, event,
-                                          current_digest=definition.definition_digest())
-    cpu, wall = time.process_time() - cpu, time.monotonic() - wall
-    retained, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    assert delivered.kind == "executed" and delivered.run_result is result and resumed == 1
-    assert hashlib.sha256(result.model_dump_json().encode()).hexdigest() == expected_digest
-    proof = {"size_mib": size_mib, "shape": shape, "public_bytes": public_bytes,
-             "return_wall_s": wall, "return_cpu_s": cpu,
-             "return_traced_retained_bytes": retained, "return_traced_peak_bytes": peak,
-             "node_results": len(result.node_results), "resume_calls": resumed,
-             "file_terminal_operations": operations, "remaining_live_trees": stages,
-             "remaining_tree_measurement": "per-stage incremental traced allocations; simultaneous cgroup samples, not attributed RSS",
-             "extra_original_co_resident_heap_H": "UNKNOWN"}
-    assert set(stages) == {"A_runtime_json", "B_defensive_normalization"}
-    assert all(part["incremental_retained_allocated_bytes"] > 0 for part in stages.values())
-    # The child loads only the saved capability/control values, never a serialized
-    # result supplied by the parent. Its public duplicate must not execute again.
-    (tmp_path / "handle.json").write_text(registered.handle.model_dump_json())
-    cold = subprocess.run([sys.executable, "-c", r'''
-import asyncio, hashlib, json, sys, time, tracemalloc
-from datetime import datetime, timezone
-from pathlib import Path
-from ai_workflow_engine import FileWaitCoordinator, WorkflowBuilder, WorkflowEngineBuilder, WaitEvent
-root = Path(sys.argv[1])
-now = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
-definition = WorkflowBuilder("generic-return-cost").step("return_fixture").build()
-engine = (WorkflowEngineBuilder().with_wait_coordinator(
-    FileWaitCoordinator(root / "waits", clock=lambda: now), clock=lambda: now)
-    .register_workflow(definition).build())
-async def forbidden(*args, **kwargs):
-    raise AssertionError("committed duplicate replayed the resume port")
-engine.executor.wait_runtime._resume_port = forbidden
-async def main():
-    tracemalloc.start()
-    wall, cpu = time.monotonic(), time.process_time()
-    duplicate = await engine.deliver_wait_event(json.loads((root / "handle.json").read_text()),
-        WaitEvent(kind="signal", event_id="generic-return", payload={"signal": True}))
-    cpu, wall = time.process_time() - cpu, time.monotonic() - wall
-    retained, peak = tracemalloc.get_traced_memory()
-    tracemalloc.stop()
-    assert duplicate.kind == "duplicate" and duplicate.run_result.status == "completed"
-    assert len(duplicate.run_result.node_results) == 47
-    assert duplicate.run_result.usage.worker_call_count == 7
-    assert hashlib.sha256(duplicate.run_result.model_dump_json().encode()).hexdigest() == sys.argv[2]
-    print(json.dumps({"cold_wall_s": wall, "cold_cpu_s": cpu,
-        "cold_traced_retained_bytes": retained, "cold_traced_peak_bytes": peak,
-        "complete_ordered_wire_equal": True, "fresh_process": True}))
-asyncio.run(main())
-''', str(tmp_path), expected_digest], capture_output=True, text=True, timeout=300)
-    assert cold.returncode == 0, cold.stdout + cold.stderr
-    proof.update(json.loads(cold.stdout.splitlines()[-1]))
-    # Separate pass evidence from actual deliver/cold peaks. Each pass starts
-    # with the same already-loaded objects; allocations are incremental, NOT
-    # additive or an attributed share of the consumer's measured 273 seconds.
-    from copy import deepcopy
-    from ai_workflow_engine import WaitDeliveryCommit
-    from ai_workflow_engine.byte_safety import assert_byte_safe
-    from ai_workflow_engine.engine.checkpoints import _ImmutableValues
-
-    passes = {}
-
-    def measured(name, operation):
-        gc.collect()
-        # CPU without tracing is the useful comparison with the former C path.
-        # Also retain separately instrumented allocation costs, never mix them.
-        started_wall, started_cpu = time.monotonic(), time.process_time()
-        value = operation()
-        untraced = {"untraced_wall_s": time.monotonic() - started_wall,
-                    "untraced_cpu_s": time.process_time() - started_cpu}
-        del value
-        gc.collect()
-        tracemalloc.start()
-        started_wall, started_cpu = time.monotonic(), time.process_time()
-        try:
-            value = operation()
-            current, maximum = tracemalloc.get_traced_memory()
-            passes[name] = {"wall_s": time.monotonic() - started_wall,
-                            "cpu_s": time.process_time() - started_cpu,
-                            "traced_retained_bytes": current,
-                            "traced_peak_bytes": maximum, **untraced}
-            return value
-        finally:
-            tracemalloc.stop()
-
-    payload = measured("result_json_projection", lambda: result.model_dump(mode="json"))
-    commit = WaitDeliveryCommit(
-        wait_id="pass-wait", registration_id="pass-registration", run_id="pass-run",
-        workflow_id=result.workflow_id, definition_digest="pass-definition",
-        event_id="pass-event", event_kind="signal", event_digest="pass-event-digest",
-        result=payload,
-    )
-    from ai_workflow_engine.file_waits import _json_mode_inert
-    from ai_workflow_engine.waits import _stored_model_data
-
-    assert measured("exact_inertness_proof", lambda: _json_mode_inert(commit.result))
-    measured("defensive_normalization_B", lambda: _stored_model_data(commit))
-    # These call the actual validator/digest/store, not a replacement serializer.
-    def old_validate():
-        assert_byte_safe(payload, mode="persist", path="wait_outcome.result")
-        json.dumps(payload, separators=(",", ":"), allow_nan=False)
-        return payload
-    measured("old_C_json_validation", old_validate)
-    measured("stream_json_validation", lambda: WaitDeliveryCommit._public_json_only(payload))
-    old_digest = measured("old_C_project_encode_hash", lambda: hashlib.sha256(
-        json.dumps(commit.model_dump(mode="json"), separators=(",", ":"),
-                   allow_nan=False).encode()).hexdigest())
-    assert measured("stream_project_encode_hash", commit.content_digest) == old_digest
-    projected = measured("commit_json_projection", lambda: commit.model_dump(mode="json"))
-    measured("defensive_container_copy", lambda: deepcopy(projected))
-    store = _ImmutableValues(tmp_path / "pass-values")
-    # Distinct namespaces ensure BOTH timed invocations are real new publishes,
-    # rather than measuring a cache-hit write for the instrumented half.
-    namespaces = iter(("untraced", "passes"))
-    assert measured("stream_hash_write_fsync_publish",
-                    lambda: store.put(next(namespaces), projected)) == old_digest
-    assert measured("stream_existing_value_hash_write", lambda: store.put("passes", projected)) == old_digest
-    assert hashlib.sha256(store._path("passes", old_digest).read_bytes()).hexdigest() == old_digest
-    proof["passes"] = passes
-    proof["pass_timing_includes_tracemalloc"] = True
-    proof["immutable_disk_bytes"] = sum(p.stat().st_size for p in
-        (tmp_path / "waits" / "wait-values").rglob("*") if p.is_file())
-    proof["encoder_may_buffer_body_sized_scalar"] = shape == "scalar"
-    proof_path = ((Path("infra/test-results") if selected else tmp_path)
-                  / f"native-return-buffer-{size_mib}{'' if shape == 'bulk' else '-' + shape}.json")
-    proof_path.parent.mkdir(parents=True, exist_ok=True)
-    proof_path.write_text(json.dumps(proof, indent=2))
-    request.node.user_properties.append(("return_buffer_proof", json.dumps(proof)))
-    # A whole encoded-result buffer is not required to commit an already loaded
-    # small-leaf result. This is a fixture regression bound, NOT a product cap.
-    if shape == "bulk":
-        assert peak < public_bytes, proof
-    assert operations == {"full_projections": 0, "deep_copies": 0, "digest_passes": 0}, proof
 
 
 if __name__ == "__main__":

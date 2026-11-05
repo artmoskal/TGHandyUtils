@@ -222,7 +222,8 @@ async def run_anki_basic_card(
         raise ScenarioSemanticError(f"model produced an invalid card: {payload['card']}")
 
     builder.register_capability("author_card", author_card, kind="llm", output_model=CardDraft)
-    builder.register_capability("validate_card", validate_card, kind="deterministic")
+    # S1: a typed consumer declares its boundary; accepted values are JSON data otherwise.
+    builder.register_capability("validate_card", validate_card, kind="deterministic", input_model=CardDraft)
     builder.register_capability("render_note", render_note, kind="deterministic")
     builder.register_capability("reject_note", reject_note, kind="deterministic")
     builder.register_guard("card_gate", lambda payload: payload["verdict"])
@@ -242,7 +243,7 @@ async def run_anki_basic_card(
 
     if result.status != "completed":
         return _run_failed_outcome("anki_basic_card", result, started)
-    _require(" | " in (result.output or {}).get("note", ""), "rendered note is malformed", result)
+    _require(" | " in (result.read_output() or {}).get("note", ""), "rendered note is malformed", result)
     _require(_worker_calls(result) >= 1, "no real worker call was recorded", result)
     _require(
         _worker_calls(result) <= 2,
@@ -369,13 +370,13 @@ async def run_mageqa_local_audit(
     # the artifact must survive ORDINARY JSON (R6 contract) before the peer engine runs it
     import json as _json
 
-    artifact = FlowArtifact.model_validate(_json.loads(_json.dumps(authored.output)))
+    artifact = FlowArtifact.model_validate(_json.loads(_json.dumps(authored.read_output())))
     with _profile_scope(config):
         executed = await processing.run_authored_flow(artifact, {})
 
     if executed.status not in ("completed", "partial"):
         return _run_failed_outcome("mageqa_local_audit", executed, started, authored)
-    output = executed.output
+    output = executed.read_output()
     summary = output.model_dump() if hasattr(output, "model_dump") else (output or {})
     # Q-R7: TRACE evidence, not the LLM's own count — the fanout event records the real
     # engine-isolated child failure alongside the surviving siblings.
@@ -504,7 +505,7 @@ async def run_gopro_frame_inspection(
 
     if result.status != "completed":
         return _run_failed_outcome("gopro_frame_inspection", result, started)
-    output = result.output or {}
+    output = result.read_output() or {}
     _require(0.0 <= output["observation"]["confidence"] <= 1.0, "confidence out of range", result)
     fingerprint = output.get("evidence") or {}
     _require(
@@ -523,7 +524,9 @@ async def run_gopro_frame_inspection(
     # base64 PNG) must be absent. (2) STRUCTURAL — no base64 image data-URI of any kind may
     # appear in result state, per the engine's byte-free rule; this still catches a leaked
     # DIFFERENT image, which the prefix check would have too, without the header imprecision.
-    blob = str(result.model_dump())
+    # S1: the compact result holds references only; scan the LOSSLESS export, which decodes
+    # every recorded body, or a leaked body would be invisible to this oracle.
+    blob = str(result.export_full())
     _require(
         base64.b64encode(_QUAL_FRAME_PNG).decode() not in blob,
         "the staged frame's raw bytes leaked into state",
@@ -610,7 +613,7 @@ async def run_slackazz_triage(
     builder.register_capability("classify_message", classify_message, kind="llm")
     builder.register_capability("draft_reply", draft_reply, kind="deterministic")
     builder.register_capability("approval", approval, kind="deterministic")
-    builder.register_capability("finalize_draft", finalize_draft, kind="deterministic")
+    builder.register_capability("finalize_draft", finalize_draft, kind="deterministic", input_model=ApprovalOut)
     builder.register_capability(
         "send_slack", send_slack, kind="external", side_effects=["external_call"]
     )
@@ -634,8 +637,8 @@ async def run_slackazz_triage(
 
     resumed = await engine.resume(first.snapshot, {"decision": resume_decision})
     _require(resumed.status == "completed", f"resume failed: {resumed.error}", resumed)
-    _require(resumed.output.get("status") == "approved_draft", f"draft lost: {resumed.output}", resumed)
-    _require(resumed.output.get("sent") is False, "nothing may be sent externally", resumed)
+    _require(resumed.read_output().get("status") == "approved_draft", f"draft lost: {resumed.read_output()}", resumed)
+    _require(resumed.read_output().get("sent") is False, "nothing may be sent externally", resumed)
     _require(
         any(e.decision == "machine:resumed" for e in resumed.trace),
         "trace does not distinguish the resume",

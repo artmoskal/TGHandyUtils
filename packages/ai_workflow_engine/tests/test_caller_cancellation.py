@@ -23,10 +23,7 @@ from ai_workflow_engine import (
     WorkflowProfile,
     load_bundle_meta_v4,
 )
-from ai_workflow_engine.engine.external import (
-    ExternalProcessCapability,
-    ExternalProcessRequest,
-)
+from ai_workflow_engine.engine.external import ExternalProcessCapability
 from ai_workflow_engine.models import (
     CapabilityResult,
     SafetyPolicy,
@@ -611,7 +608,9 @@ async def test_resumed_cancellation_preserves_snapshot_and_new_artifacts(
     )
     assert first.status == "requires_user_input"
     assert first.snapshot is not None
-    persisted_snapshot = type(first.snapshot).model_validate_json(first.snapshot.to_json())
+    from ai_workflow_engine.snapshot import load_machine_snapshot
+
+    persisted_snapshot = load_machine_snapshot(first.snapshot.to_json())  # S1 portable form
     assert [artifact["artifact_id"] for artifact in persisted_snapshot.artifacts] == [
         "before-wait"
     ]
@@ -848,7 +847,7 @@ async def test_engine_cancellation_keeps_artifact_and_reaps_external_process(
             safety=SafetyPolicy(allowed_side_effects=["external_call"]),
         ),
     )
-    request = ExternalProcessRequest(
+    request = dict(  # S1: run data is plain JSON; the capability builds its request
         command=[
             sys.executable,
             "-c",

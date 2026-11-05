@@ -78,7 +78,7 @@ async def test_declared_node_span_encloses_native_progress_and_node_result(tmp_p
     result = await engine.run("timed-public", {"value": "PRIVATE_INPUT"})
 
     assert result.status == "completed"
-    assert result.output == {"accepted": "PRIVATE_INPUT"}
+    assert result.read_output() == {"accepted": "PRIVATE_INPUT"}
     starts = [event for event in result.trace if event.phase == "node:execution:start"]
     ends = [event for event in result.trace if event.phase == "node:execution:end"]
     assert len(starts) == len(ends) == 1, "declared node needs a complete execution span"
@@ -127,7 +127,7 @@ async def test_parallel_same_capability_calls_have_distinct_pairs_and_one_parent
     )
     result = await asyncio.wait_for(engine.run("parallel-timing", {"items": ["a", "b"]}), timeout=3)
 
-    assert result.status == "completed" and result.output == ["a", "b"]
+    assert result.status == "completed" and result.read_output() == ["a", "b"]
     tools = [event for event in result.trace if event.phase in {"tool:request", "tool:result"}]
     assert len(tools) == 4
     calls = {}
@@ -160,7 +160,7 @@ async def test_parallel_nested_workflows_keep_parent_and_child_call_correlations
     engine.register_workflow_capability("child-call", "timed-child")
     result = await engine.run("timed-parent", {"items": [1, 2]})
 
-    assert result.status == "completed" and result.output == [1, 2]
+    assert result.status == "completed" and result.read_output() == [1, 2]
     starts = [event for event in result.trace if event.phase == "node:execution:start"]
     root = [event for event in starts if event.node == "parent-node"]
     children = [event for event in starts if event.node == "child-node"]
@@ -238,7 +238,7 @@ async def test_resumption_marks_reused_nodes_skipped_without_duplicate_fastforwa
         .with_trace_sink(trace)
         .register_capability("before", before, kind="deterministic")
         .register_capability("ask", ask, kind="deterministic")
-        .register_capability("finish", finish, kind="deterministic")
+        .register_capability("finish", finish, kind="deterministic", input_model=Answer)
         .register_workflow(
             WorkflowBuilder("resume-timing")
             .step("before")
@@ -252,7 +252,7 @@ async def test_resumption_marks_reused_nodes_skipped_without_duplicate_fastforwa
     assert first.status == "requires_user_input"
     boundary = len(trace.events)
     resumed = await engine.resume(first.snapshot, "yes")
-    assert resumed.status == "completed" and resumed.output == {"answer": "yes"}
+    assert resumed.status == "completed" and resumed.read_output() == {"answer": "yes"}
     assert seen == ["before"]
     current = trace.events[boundary:]
     reused = [event for event in current if event.node == "before"]
@@ -279,7 +279,7 @@ async def test_real_file_bundle_retains_exact_timing_and_correlation_fields(tmp_
         .build()
     )
     result = await engine.run("bundle-timing", {"value": "PRIVATE_BODY"})
-    assert result.status == "completed" and result.output == {"value": "PRIVATE_BODY"}
+    assert result.status == "completed" and result.read_output() == {"value": "PRIVATE_BODY"}
     segments = list(bundles.glob("*/segments/*/meta.json"))
     assert len(segments) == 1
     stored = {event.event_id: event for event in ObservationReader(segments[0].parent).iter_trace_events()}
@@ -428,7 +428,7 @@ async def test_internal_retries_have_one_node_span_and_distinct_capability_pairs
         .build()
     )
     result = await engine.run("retry-timing", {})
-    assert result.status == "completed" and result.output == {"ok": True}
+    assert result.status == "completed" and result.read_output() == {"ok": True}
     starts = [event for event in result.trace if event.phase == "node:execution:start"]
     assert len(starts) == 1
     tools = [event for event in result.trace if event.phase in {"tool:request", "tool:result"}]

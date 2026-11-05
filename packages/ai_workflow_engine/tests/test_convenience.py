@@ -144,7 +144,7 @@ async def test_run_single_llm_return_result_exposes_the_full_run_envelope():
     )
 
     assert result.status == "completed"
-    assert isinstance(result.output, Verdict) and result.output.label == "ok"
+    assert result.read_output(model=Verdict).label == "ok"  # typed read of JSON data
     assert result.usage.events, "usage must be visible on the returned envelope"
     assert result.trace, "trace must be visible on the returned envelope"
 
@@ -156,5 +156,5 @@ async def test_run_single_step_return_result_exposes_the_full_run_envelope():
     result = await run_single_step(double, {"n": 4}, return_result=True)
 
     assert result.status == "completed"
-    assert result.output == {"doubled": 8}
+    assert result.read_output() == {"doubled": 8}
     assert result.trace

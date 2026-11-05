@@ -25,7 +25,7 @@ from ai_workflow_engine import (
     WorkflowEngineBuilder,
     WorkflowGoal,
 )
-from ai_workflow_engine.engine.external import ExternalProcessCapability, ExternalProcessRequest
+from ai_workflow_engine.engine.external import ExternalProcessCapability
 from ai_workflow_engine.models import (
     CapabilityResult,
     CapabilitySpec,
@@ -123,7 +123,7 @@ async def test_mageqa_shape_process_timeout_partial_and_side_effect_denial(tmp_p
 
     overrun = await engine.run(
         "qa_probe",
-        ExternalProcessRequest(
+        dict(  # S1: run data is plain JSON; the capability builds its request
             command=[sys.executable, "-c", "import time; time.sleep(30)"],
             timeout_s=0.4,
             kill_grace_s=0.5,
@@ -196,9 +196,9 @@ async def test_gopro_shape_authored_flow_with_fanout(tmp_path):
     result = await engine.run_authored_flow(artifact, {"goal": "label the shelf"})
 
     assert result.status == "completed", result.error
-    assert isinstance(result.output, list), result.output
-    labels = sorted(entry["label"] for entry in result.output if isinstance(entry, dict))
-    assert labels == ["ALPHA", "BETA", "GAMMA"], result.output
+    assert isinstance(result.read_output(), list), result.read_output()
+    labels = sorted(entry["label"] for entry in result.read_output() if isinstance(entry, dict))
+    assert labels == ["ALPHA", "BETA", "GAMMA"], result.read_output()
     assert any(e.decision == "flow:authored" for e in engine.trace_sink.events), (
         "authored-flow provenance event missing"
     )
@@ -412,7 +412,7 @@ async def test_mageqa_shape_human_approval_retrace_with_injected_plan(tmp_path):
         .register_capability("observe", observe)
         .register_capability("approve", approve)
         .register_capability("coverage", coverage, kind="llm")
-        .register_capability("report", report)
+        .register_capability("report", report, input_model=Approval)  # S1: typed boundary (getattr default would read None)
         .register_workflow(
             WorkflowBuilder("audit_approval")
             .plan("plan_node", capability="make_plan")
@@ -468,7 +468,7 @@ async def test_mageqa_shape_human_approval_retrace_with_injected_plan(tmp_path):
     # round-1 evidence survives the deepening round (the GAP-1 promise, consumer-shaped)
     plan_records = [r for r in final.node_results if r.node_id == "plan_node"]
     assert plan_records, "planner truth must be in the final envelope"
-    outputs = [r.output for r in final.node_results if r.node_id == "report"]
+    outputs = [row["output"] for row in final.export_full()["node_results"] if row["node_id"] == "report"]
     assert outputs and outputs[-1]["approved_with"] == {"approve": "round-2"}
     # one logical run across all three segments in the persisted bundle
     group = FileEventSource(bundle_root).read_group("qual-mageqa-b0")

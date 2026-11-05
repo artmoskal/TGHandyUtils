@@ -27,6 +27,7 @@
     "ChatMessage": "export",
     "CheckpointStore": "export",
     "ClarificationOption": "export",
+    "CommittedRecordRef": "export",
     "CompactingMemory": "export",
     "DEFAULT_FLOW_AUTHOR_PROMPT": "export",
     "DetailSink": "export",
@@ -78,7 +79,6 @@
     "MemoryStore": "export",
     "ModelProfile": "export",
     "NodeExecutionServices": "export",
-    "NodeExecutionState": "export",
     "NodeResult": "export",
     "NodeSchedulingServices": "export",
     "NormalizedTokenUsage": "export",
@@ -112,6 +112,7 @@
     "Retrace": "export",
     "Retry": "export",
     "RunExecutionRequest": "export",
+    "RunValuesBinding": "export",
     "RuntimePlan": "export",
     "RuntimePlanCompiler": "export",
     "SchedulingDecision": "export",
@@ -138,6 +139,9 @@
     "UnsupportedNodeError": "export",
     "UsageError": "export",
     "UsageSink": "export",
+    "ValueAdmissionError": "export",
+    "ValueRef": "export",
+    "ValueReferenceError": "export",
     "WEAK_MODEL_CLEANER": "export",
     "WaitClaim": "export",
     "WaitCoordinator": "export",
@@ -2610,6 +2614,33 @@
       "title": "ClarificationOption",
       "type": "object"
     },
+    "CommittedRecordRef": {
+      "additionalProperties": false,
+      "description": "The exact trusted record a compact result binds to (amendment 2).\n\n``kind`` names the existing record: a durable delivery commit, a durable wait\nregistration, a terminal native manifest revision, or (in process only) the memory-only\nowner's retained association. ``identity`` locates it; ``digest`` is the derived binding\ndigest of the result association, kept OUTSIDE the content it hashes.",
+      "properties": {
+        "digest": {
+          "minLength": 1,
+          "title": "Digest",
+          "type": "string"
+        },
+        "identity": {
+          "additionalProperties": true,
+          "title": "Identity",
+          "type": "object"
+        },
+        "kind": {
+          "pattern": "^(delivery_commit|wait_registration|manifest|memory)$",
+          "title": "Kind",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "digest"
+      ],
+      "title": "CommittedRecordRef",
+      "type": "object"
+    },
     "DurableWaitPolicy": {
       "additionalProperties": false,
       "description": "Registered durable wait: finite timeout + declared timeout route are MANDATORY.",
@@ -4226,6 +4257,28 @@
     },
     "MachineSnapshot": {
       "$defs": {
+        "ValueRef": {
+          "additionalProperties": false,
+          "description": "Compact reference to one immutable accepted value of a run.\n\nA ref is never authority by itself: a read also requires the run's value owner to\nhold it as a member (published by the run, or adopted from its committed record).",
+          "properties": {
+            "digest": {
+              "minLength": 1,
+              "title": "Digest",
+              "type": "string"
+            },
+            "size": {
+              "minimum": 0,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "digest",
+            "size"
+          ],
+          "title": "ValueRef",
+          "type": "object"
+        },
         "WorkflowGoal": {
           "description": "Normalized user objective passed through workflow orchestration.\n\nA goal is not a product-specific config object. Product workflows may read the objective and\nconstraints, but they still own their own typed state, prompts, validators, and side effects.",
           "properties": {
@@ -4432,13 +4485,24 @@
         "goal": {
           "$ref": "#/$defs/WorkflowGoal"
         },
+        "node_events": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ValueRef"
+          },
+          "title": "Node Events",
+          "type": "object"
+        },
         "node_inputs": {
-          "additionalProperties": true,
+          "additionalProperties": {
+            "$ref": "#/$defs/ValueRef"
+          },
           "title": "Node Inputs",
           "type": "object"
         },
         "node_outputs": {
-          "additionalProperties": true,
+          "additionalProperties": {
+            "$ref": "#/$defs/ValueRef"
+          },
           "title": "Node Outputs",
           "type": "object"
         },
@@ -4458,18 +4522,26 @@
           "type": "object"
         },
         "payload": {
-          "default": null,
-          "title": "Payload"
-        },
-        "plan_artifact": {
           "anyOf": [
-            {},
+            {
+              "$ref": "#/$defs/ValueRef"
+            },
             {
               "type": "null"
             }
           ],
-          "default": null,
-          "title": "Plan Artifact"
+          "default": null
+        },
+        "plan_artifact": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "reason": {
           "default": "requires_user_input",
@@ -4500,7 +4572,7 @@
           "title": "Run Timeout S"
         },
         "schema_version": {
-          "const": "v0.11",
+          "const": "v0.13",
           "title": "Schema Version",
           "type": "string"
         },
@@ -4721,1926 +4793,31 @@
       "title": "ModelProfile",
       "type": "object"
     },
-    "NodeExecutionState": {
-      "$defs": {
-        "AccountingUncertainty": {
-          "additionalProperties": false,
-          "description": "Exact loss description, not a budget grant or reconciliation.\n\nPassing this explicitly to delivery acknowledges ONLY these unknown events\nat this progress/claim revision. Persisted receipts are audit, never authority\nfor a later delivery. Historical totals remain uncertain after acceptance.",
-          "properties": {
-            "claim_version": {
-              "minimum": 1,
-              "title": "Claim Version",
-              "type": "integer"
-            },
-            "event_id": {
-              "minLength": 1,
-              "title": "Event Id",
-              "type": "string"
-            },
-            "historical_totals_uncertain": {
-              "const": true,
-              "default": true,
-              "title": "Historical Totals Uncertain",
-              "type": "boolean"
-            },
-            "progress_digest": {
-              "pattern": "^[0-9a-f]{64}$",
-              "title": "Progress Digest",
-              "type": "string"
-            },
-            "progress_revision": {
-              "minimum": 0,
-              "title": "Progress Revision",
-              "type": "integer"
-            },
-            "registration_id": {
-              "minLength": 1,
-              "title": "Registration Id",
-              "type": "string"
-            },
-            "run_id": {
-              "minLength": 1,
-              "title": "Run Id",
-              "type": "string"
-            },
-            "unknown_active_time": {
-              "title": "Unknown Active Time",
-              "type": "boolean"
-            },
-            "unknown_cost": {
-              "title": "Unknown Cost",
-              "type": "boolean"
-            },
-            "unknown_event_ids": {
-              "items": {
-                "type": "string"
-              },
-              "minItems": 1,
-              "title": "Unknown Event Ids",
-              "type": "array"
-            },
-            "wait_id": {
-              "minLength": 1,
-              "title": "Wait Id",
-              "type": "string"
-            }
-          },
-          "required": [
-            "run_id",
-            "wait_id",
-            "registration_id",
-            "event_id",
-            "claim_version",
-            "progress_revision",
-            "progress_digest",
-            "unknown_event_ids",
-            "unknown_active_time",
-            "unknown_cost"
-          ],
-          "title": "AccountingUncertainty",
-          "type": "object"
-        },
-        "CapabilityContext": {
-          "description": "Context passed into a capability invocation.",
-          "properties": {
-            "execution_request": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/TaskExecutionRequest"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "execution_window": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ExecutionWindowDecision"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "goal": {
-              "$ref": "#/$defs/WorkflowGoal"
-            },
-            "limits": {
-              "$ref": "#/$defs/RuntimeLimits"
-            },
-            "metadata": {
-              "additionalProperties": true,
-              "title": "Metadata",
-              "type": "object"
-            },
-            "model_profile": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/ModelProfile"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "plan": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/RuntimePlan"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "retrace_provenance": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/RetraceProvenance"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "run_context": {
-              "$ref": "#/$defs/WorkflowRunContext"
-            },
-            "usage_summary": {
-              "$ref": "#/$defs/WorkflowUsageSummary"
-            }
-          },
-          "required": [
-            "goal",
-            "run_context"
-          ],
-          "title": "CapabilityContext",
-          "type": "object"
-        },
-        "CriticismEnvelope": {
-          "description": "Evaluator criticism used for repair/retry/retrace prompts.",
-          "properties": {
-            "expected": {
-              "title": "Expected",
-              "type": "string"
-            },
-            "observed": {
-              "title": "Observed",
-              "type": "string"
-            },
-            "severity": {
-              "default": "medium",
-              "enum": [
-                "low",
-                "medium",
-                "high",
-                "blocking"
-              ],
-              "title": "Severity",
-              "type": "string"
-            },
-            "target_capability": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Target Capability"
-            },
-            "user_visible_effect": {
-              "default": "",
-              "title": "User Visible Effect",
-              "type": "string"
-            }
-          },
-          "required": [
-            "observed",
-            "expected"
-          ],
-          "title": "CriticismEnvelope",
-          "type": "object"
-        },
-        "ExecutionWindowDecision": {
-          "additionalProperties": false,
-          "description": "The one resolved, serializable time-limit decision for an invocation.\n\n``hard_timeout_s`` is the outer cutoff; ``soft_timeout_s`` = hard minus the completion\nreserve (the work deadline that leaves room for salvage/cleanup). ``None`` hard means no\nbound applied \u2014 an unbounded invocation. ``limiting_sources``/``clamps`` name exactly why\nthe hard limit is what it is; ``enforcement`` is how it will be enforced.",
-          "properties": {
-            "capability_timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Capability Timeout S"
-            },
-            "clamps": {
-              "items": {
-                "enum": [
-                  "capability",
-                  "run_remaining",
-                  "parent_soft_remaining"
-                ],
-                "type": "string"
-              },
-              "title": "Clamps",
-              "type": "array"
-            },
-            "completion_reserve_s": {
-              "default": 0.0,
-              "title": "Completion Reserve S",
-              "type": "number"
-            },
-            "enforcement": {
-              "default": "none",
-              "enum": [
-                "process",
-                "cooperative",
-                "none"
-              ],
-              "title": "Enforcement",
-              "type": "string"
-            },
-            "hard_timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Hard Timeout S"
-            },
-            "limiting_sources": {
-              "items": {
-                "enum": [
-                  "task_request",
-                  "capability_limit",
-                  "run_limit",
-                  "parent_window"
-                ],
-                "type": "string"
-              },
-              "title": "Limiting Sources",
-              "type": "array"
-            },
-            "parent_remaining_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Parent Remaining S"
-            },
-            "request_source": {
-              "anyOf": [
-                {
-                  "maxLength": 128,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Request Source"
-            },
-            "requested_timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Requested Timeout S"
-            },
-            "run_remaining_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Run Remaining S"
-            },
-            "soft_timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Soft Timeout S"
-            }
-          },
-          "title": "ExecutionWindowDecision",
-          "type": "object"
-        },
-        "Fallback": {
-          "description": "Hand off to a fallback capability when the primary output is rejected.",
-          "properties": {
-            "capability": {
-              "title": "Capability",
-              "type": "string"
-            },
-            "kind": {
-              "const": "fallback",
-              "default": "fallback",
-              "title": "Kind",
-              "type": "string"
-            }
-          },
-          "required": [
-            "capability"
-          ],
-          "title": "Fallback",
-          "type": "object"
-        },
-        "ModelProfile": {
-          "description": "Provider/model selection for a capability or node.",
-          "properties": {
-            "max_retries": {
-              "default": 1,
-              "title": "Max Retries",
-              "type": "integer"
-            },
-            "metadata": {
-              "additionalProperties": true,
-              "title": "Metadata",
-              "type": "object"
-            },
-            "model": {
-              "title": "Model",
-              "type": "string"
-            },
-            "name": {
-              "title": "Name",
-              "type": "string"
-            },
-            "provider": {
-              "default": "openai",
-              "title": "Provider",
-              "type": "string"
-            },
-            "temperature": {
-              "default": 0.0,
-              "title": "Temperature",
-              "type": "number"
-            },
-            "timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Timeout S"
-            }
-          },
-          "required": [
-            "name",
-            "model"
-          ],
-          "title": "ModelProfile",
-          "type": "object"
-        },
-        "NormalizedTokenUsage": {
-          "additionalProperties": false,
-          "description": "Provider-independent quantities with the provider's raw counters retained.",
-          "properties": {
-            "cache_creation_input_tokens": {
-              "minimum": 0,
-              "title": "Cache Creation Input Tokens",
-              "type": "integer"
-            },
-            "cache_read_input_tokens": {
-              "minimum": 0,
-              "title": "Cache Read Input Tokens",
-              "type": "integer"
-            },
-            "counter_schema": {
-              "enum": [
-                "codex_inclusive",
-                "claude_disjoint_cache",
-                "generic"
-              ],
-              "title": "Counter Schema",
-              "type": "string"
-            },
-            "non_reasoning_output_tokens": {
-              "minimum": 0,
-              "title": "Non Reasoning Output Tokens",
-              "type": "integer"
-            },
-            "raw_input_tokens": {
-              "minimum": 0,
-              "title": "Raw Input Tokens",
-              "type": "integer"
-            },
-            "raw_output_tokens": {
-              "minimum": 0,
-              "title": "Raw Output Tokens",
-              "type": "integer"
-            },
-            "raw_total_tokens": {
-              "anyOf": [
-                {
-                  "minimum": 0,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Raw Total Tokens"
-            },
-            "reasoning_output_tokens": {
-              "minimum": 0,
-              "title": "Reasoning Output Tokens",
-              "type": "integer"
-            },
-            "uncached_input_tokens": {
-              "minimum": 0,
-              "title": "Uncached Input Tokens",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "counter_schema",
-            "uncached_input_tokens",
-            "cache_read_input_tokens",
-            "cache_creation_input_tokens",
-            "non_reasoning_output_tokens",
-            "reasoning_output_tokens",
-            "raw_input_tokens",
-            "raw_output_tokens"
-          ],
-          "title": "NormalizedTokenUsage",
-          "type": "object"
-        },
-        "NotionalPricingResult": {
-          "additionalProperties": false,
-          "description": "Persisted pricing truth for one usage event.",
-          "properties": {
-            "amount_usd": {
-              "anyOf": [
-                {
-                  "minimum": 0,
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Amount Usd"
-            },
-            "catalog_version": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Catalog Version"
-            },
-            "rate": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/NotionalRate"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "source": {
-              "enum": [
-                "provider_reported",
-                "configured_public_rate",
-                "configured_proxy_rate",
-                "unknown"
-              ],
-              "title": "Source",
-              "type": "string"
-            },
-            "unknown_reason": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "usage_event_missing",
-                    "usage_event_malformed",
-                    "invalid_token_counters",
-                    "model_missing",
-                    "rate_missing"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Unknown Reason"
-            }
-          },
-          "required": [
-            "source"
-          ],
-          "title": "NotionalPricingResult",
-          "type": "object"
-        },
-        "NotionalRate": {
-          "additionalProperties": false,
-          "description": "One versioned provider/model rate used for observed plan-value calculation.",
-          "properties": {
-            "cache_creation_input_per_1m": {
-              "minimum": 0,
-              "title": "Cache Creation Input Per 1M",
-              "type": "number"
-            },
-            "cached_input_per_1m": {
-              "minimum": 0,
-              "title": "Cached Input Per 1M",
-              "type": "number"
-            },
-            "currency": {
-              "const": "USD",
-              "default": "USD",
-              "title": "Currency",
-              "type": "string"
-            },
-            "model_prefix": {
-              "title": "Model Prefix",
-              "type": "string"
-            },
-            "output_per_1m": {
-              "minimum": 0,
-              "title": "Output Per 1M",
-              "type": "number"
-            },
-            "provider": {
-              "title": "Provider",
-              "type": "string"
-            },
-            "rate_version": {
-              "title": "Rate Version",
-              "type": "string"
-            },
-            "source": {
-              "enum": [
-                "configured_public_rate",
-                "configured_proxy_rate"
-              ],
-              "title": "Source",
-              "type": "string"
-            },
-            "uncached_input_per_1m": {
-              "minimum": 0,
-              "title": "Uncached Input Per 1M",
-              "type": "number"
-            }
-          },
-          "required": [
-            "provider",
-            "model_prefix",
-            "rate_version",
-            "source",
-            "uncached_input_per_1m",
-            "cached_input_per_1m",
-            "cache_creation_input_per_1m",
-            "output_per_1m"
-          ],
-          "title": "NotionalRate",
-          "type": "object"
-        },
-        "Replan": {
-          "description": "Go back to a planner node and revise only pending tasks, bounded by ``max_replans``.",
-          "properties": {
-            "kind": {
-              "const": "replan",
-              "default": "replan",
-              "title": "Kind",
-              "type": "string"
-            },
-            "max_replans": {
-              "default": 1,
-              "title": "Max Replans",
-              "type": "integer"
-            },
-            "target": {
-              "title": "Target",
-              "type": "string"
-            }
-          },
-          "required": [
-            "target"
-          ],
-          "title": "Replan",
-          "type": "object"
-        },
-        "Retrace": {
-          "description": "Go back to an earlier node and re-run forward, bounded by ``max_retrace``.",
-          "properties": {
-            "kind": {
-              "const": "retrace",
-              "default": "retrace",
-              "title": "Kind",
-              "type": "string"
-            },
-            "max_retrace": {
-              "default": 1,
-              "title": "Max Retrace",
-              "type": "integer"
-            },
-            "target": {
-              "title": "Target",
-              "type": "string"
-            }
-          },
-          "required": [
-            "target"
-          ],
-          "title": "Retrace",
-          "type": "object"
-        },
-        "RetraceProvenance": {
-          "additionalProperties": false,
-          "description": "Typed retrace control state delivered to the retraced capability for ONE invocation.\n\nv0.10: the target learns it is being retraced as machine data \u2014 round, the evaluator\nnode, the rejected source node, and the retrace target \u2014 instead of inferring control\nstate from criticism prose. Retry/repair/replan do not produce this; only an actual\nretrace round does. The criticism rides as feedback, never as a control encoding.",
-          "properties": {
-            "criticism": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/CriticismEnvelope"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "evaluator_node": {
-              "title": "Evaluator Node",
-              "type": "string"
-            },
-            "round": {
-              "minimum": 1,
-              "title": "Round",
-              "type": "integer"
-            },
-            "source_node": {
-              "title": "Source Node",
-              "type": "string"
-            },
-            "target_node": {
-              "title": "Target Node",
-              "type": "string"
-            }
-          },
-          "required": [
-            "round",
-            "evaluator_node",
-            "source_node",
-            "target_node"
-          ],
-          "title": "RetraceProvenance",
-          "type": "object"
-        },
-        "Retry": {
-          "description": "Re-run the evaluated capability with evaluator criticism, bounded by ``max_attempts``.",
-          "properties": {
-            "kind": {
-              "const": "retry",
-              "default": "retry",
-              "title": "Kind",
-              "type": "string"
-            },
-            "max_attempts": {
-              "default": 2,
-              "title": "Max Attempts",
-              "type": "integer"
-            }
-          },
-          "title": "Retry",
-          "type": "object"
-        },
-        "RuntimeLimits": {
-          "additionalProperties": false,
-          "description": "Per-run limits that bound loops, tool calls, and paid work.\n\nThe ONE budget source (v0.9 clean contract): ceilings configured here enforce\nunconditionally. ``0`` is an honest hard-zero cap; \"no cap\" = leave the field None.\nUnknown keys are rejected \u2014 a typo'd ceiling must never silently mean \"unlimited\".",
-          "properties": {
-            "max_authored_fanout_items": {
-              "default": 100,
-              "maximum": 1000,
-              "minimum": 1,
-              "title": "Max Authored Fanout Items",
-              "type": "integer"
-            },
-            "max_estimated_usd": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Estimated Usd"
-            },
-            "max_estimated_usd_per_call": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Estimated Usd Per Call"
-            },
-            "max_image_calls": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Image Calls"
-            },
-            "max_images_per_call": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Images Per Call"
-            },
-            "max_input_tokens_per_call": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Input Tokens Per Call"
-            },
-            "max_output_tokens_per_call": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Output Tokens Per Call"
-            },
-            "max_parallel_children": {
-              "default": 4,
-              "minimum": 1,
-              "title": "Max Parallel Children",
-              "type": "integer"
-            },
-            "max_retrace": {
-              "default": 1,
-              "title": "Max Retrace",
-              "type": "integer"
-            },
-            "max_retries": {
-              "default": 1,
-              "title": "Max Retries",
-              "type": "integer"
-            },
-            "max_steps": {
-              "default": 32,
-              "title": "Max Steps",
-              "type": "integer"
-            },
-            "max_text_calls": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Text Calls"
-            },
-            "max_worker_calls": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Worker Calls"
-            },
-            "timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Timeout S"
-            }
-          },
-          "title": "RuntimeLimits",
-          "type": "object"
-        },
-        "RuntimePlan": {
-          "description": "Inspectable product-neutral plan produced from a profile and trigger.",
-          "properties": {
-            "capability_names": {
-              "items": {
-                "type": "string"
-              },
-              "title": "Capability Names",
-              "type": "array"
-            },
-            "constraints": {
-              "additionalProperties": true,
-              "title": "Constraints",
-              "type": "object"
-            },
-            "fail_mode": {
-              "default": "fallback",
-              "enum": [
-                "fallback",
-                "fail_closed",
-                "fail_open",
-                "ask_user"
-              ],
-              "title": "Fail Mode",
-              "type": "string"
-            },
-            "limits": {
-              "$ref": "#/$defs/RuntimeLimits"
-            },
-            "profile_id": {
-              "default": "default",
-              "title": "Profile Id",
-              "type": "string"
-            },
-            "safety": {
-              "$ref": "#/$defs/SafetyPolicy"
-            },
-            "scheduling": {
-              "$ref": "#/$defs/SchedulingPolicy"
-            },
-            "warnings": {
-              "items": {
-                "type": "string"
-              },
-              "title": "Warnings",
-              "type": "array"
-            },
-            "workflow_type": {
-              "title": "Workflow Type",
-              "type": "string"
-            }
-          },
-          "required": [
-            "workflow_type"
-          ],
-          "title": "RuntimePlan",
-          "type": "object"
-        },
-        "SafetyPolicy": {
-          "description": "Shared safety controls for capability execution.",
-          "properties": {
-            "allowed_side_effects": {
-              "items": {
-                "type": "string"
-              },
-              "title": "Allowed Side Effects",
-              "type": "array"
-            },
-            "fail_mode": {
-              "default": "fallback",
-              "enum": [
-                "fallback",
-                "fail_closed",
-                "fail_open",
-                "ask_user"
-              ],
-              "title": "Fail Mode",
-              "type": "string"
-            },
-            "require_registered_capabilities": {
-              "default": true,
-              "title": "Require Registered Capabilities",
-              "type": "boolean"
-            },
-            "require_trace": {
-              "default": true,
-              "title": "Require Trace",
-              "type": "boolean"
-            }
-          },
-          "title": "SafetyPolicy",
-          "type": "object"
-        },
-        "SchedulingPolicy": {
-          "description": "Generic run scheduling behavior for live or queued workflows.",
-          "properties": {
-            "backend_key": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Backend Key"
-            },
-            "max_backend_concurrency": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Backend Concurrency"
-            },
-            "max_queue_size": {
-              "default": 1,
-              "title": "Max Queue Size",
-              "type": "integer"
-            },
-            "mode": {
-              "default": "run_immediately",
-              "enum": [
-                "run_immediately",
-                "fan_out_gather",
-                "queue",
-                "replay_process_all",
-                "run_latest",
-                "live_latest_only",
-                "drop_stale",
-                "drop_not_queue",
-                "single_flight_cancel",
-                "coalesce"
-              ],
-              "title": "Mode",
-              "type": "string"
-            },
-            "priority": {
-              "default": 0,
-              "title": "Priority",
-              "type": "integer"
-            },
-            "stale_after_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Stale After S"
-            }
-          },
-          "title": "SchedulingPolicy",
-          "type": "object"
-        },
-        "SubworkflowRef": {
-          "description": "Reference from a parent workflow to a child workflow run as a capability.",
-          "properties": {
-            "budget_usd": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Budget Usd"
-            },
-            "max_steps": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Steps"
-            },
-            "workflow_id": {
-              "title": "Workflow Id",
-              "type": "string"
-            }
-          },
-          "required": [
-            "workflow_id"
-          ],
-          "title": "SubworkflowRef",
-          "type": "object"
-        },
-        "TaskExecutionRequest": {
-          "additionalProperties": false,
-          "description": "Optional per-task execution request carried on a ``PlanTask`` / node.\n\n``source`` is a bounded, non-blank OBSERVATION label (e.g. ``\"llm_planner\"``); it is\nrecorded but never participates in resolution or control.",
-          "properties": {
-            "completion_reserve_s": {
-              "default": 0.0,
-              "title": "Completion Reserve S",
-              "type": "number"
-            },
-            "source": {
-              "default": "planner_task",
-              "maxLength": 128,
-              "title": "Source",
-              "type": "string"
-            },
-            "timeout_s": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Timeout S"
-            }
-          },
-          "title": "TaskExecutionRequest",
-          "type": "object"
-        },
-        "TerminalUsageUncertainty": {
-          "additionalProperties": false,
-          "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
-          "properties": {
-            "recorded_event_count": {
-              "minimum": 0,
-              "title": "Recorded Event Count",
-              "type": "integer"
-            },
-            "source_outcome_digest": {
-              "pattern": "^[0-9a-f]{64}$",
-              "title": "Source Outcome Digest",
-              "type": "string"
-            },
-            "worker_call_count": {
-              "minimum": 0,
-              "title": "Worker Call Count",
-              "type": "integer"
-            }
-          },
-          "required": [
-            "source_outcome_digest",
-            "worker_call_count",
-            "recorded_event_count"
-          ],
-          "title": "TerminalUsageUncertainty",
-          "type": "object"
-        },
-        "WorkflowGoal": {
-          "description": "Normalized user objective passed through workflow orchestration.\n\nA goal is not a product-specific config object. Product workflows may read the objective and\nconstraints, but they still own their own typed state, prompts, validators, and side effects.",
-          "properties": {
-            "constraints": {
-              "additionalProperties": true,
-              "title": "Constraints",
-              "type": "object"
-            },
-            "correlation_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Correlation Id"
-            },
-            "delivery_target": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Delivery Target"
-            },
-            "goal_id": {
-              "title": "Goal Id",
-              "type": "string"
-            },
-            "metadata": {
-              "additionalProperties": true,
-              "title": "Metadata",
-              "type": "object"
-            },
-            "objective": {
-              "title": "Objective",
-              "type": "string"
-            },
-            "user_id": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "User Id"
-            },
-            "workflow_type": {
-              "title": "Workflow Type",
-              "type": "string"
-            }
-          },
-          "required": [
-            "workflow_type",
-            "objective"
-          ],
-          "title": "WorkflowGoal",
-          "type": "object"
-        },
-        "WorkflowNode": {
-          "description": "One executable node in a workflow graph.\n\nThe default ``kind=\"step\"`` dispatches to a registered capability \u2014 the capability's\nown ``CapabilitySpec.kind`` (deterministic/llm/tool/media/voice/external/agent) decides\n*what* runs. Control kinds (branch/fanout/evaluate/subworkflow/human) carry extra fields.",
-          "properties": {
-            "allow_raw_media_export": {
-              "default": false,
-              "title": "Allow Raw Media Export",
-              "type": "boolean"
-            },
-            "branches": {
-              "additionalProperties": {
-                "type": "string"
-              },
-              "title": "Branches",
-              "type": "object"
-            },
-            "capability": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Capability"
-            },
-            "decider": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Decider"
-            },
-            "description": {
-              "default": "",
-              "title": "Description",
-              "type": "string"
-            },
-            "evaluator": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Evaluator"
-            },
-            "execution": {
-              "default": "sequential",
-              "enum": [
-                "sequential",
-                "fanout"
-              ],
-              "title": "Execution",
-              "type": "string"
-            },
-            "fallback_capability": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Fallback Capability"
-            },
-            "fan_items_key": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Fan Items Key"
-            },
-            "id": {
-              "title": "Id",
-              "type": "string"
-            },
-            "inject_machine": {
-              "default": false,
-              "title": "Inject Machine",
-              "type": "boolean"
-            },
-            "inject_plan": {
-              "default": false,
-              "title": "Inject Plan",
-              "type": "boolean"
-            },
-            "input_key": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Input Key"
-            },
-            "item_capability": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Item Capability"
-            },
-            "item_gate": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Item Gate"
-            },
-            "kind": {
-              "default": "step",
-              "title": "Kind",
-              "type": "string"
-            },
-            "max_items": {
-              "anyOf": [
-                {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Items"
-            },
-            "max_parallel": {
-              "anyOf": [
-                {
-                  "minimum": 1,
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Max Parallel"
-            },
-            "max_plan_depth": {
-              "default": 1,
-              "title": "Max Plan Depth",
-              "type": "integer"
-            },
-            "max_replans": {
-              "default": 1,
-              "title": "Max Replans",
-              "type": "integer"
-            },
-            "max_tasks": {
-              "default": 8,
-              "title": "Max Tasks",
-              "type": "integer"
-            },
-            "max_total_planned_tasks": {
-              "default": 32,
-              "title": "Max Total Planned Tasks",
-              "type": "integer"
-            },
-            "memory": {
-              "anyOf": [
-                {},
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Memory"
-            },
-            "model_profile": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Model Profile"
-            },
-            "on_reject": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Retry"
-                },
-                {
-                  "$ref": "#/$defs/Retrace"
-                },
-                {
-                  "$ref": "#/$defs/Replan"
-                },
-                {
-                  "$ref": "#/$defs/Fallback"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "On Reject"
-            },
-            "output_key": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Output Key"
-            },
-            "required_side_effects": {
-              "items": {
-                "type": "string"
-              },
-              "title": "Required Side Effects",
-              "type": "array"
-            },
-            "retry": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Retry"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "scheduling": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SchedulingPolicy"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "subworkflow": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/SubworkflowRef"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "target_capability": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Target Capability"
-            },
-            "title": {
-              "default": "",
-              "title": "Title",
-              "type": "string"
-            },
-            "wait_policy": {
-              "anyOf": [
-                {
-                  "additionalProperties": true,
-                  "type": "object"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Wait Policy"
-            }
-          },
-          "required": [
-            "id"
-          ],
-          "title": "WorkflowNode",
-          "type": "object"
-        },
-        "WorkflowRunContext": {
-          "properties": {
-            "correlation_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Correlation Id"
-            },
-            "delivery_target": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Delivery Target"
-            },
-            "goal_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Goal Id"
-            },
-            "metadata": {
-              "additionalProperties": true,
-              "title": "Metadata",
-              "type": "object"
-            },
-            "user_id": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "User Id"
-            },
-            "workflow_id": {
-              "title": "Workflow Id",
-              "type": "string"
-            },
-            "workflow_type": {
-              "title": "Workflow Type",
-              "type": "string"
-            }
-          },
-          "required": [
-            "workflow_id",
-            "workflow_type"
-          ],
-          "title": "WorkflowRunContext",
-          "type": "object"
-        },
-        "WorkflowUsageEvent": {
-          "description": "One metered paid-provider call inside a workflow run.",
-          "properties": {
-            "attempt": {
-              "default": 1,
-              "title": "Attempt",
-              "type": "integer"
-            },
-            "cost_class": {
-              "default": "metered",
-              "enum": [
-                "metered",
-                "subscription_notional"
-              ],
-              "title": "Cost Class",
-              "type": "string"
-            },
-            "elapsed_ms": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Elapsed Ms"
-            },
-            "error": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Error"
-            },
-            "estimated_usd": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Estimated Usd"
-            },
-            "event_id": {
-              "title": "Event Id",
-              "type": "string"
-            },
-            "input_token_details": {
-              "additionalProperties": true,
-              "title": "Input Token Details",
-              "type": "object"
-            },
-            "input_tokens": {
-              "default": 0,
-              "title": "Input Tokens",
-              "type": "integer"
-            },
-            "invocation_id": {
-              "anyOf": [
-                {
-                  "maxLength": 128,
-                  "minLength": 1,
-                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]*$",
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Invocation Id"
-            },
-            "metadata": {
-              "additionalProperties": true,
-              "title": "Metadata",
-              "type": "object"
-            },
-            "model": {
-              "default": "",
-              "title": "Model",
-              "type": "string"
-            },
-            "node": {
-              "title": "Node",
-              "type": "string"
-            },
-            "normalized_usage": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/NormalizedTokenUsage"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "notional_pricing": {
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/NotionalPricingResult"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null
-            },
-            "notional_usd": {
-              "anyOf": [
-                {
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Notional Usd"
-            },
-            "operation": {
-              "default": "chat",
-              "enum": [
-                "chat",
-                "image",
-                "tool"
-              ],
-              "title": "Operation",
-              "type": "string"
-            },
-            "output_token_details": {
-              "additionalProperties": true,
-              "title": "Output Token Details",
-              "type": "object"
-            },
-            "output_tokens": {
-              "default": 0,
-              "title": "Output Tokens",
-              "type": "integer"
-            },
-            "provider": {
-              "default": "openai",
-              "title": "Provider",
-              "type": "string"
-            },
-            "provider_reported_notional_usd": {
-              "anyOf": [
-                {
-                  "minimum": 0,
-                  "type": "number"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Provider Reported Notional Usd"
-            },
-            "request_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Request Id"
-            },
-            "run_id": {
-              "anyOf": [
-                {
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Run Id"
-            },
-            "sequence": {
-              "anyOf": [
-                {
-                  "type": "integer"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Sequence"
-            },
-            "success": {
-              "default": true,
-              "title": "Success",
-              "type": "boolean"
-            },
-            "total_tokens": {
-              "default": 0,
-              "title": "Total Tokens",
-              "type": "integer"
-            },
-            "usage_diagnostic": {
-              "anyOf": [
-                {
-                  "maxLength": 500,
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Usage Diagnostic"
-            },
-            "usage_error": {
-              "anyOf": [
-                {
-                  "enum": [
-                    "usage_event_missing",
-                    "usage_event_malformed",
-                    "invalid_token_counters"
-                  ],
-                  "type": "string"
-                },
-                {
-                  "type": "null"
-                }
-              ],
-              "default": null,
-              "title": "Usage Error"
-            }
-          },
-          "required": [
-            "node"
-          ],
-          "title": "WorkflowUsageEvent",
-          "type": "object"
-        },
-        "WorkflowUsageSummary": {
-          "description": "Aggregated usage/cost view for one workflow run.",
-          "properties": {
-            "accounting_acknowledgements": {
-              "items": {
-                "$ref": "#/$defs/AccountingUncertainty"
-              },
-              "title": "Accounting Acknowledgements",
-              "type": "array"
-            },
-            "events": {
-              "items": {
-                "$ref": "#/$defs/WorkflowUsageEvent"
-              },
-              "title": "Events",
-              "type": "array"
-            },
-            "terminal_uncertainties": {
-              "items": {
-                "$ref": "#/$defs/TerminalUsageUncertainty"
-              },
-              "title": "Terminal Uncertainties",
-              "type": "array"
-            },
-            "worker_call_count": {
-              "default": 0,
-              "title": "Worker Call Count",
-              "type": "integer"
-            }
-          },
-          "title": "WorkflowUsageSummary",
-          "type": "object"
-        }
-      },
-      "description": "In-flight snapshot handed to a node handler (live execution state envelope).",
-      "properties": {
-        "attempt": {
-          "title": "Attempt",
-          "type": "integer"
-        },
-        "context": {
-          "$ref": "#/$defs/CapabilityContext"
-        },
-        "input_payload": {
-          "default": null,
-          "title": "Input Payload"
-        },
-        "node": {
-          "$ref": "#/$defs/WorkflowNode"
-        },
-        "raw_state": {
-          "additionalProperties": true,
-          "title": "Raw State",
-          "type": "object"
-        }
-      },
-      "required": [
-        "node",
-        "context",
-        "attempt"
-      ],
-      "title": "NodeExecutionState",
-      "type": "object"
-    },
     "NodeResult": {
+      "$defs": {
+        "ValueRef": {
+          "additionalProperties": false,
+          "description": "Compact reference to one immutable accepted value of a run.\n\nA ref is never authority by itself: a read also requires the run's value owner to\nhold it as a member (published by the run, or adopted from its committed record).",
+          "properties": {
+            "digest": {
+              "minLength": 1,
+              "title": "Digest",
+              "type": "string"
+            },
+            "size": {
+              "minimum": 0,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "digest",
+            "size"
+          ],
+          "title": "ValueRef",
+          "type": "object"
+        }
+      },
       "description": "Completed execution record for one node (one entry per node visit).",
       "properties": {
         "artifact_ids": {
@@ -6699,9 +4876,16 @@
           "title": "Node Id",
           "type": "string"
         },
-        "output": {
-          "default": null,
-          "title": "Output"
+        "output_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "status": {
           "title": "Status",
@@ -8437,6 +6621,68 @@
       "title": "RunExecutionRequest",
       "type": "object"
     },
+    "RunValuesBinding": {
+      "$defs": {
+        "CommittedRecordRef": {
+          "additionalProperties": false,
+          "description": "The exact trusted record a compact result binds to (amendment 2).\n\n``kind`` names the existing record: a durable delivery commit, a durable wait\nregistration, a terminal native manifest revision, or (in process only) the memory-only\nowner's retained association. ``identity`` locates it; ``digest`` is the derived binding\ndigest of the result association, kept OUTSIDE the content it hashes.",
+          "properties": {
+            "digest": {
+              "minLength": 1,
+              "title": "Digest",
+              "type": "string"
+            },
+            "identity": {
+              "additionalProperties": true,
+              "title": "Identity",
+              "type": "object"
+            },
+            "kind": {
+              "pattern": "^(delivery_commit|wait_registration|manifest|memory)$",
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "digest"
+          ],
+          "title": "CommittedRecordRef",
+          "type": "object"
+        }
+      },
+      "additionalProperties": false,
+      "description": "Serializable run binding of a compact result: never a path or a store object.",
+      "properties": {
+        "incarnation": {
+          "minLength": 1,
+          "title": "Incarnation",
+          "type": "string"
+        },
+        "namespace": {
+          "minLength": 1,
+          "title": "Namespace",
+          "type": "string"
+        },
+        "record": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CommittedRecordRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "namespace",
+        "incarnation"
+      ],
+      "title": "RunValuesBinding",
+      "type": "object"
+    },
     "RuntimePlan": {
       "$defs": {
         "RuntimeLimits": {
@@ -9131,6 +7377,28 @@
         "target"
       ],
       "title": "Transition",
+      "type": "object"
+    },
+    "ValueRef": {
+      "additionalProperties": false,
+      "description": "Compact reference to one immutable accepted value of a run.\n\nA ref is never authority by itself: a read also requires the run's value owner to\nhold it as a member (published by the run, or adopted from its committed record).",
+      "properties": {
+        "digest": {
+          "minLength": 1,
+          "title": "Digest",
+          "type": "string"
+        },
+        "size": {
+          "minimum": 0,
+          "title": "Size",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "digest",
+        "size"
+      ],
+      "title": "ValueRef",
       "type": "object"
     },
     "WaitClaim": {
@@ -13166,6 +11434,33 @@
           "title": "AccountingUncertainty",
           "type": "object"
         },
+        "CommittedRecordRef": {
+          "additionalProperties": false,
+          "description": "The exact trusted record a compact result binds to (amendment 2).\n\n``kind`` names the existing record: a durable delivery commit, a durable wait\nregistration, a terminal native manifest revision, or (in process only) the memory-only\nowner's retained association. ``identity`` locates it; ``digest`` is the derived binding\ndigest of the result association, kept OUTSIDE the content it hashes.",
+          "properties": {
+            "digest": {
+              "minLength": 1,
+              "title": "Digest",
+              "type": "string"
+            },
+            "identity": {
+              "additionalProperties": true,
+              "title": "Identity",
+              "type": "object"
+            },
+            "kind": {
+              "pattern": "^(delivery_commit|wait_registration|manifest|memory)$",
+              "title": "Kind",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "digest"
+          ],
+          "title": "CommittedRecordRef",
+          "type": "object"
+        },
         "MachineSnapshot": {
           "additionalProperties": false,
           "description": "Complete, restorable position of a suspended workflow run (current line only).\n\nv0.11 clean contract (manifest row M6): the schema is versioned and CLOSED \u2014 unknown keys are\nrejected, the capturing run's identity (goal/run_context) is REQUIRED, and pre-v0.11 persisted\nsnapshots fail with an actionable unsupported-version error instead of being half-read.\nHistorical data is inspected with its matching historical tag; the current engine has no\nimporter.",
@@ -13232,13 +11527,24 @@
             "goal": {
               "$ref": "#/$defs/WorkflowGoal"
             },
+            "node_events": {
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueRef"
+              },
+              "title": "Node Events",
+              "type": "object"
+            },
             "node_inputs": {
-              "additionalProperties": true,
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueRef"
+              },
               "title": "Node Inputs",
               "type": "object"
             },
             "node_outputs": {
-              "additionalProperties": true,
+              "additionalProperties": {
+                "$ref": "#/$defs/ValueRef"
+              },
               "title": "Node Outputs",
               "type": "object"
             },
@@ -13258,18 +11564,26 @@
               "type": "object"
             },
             "payload": {
-              "default": null,
-              "title": "Payload"
-            },
-            "plan_artifact": {
               "anyOf": [
-                {},
+                {
+                  "$ref": "#/$defs/ValueRef"
+                },
                 {
                   "type": "null"
                 }
               ],
-              "default": null,
-              "title": "Plan Artifact"
+              "default": null
+            },
+            "plan_artifact": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "reason": {
               "default": "requires_user_input",
@@ -13300,7 +11614,7 @@
               "title": "Run Timeout S"
             },
             "schema_version": {
-              "const": "v0.11",
+              "const": "v0.13",
               "title": "Schema Version",
               "type": "string"
             },
@@ -13407,9 +11721,16 @@
               "title": "Node Id",
               "type": "string"
             },
-            "output": {
-              "default": null,
-              "title": "Output"
+            "output_ref": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ValueRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
             },
             "status": {
               "title": "Status",
@@ -13639,6 +11960,39 @@
           "title": "NotionalRate",
           "type": "object"
         },
+        "RunValuesBinding": {
+          "additionalProperties": false,
+          "description": "Serializable run binding of a compact result: never a path or a store object.",
+          "properties": {
+            "incarnation": {
+              "minLength": 1,
+              "title": "Incarnation",
+              "type": "string"
+            },
+            "namespace": {
+              "minLength": 1,
+              "title": "Namespace",
+              "type": "string"
+            },
+            "record": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/CommittedRecordRef"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null
+            }
+          },
+          "required": [
+            "namespace",
+            "incarnation"
+          ],
+          "title": "RunValuesBinding",
+          "type": "object"
+        },
         "TerminalUsageUncertainty": {
           "additionalProperties": false,
           "description": "An outcome-bound accounting gap, NOT a provider/tool invocation.",
@@ -13665,6 +12019,28 @@
             "recorded_event_count"
           ],
           "title": "TerminalUsageUncertainty",
+          "type": "object"
+        },
+        "ValueRef": {
+          "additionalProperties": false,
+          "description": "Compact reference to one immutable accepted value of a run.\n\nA ref is never authority by itself: a read also requires the run's value owner to\nhold it as a member (published by the run, or adopted from its committed record).",
+          "properties": {
+            "digest": {
+              "minLength": 1,
+              "title": "Digest",
+              "type": "string"
+            },
+            "size": {
+              "minimum": 0,
+              "title": "Size",
+              "type": "integer"
+            }
+          },
+          "required": [
+            "digest",
+            "size"
+          ],
+          "title": "ValueRef",
           "type": "object"
         },
         "WaitHandle": {
@@ -14423,6 +12799,13 @@
           "default": null,
           "title": "Fallback Reason"
         },
+        "input_refs": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ValueRef"
+          },
+          "title": "Input Refs",
+          "type": "object"
+        },
         "node_results": {
           "items": {
             "$ref": "#/$defs/NodeResult"
@@ -14442,9 +12825,16 @@
           "default": null,
           "title": "Observation Bundle Path"
         },
-        "output": {
-          "default": null,
-          "title": "Output"
+        "output_ref": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ValueRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "snapshot": {
           "anyOf": [
@@ -14483,6 +12873,17 @@
         },
         "usage": {
           "$ref": "#/$defs/WorkflowUsageSummary"
+        },
+        "values": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunValuesBinding"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "wait_handle": {
           "anyOf": [

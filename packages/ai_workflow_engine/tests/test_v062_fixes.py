@@ -52,9 +52,9 @@ def test_reregistered_same_id_definition_executes_the_new_machine():
 
     r1, r2 = asyncio.run(scenario())
 
-    assert r1.output == {"who": "first"}
+    assert r1.read_output() == {"who": "first"}
     # The B1 bug executed the STALE compiled graph here (calls == ["first", "first"]).
-    assert r2.output == {"who": "second"}
+    assert r2.read_output() == {"who": "second"}
     assert calls == ["first", "second"]
     # Registries agree about the current machine for the id.
     assert engine.workflows["same_id_flow"].definition_digest() == flow_v2.definition_digest()
@@ -98,8 +98,8 @@ def test_direct_executor_cache_separates_same_id_definitions_by_digest():
 
     first_result, second_result = asyncio.run(scenario())
 
-    assert first_result.output == {"who": "first"}
-    assert second_result.output == {"who": "second"}
+    assert first_result.read_output() == {"who": "first"}
+    assert second_result.read_output() == {"who": "second"}
     assert calls == ["first", "second"]
 
 
@@ -203,7 +203,9 @@ def test_fanout_planner_enforces_cumulative_task_budget():
     result = asyncio.run(engine.run("fanout_budget_flow", {"seed": 1}))
 
     assert len(invoked) == 2, f"budget bypassed: {len(invoked)} tasks invoked"
-    plan = result.node("plan_it").output
+    from ai_workflow_engine import PlanArtifact
+
+    plan = result.read("plan_it", model=PlanArtifact)  # S1: typed read of the recorded visit
     statuses = {task.task_id: task.status for task in plan.tasks}
     assert sorted(statuses.values()) == ["done", "done", "failed", "failed"]
     over_budget_errors = [

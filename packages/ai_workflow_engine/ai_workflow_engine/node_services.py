@@ -40,6 +40,18 @@ from ai_workflow_engine.workflow import (
 
 
 @dataclass(frozen=True)
+class SelectedInput:
+    """A node's selected input: the accepted ORIGINAL reference plus a fresh private decode.
+
+    Record ``ref`` as the node's accepted input; hand only ``value`` to a handler. A
+    handler mutating ``value`` can never rewrite accepted history (R2).
+    """
+
+    ref: Any  # ValueRef
+    value: Any
+
+
+@dataclass(frozen=True)
 class _BoundPlanCall:
     """Private native attribution; the handler still receives its original payload."""
 
@@ -82,7 +94,13 @@ class NodeExecutionServices(Protocol):
     @property
     def scheduling(self) -> NodeSchedulingServices: ...
 
-    def node_input(self, state: Dict[str, Any], node: WorkflowNode) -> Any: ...
+    def select_input(self, state: Dict[str, Any], node: WorkflowNode) -> SelectedInput: ...
+
+    def input_ref(self, state: Dict[str, Any], node: WorkflowNode) -> Any: ...
+
+    def publish(self, node: WorkflowNode, value: Any, *, slot: str) -> Any: ...
+
+    def resolve(self, ref: Any) -> Any: ...
 
     def record(
         self,
@@ -91,7 +109,8 @@ class NodeExecutionServices(Protocol):
         result: CapabilityResult,
         *,
         attempts: int,
-        input_payload: Any = None,
+        input_ref: Any,
+        output_ref: Any = None,
         branch_label: Optional[str] = None,
         force_status: Optional[str] = None,
         error: Optional[str] = None,
@@ -127,7 +146,7 @@ class NodeExecutionServices(Protocol):
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
-                    *, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]: ...
+                    *, input_ref: Any, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]: ...
 
     def context_for_node(
         self,
@@ -266,6 +285,16 @@ class ExecutorNodeServices:
         assert_byte_safe(value, mode="persist", path="native_plan.binding")
         return hashlib.sha256(TypeAdapter(Any).dump_json(value)).hexdigest()
 
+    @staticmethod
+    def _source_identity(ref: Any) -> Optional[str]:
+        """A round's source is the ACCEPTED input reference's canonical digest (R2), never a
+        handler-held object that its compiler may have mutated."""
+        from ai_workflow_engine.run_values import ValueRef
+
+        if ref is None:
+            return None
+        return (ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)).digest
+
     def _plan_contracts(self, plan: Any, node: WorkflowNode) -> dict[str, str]:
         from ai_workflow_engine.model_binding import capability_contract_fingerprint
 
@@ -275,7 +304,7 @@ class ExecutorNodeServices:
 
     def native_plan(self, definition: WorkflowDefinition, node: WorkflowNode,
                     context: CapabilityContext, state: Dict[str, Any], payload: Any,
-                    *, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]:
+                    *, input_ref: Any, plan: Optional[PlanArtifact] = None) -> Optional[PlanArtifact]:
         """Admit or restore one immutable round through the existing native value port."""
         from ai_workflow_engine.byte_safety import assert_byte_safe
         from ai_workflow_engine.engine.checkpoints import NativeProgressError
@@ -299,9 +328,10 @@ class ExecutorNodeServices:
                         or frozen["execution_bindings"] != definition.execution_bindings):
                     raise ValueError("native plan round/selected capability binding changed")
                 # A declared input slot must still hold the exact input. A wait response
-                # is control, not a replacement for an implicit running-payload input.
-                source = payload if node.input_key else state.get("node_inputs", {}).get(node.id)
-                if frozen["source_digest"] != self._native_digest(source):
+                # is control, not a replacement for an implicit running-payload input. Both
+                # compare accepted references; no body is decoded for the comparison.
+                source = input_ref if node.input_key else state.get("node_inputs", {}).get(node.id)
+                if frozen["source_digest"] != self._source_identity(source):
                     raise ValueError("native plan round input changed")
                 if isinstance(payload, (PlanArtifact, dict)):
                     raw = payload.model_dump(mode="json") if isinstance(payload, PlanArtifact) else payload
@@ -314,7 +344,7 @@ class ExecutorNodeServices:
         assert_byte_safe(plan.model_dump(mode="python"), mode="persist", path="native_plan.plan")
         normalized = json.loads(plan.model_dump_json())
         plan = PlanArtifact.model_validate(normalized)
-        frozen = {"plan": normalized, "source_digest": self._native_digest(payload),
+        frozen = {"plan": normalized, "source_digest": self._source_identity(input_ref),
                   "contracts": self._plan_contracts(plan, node),
                   "generation": previous["generation"] + 1 if previous else 1,
                   "execution_bindings": definition.execution_bindings}
@@ -339,13 +369,17 @@ class ExecutorNodeServices:
                     or selected != proof[0].model_dump(mode="json", include=set(selected))):
                 raise NativeProgressError("gated plan cannot import unaccepted terminal tasks")
             prior, result, origin, contract = proof
+            # S1: an accepted item names its committed body by reference (published once at
+            # acceptance). The evidence comparison is a SELECTED read through the run's value
+            # owner (membership, size and store digest checks), never a raw store load.
+            output = self.resolve(result.get("output_ref"))
             expected_ref = (prior.output_ref if prior.status == "done" else
-                            f"{origin}.{task.task_id}" if result.get("output") is not None else None)
+                            f"{origin}.{task.task_id}" if output is not None else None)
             if (task.output_ref != expected_ref or task.error is not None
                     or task.artifact_refs != [artifact["artifact_id"] for artifact in result.get("artifacts", [])]
                     or task.result_metadata != result.get("metadata", {})
                     or contract != frozen["contracts"][task.capability]
-                    or (expected_ref is not None and plan.metadata.get("task_outputs", {}).get(expected_ref) != result.get("output"))):
+                    or (expected_ref is not None and plan.metadata.get("task_outputs", {}).get(expected_ref) != output)):
                 raise NativeProgressError("gated plan accepted history/evidence binding changed")
             accepted[str(index)] = proof[1]
         entry = {"kind": "plan", "input_digest": self._native_digest(frozen),
@@ -353,8 +387,8 @@ class ExecutorNodeServices:
                  "plan_ref": self._progress_store.put_value(run_id, frozen),
                  "accepted": accepted, "phase": "running"}
         progress[node.id] = entry
-        state.setdefault("node_inputs", {})[node.id] = payload
-        state["plan_artifact"] = plan
+        state.setdefault("node_inputs", {})[node.id] = input_ref
+        state["plan_artifact"] = self.publish(node, plan, slot="plan_artifact")
         # The same fenced commit publishes the completed compiler's exact output
         # and settles its invocation. A later task crash must not classify that
         # already committed compiler as an unknown effect or replay it.
@@ -378,7 +412,18 @@ class ExecutorNodeServices:
     def subworkflows(self) -> Dict[str, WorkflowDefinition]:
         return self._subworkflows
 
-    def node_input(self, state: Dict[str, Any], node: WorkflowNode) -> Any:
+    @staticmethod
+    def _values() -> Any:
+        from ai_workflow_engine._runtime_state import current_run_values
+
+        owner = current_run_values()
+        if owner is None:
+            raise RuntimeError("node execution requires its run's accepted-value owner")
+        return owner
+
+    def input_ref(self, state: Dict[str, Any], node: WorkflowNode) -> Any:
+        """The accepted reference this node selects (input_key output, else running payload)."""
+
         if node.input_key:
             outputs = state.get("node_outputs", {})
             if node.input_key not in outputs:
@@ -390,6 +435,20 @@ class ExecutorNodeServices:
             return outputs[node.input_key]
         return state.get(RUNNING_PAYLOAD)
 
+    def select_input(self, state: Dict[str, Any], node: WorkflowNode) -> SelectedInput:
+        ref = self.input_ref(state, node)
+        return SelectedInput(ref=ref, value=self.resolve(ref))
+
+    def resolve(self, ref: Any) -> Any:
+        """A FRESH private decode of one accepted reference (None stays None)."""
+
+        return None if ref is None else self._values().resolve(ref)
+
+    def publish(self, node: WorkflowNode, value: Any, *, slot: str) -> Any:
+        """Admit and publish one engine-derived value before any handler sees it."""
+
+        return self._values().publish(value, node=node.id, slot=slot)
+
     def record(
         self,
         state: Dict[str, Any],
@@ -397,17 +456,27 @@ class ExecutorNodeServices:
         result: CapabilityResult,
         *,
         attempts: int,
-        input_payload: Any = None,
+        input_ref: Any,
+        output_ref: Any = None,
         branch_label: Optional[str] = None,
         force_status: Optional[str] = None,
         error: Optional[str] = None,
         fallback_reason: Optional[str] = None,
     ) -> Dict[str, Any]:
+        """Accept one visit: publish its output ONCE (unless an engine-owned reference is
+        passed through) and record the ORIGINAL selected input reference."""
+
+        from ai_workflow_engine.run_values import ValueRef
+
+        if not isinstance(input_ref, ValueRef):
+            raise TypeError(f"node '{node.id}' must record its selected input reference")
         status = force_status or result.status
-        node_outputs = {**state.get("node_outputs", {}), node.id: result.output}
+        if output_ref is None:
+            output_ref = self.publish(node, result.output, slot="output")
+        node_outputs = {**state.get("node_outputs", {}), node.id: output_ref}
         if node.output_key:
-            node_outputs[node.output_key] = result.output
-        node_inputs = {**state.get("node_inputs", {}), node.id: input_payload}
+            node_outputs[node.output_key] = output_ref
+        node_inputs = {**state.get("node_inputs", {}), node.id: input_ref}
         node_status = {**state.get("node_status", {}), node.id: status}
         attempts_map = {**state.get("attempts", {}), node.id: attempts}
         artifacts = [*state.get("artifacts", []), *result.artifacts]
@@ -415,7 +484,7 @@ class ExecutorNodeServices:
             node_id=node.id,
             kind=node.kind,
             status=status,
-            output=result.output,
+            output_ref=output_ref,
             branch_label=branch_label,
             error=error or result.error,
             fallback_reason=fallback_reason,
@@ -437,7 +506,7 @@ class ExecutorNodeServices:
             )
         )
         update: Dict[str, Any] = {
-            RUNNING_PAYLOAD: result.output,
+            RUNNING_PAYLOAD: output_ref,
             "node_outputs": node_outputs,
             "node_inputs": node_inputs,
             "node_status": node_status,
@@ -571,12 +640,20 @@ class ExecutorNodeServices:
     ) -> list[CapabilityResult] | list[tuple[int, CapabilityResult]]:
         """Run fanout items concurrently while every item crosses the bound node door."""
 
+        from ai_workflow_engine.run_values import ValueRef
+
+        # Plan injection renders ONE decode of the active plan for every task context,
+        # never a per-task decode of the plan reference.
+        plan_for_context = state.get("plan_artifact")
+        if node.inject_plan and isinstance(plan_for_context, ValueRef):
+            plan_for_context = self.resolve(plan_for_context)
+
         async def invoke_call(unit: Any, index: int) -> CapabilityResult:
             call = unit.call if isinstance(unit, _BoundPlanCall) else unit
             unit_context = context
             binding = None
             if isinstance(unit, _BoundPlanCall):
-                unit_context = self.context_for_node(node, context, state, plan=state.get("plan_artifact"))
+                unit_context = self.context_for_node(node, context, state, plan=plan_for_context)
                 if unit.task.execution is not None:
                     unit_context = unit_context.model_copy(update={"execution_request": unit.task.execution})
                 binding = self._native_digest({"round": unit.round_digest, "task": unit.task.model_dump(mode="json")})
@@ -617,7 +694,15 @@ class ExecutorNodeServices:
             entry = {"input_digest": input_digest, "accepted": {}, "phase": "running"}
             progress[node.id] = entry
         accepted = entry["accepted"]
-        cached = {int(index): CapabilityResult.model_validate(value) for index, value in accepted.items()}
+        # Accepted items are references; this ACTIVE fanout node resolves them to assemble
+        # its gathered output (the S1 aggregate-body cost that S2 splits).
+        cached = {
+            int(index): CapabilityResult.model_validate({
+                **{key: item for key, item in value.items() if key != "output_ref"},
+                "output": self.resolve(value["output_ref"]),
+            })
+            for index, value in accepted.items()
+        }
         if any(result.status != "accepted" for result in cached.values()):
             raise ValueError("native fanout cache contains unaccepted work")
         dispositions: dict[int, str] = {}
@@ -646,7 +731,10 @@ class ExecutorNodeServices:
                 from ai_workflow_engine.byte_safety import assert_byte_safe
 
                 assert_byte_safe(result, mode="persist", path="native_progress.accepted")
-                accepted[str(index)] = result.model_dump(mode="json")
+                accepted[str(index)] = {
+                    **result.model_dump(mode="json", exclude={"output"}),
+                    "output_ref": self.publish(node, result.output, slot=f"fanout[{index}].output").model_dump(mode="json"),
+                }
             else:
                 entry["phase"] = "interrupted" if disposition == "interrupt" else "rejected"
             for key, pending in list(state.get("pending_invocations", {}).items()):
@@ -687,6 +775,10 @@ class ExecutorNodeServices:
         extra: Dict[str, Any] = {}
         if node.inject_plan:
             current_plan = plan or state.get("plan_artifact")
+            from ai_workflow_engine.run_values import ValueRef
+
+            if isinstance(current_plan, ValueRef):
+                current_plan = self.resolve(current_plan)
             if current_plan is not None:
                 if not isinstance(current_plan, PlanArtifact):
                     current_plan = PlanArtifact.model_validate(current_plan)

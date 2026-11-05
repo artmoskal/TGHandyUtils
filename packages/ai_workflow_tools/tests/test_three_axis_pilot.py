@@ -3,10 +3,13 @@ from __future__ import annotations
 import json
 
 import pytest
+from ai_workflow_tools.cli_agents.models import CliAgentResult
 from ai_workflow_tools.pilots import (
+    ThreeAxisPilotReport,
     ThreeAxisSiteAuditInput,
     run_toy_three_axis_site_audit_pilot,
 )
+from ai_workflow_engine import AgentRunResult, PlanArtifact
 from ai_workflow_engine.models import EvidenceRef
 
 pytestmark = pytest.mark.unit
@@ -51,20 +54,20 @@ async def test_three_axis_pilot_runs_cli_console_retrace_and_replay(
         fake_cli_path=str(fake_cli_path),
     )
 
-    report = outcome.result.output
+    report = outcome.result.read_output(model=ThreeAxisPilotReport)  # S1: typed read
     assert outcome.result.status == "completed"
     assert report.summary == "3 axes accepted after retrace"
     assert report.accepted_axes == ["rigid", "semi", "flexible"]
     assert report.flexible_new_artifact_count == 1
 
-    plan = outcome.result.node("scenario_plan").output
-    outputs = plan.metadata["task_outputs"]
-    flexible = outputs["scenario_plan.flexible_axis"]
-    semirigid = outputs["scenario_plan.semi_axis"]
+    plan = outcome.result.read("scenario_plan", model=PlanArtifact)
+    outputs = plan.metadata["task_outputs"]  # accepted task outputs are JSON data
+    flexible = CliAgentResult.model_validate(outputs["scenario_plan.flexible_axis"])
+    semirigid = AgentRunResult.model_validate(outputs["scenario_plan.semi_axis"])
     assert flexible.new_artifact_count == 1
     assert flexible.input_fingerprints[0]["role"] == "seed"
     assert flexible.input_fingerprints[0]["length"] > 0
-    assert semirigid.output.axis == "semi"
+    assert semirigid.output["axis"] == "semi"  # the agent output field is JSON data
     assert [step.call.tool_name for step in semirigid.steps] == ["collect_semirigid_evidence"]
     assert any(
         event.node == "three_axis_coordinator"
@@ -74,8 +77,9 @@ async def test_three_axis_pilot_runs_cli_console_retrace_and_replay(
 
     assert outcome.replay_result.status == "completed"
     assert outcome.replay_result.usage.events == []
-    assert outcome.replay_result.output.output == semirigid.output
-    assert [step.call.tool_name for step in outcome.replay_result.output.steps] == [
+    replayed = outcome.replay_result.read_output(model=AgentRunResult)
+    assert replayed.output == semirigid.output
+    assert [step.call.tool_name for step in replayed.steps] == [
         "collect_semirigid_evidence"
     ]
 

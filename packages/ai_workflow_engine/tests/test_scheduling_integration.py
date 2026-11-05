@@ -78,11 +78,11 @@ async def test_drop_not_queue_backend_slot_held_until_worker_completes_blocks_co
     release.set()
     res_a = await asyncio.wait_for(task_a, timeout=2)
     assert res_a.status == "completed"
-    assert res_a.output == "A-done"
+    assert res_a.read_output() == "A-done"
 
     res_b2 = await engine.run("flowB", {})
     assert res_b2.status == "completed"
-    assert res_b2.output == "B-done"
+    assert res_b2.read_output() == "B-done"
 
 
 async def test_single_flight_cancel_cancels_previous_waits_for_exit_then_promotes_latest():
@@ -122,7 +122,7 @@ async def test_single_flight_cancel_cancels_previous_waits_for_exit_then_promote
     assert res_a.node("slow").status == "failed"
     assert "cancelled: superseded by" in (res_a.error or "")
     assert res_b.status == "completed"
-    assert res_b.output == "B-done"
+    assert res_b.read_output() == "B-done"
 
     cancel_previous = next(e for e in res_b.trace if e.decision == "schedule:cancel_previous")
     promoted_run_id = cancel_previous.metadata["run_id"]
@@ -181,10 +181,10 @@ async def test_single_flight_cancel_marks_suppressed_cancel_worker_failed_after_
     res_a, res_b = await asyncio.wait_for(asyncio.gather(task_a, task_b), timeout=2)
 
     assert res_a.status == "failed"
-    assert res_a.output is None
+    assert res_a.read_output() is None
     assert "cancelled: superseded by" in (res_a.error or "")
     assert res_b.status == "completed"
-    assert res_b.output == "B-done"
+    assert res_b.read_output() == "B-done"
 
 
 async def test_cancel_previous_race_previous_exits_before_lookup_does_not_wedge_lane():
@@ -226,7 +226,7 @@ async def test_cancel_previous_race_previous_exits_before_lookup_does_not_wedge_
     res_b = await asyncio.wait_for(engine.run("flowB", {}), timeout=2)
     # Not a false "could not find active task" failure — the run proceeds on its promoted slot.
     assert res_b.status == "completed"
-    assert res_b.output == "B-done"
+    assert res_b.read_output() == "B-done"
     assert any(e.decision == "schedule:cancel_skipped" for e in res_b.trace)
 
     release_a.set()
@@ -280,7 +280,7 @@ async def test_single_flight_cancel_waits_for_thread_backed_structured_node_exit
     assert res_a.status == "failed"
     assert "cancelled: superseded by" in (res_a.error or "")
     assert res_b.status == "completed"
-    assert res_b.output == "B-done"
+    assert res_b.read_output() == "B-done"
 
 
 async def test_executor_rejects_direct_run_from_second_live_event_loop():
@@ -321,7 +321,7 @@ async def test_run_coroutine_threadsafe_pattern_works_from_thread():
     result = await asyncio.to_thread(run_from_thread)
 
     assert result.status == "completed"
-    assert result.output == "marshaled"
+    assert result.read_output() == "marshaled"
 
 
 def test_executor_rebinds_after_closed_loop_for_sequential_asyncio_run():
@@ -337,6 +337,6 @@ def test_executor_rebinds_after_closed_loop_for_sequential_asyncio_run():
     second = asyncio.run(run_once("second-loop"))
 
     assert first.status == "completed"
-    assert first.output == "first-loop"
+    assert first.read_output() == "first-loop"
     assert second.status == "completed"
-    assert second.output == "second-loop"
+    assert second.read_output() == "second-loop"

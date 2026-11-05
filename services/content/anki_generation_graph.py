@@ -11,7 +11,9 @@ import os
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Literal, Optional, Sequence, TypedDict
+from typing import Any, Dict, List, Literal, Optional, Sequence, TypedDict
+
+from pydantic import BaseModel, ConfigDict
 
 from core.exceptions import ParsingError
 from core.logging import get_logger
@@ -93,6 +95,50 @@ class AnkiGraphState(TypedDict, total=False):
     trace: list
     usage_summary: WorkflowUsageSummary
     validation_error: str
+    # Byte-free key of this run's uploaded image bytes, held by the graph (never in state).
+    image_key: str
+
+
+class AnkiGraphStateModel(BaseModel):
+    """Typed node-input boundary for the Anki graph's full-state hand-off.
+
+    Accepted engine values are JSON data, so every Anki step and route declares this model
+    as its ``input_model``: each node receives a fresh validated state with the declared
+    types restored. ``extra="forbid"`` keeps the state shape explicit. Raw image bytes never
+    enter it; ``image_key`` names the graph-held bytes of the current run.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Optional[ContentSource] = None
+    workflow_goal: Optional[WorkflowGoal] = None
+    workflow_context: Optional[WorkflowRunContext] = None
+    runtime_plan: Optional[RuntimePlan] = None
+    directives: Optional[AnkiDirectiveConstraints] = None
+    cleaned_content: Optional[str] = None
+    image_asset_plan: Optional[ImageAssetPlan] = None
+    build_plan: Optional[CardBuildPlan] = None
+    text_scenario: Optional[TextCardScenario] = None
+    cloze_scenario: Optional[ClozeCardScenario] = None
+    visual_scenario: Optional[VisualCardScenario] = None
+    rendered: Optional[RenderedCardSet] = None
+    quality_evaluation: Optional[RenderedCardEvaluation] = None
+    evaluation_decision: Optional[EvaluationDecision] = None
+    generated_media: List[GeneratedMedia] = []
+    voice_generated_media: List[GeneratedMedia] = []
+    retry_counts: Dict[str, int] = {}
+    quality_feedback: Optional[str] = None
+    trace: List[WorkflowTraceEvent] = []
+    usage_summary: Optional[WorkflowUsageSummary] = None
+    validation_error: Optional[str] = None
+    image_key: Optional[str] = None
+
+
+def _typed_state(raw: Any) -> Dict[str, Any]:
+    """The node-facing state dict: declared types restored; absent keys stay absent."""
+
+    model = raw if isinstance(raw, AnkiGraphStateModel) else AnkiGraphStateModel.model_validate(raw or {})
+    return {name: getattr(model, name) for name in type(model).model_fields if name in model.model_fields_set}
 
 
 class AnkiGenerationGraph:
@@ -190,6 +236,8 @@ class AnkiGenerationGraph:
         self.last_run_state: Optional[AnkiGraphState] = None
         self.last_run_result: Any = None
         self._last_observation_bundle_path: Optional[str] = None
+        # Run-scoped uploaded image bytes keyed by image_key (raw media stays in this adapter).
+        self._run_image_bytes: Dict[str, Dict[int, bytes]] = {}
         # The Anki workflow now runs on the reusable executable engine (no product-owned graph).
         self._capabilities_registered = False
         self._register_workflow_capabilities()
@@ -246,8 +294,16 @@ class AnkiGenerationGraph:
             user_id=goal.user_id,
             metadata=dict(goal.metadata),
         )
+        image_key = uuid.uuid4().hex
+        self._run_image_bytes[image_key] = {
+            image.index: image.image_data for image in source.images if image.image_data
+        }
+        source = source.model_copy(update={
+            "images": [image.model_copy(update={"image_data": None}) for image in source.images]
+        })
         initial_state: AnkiGraphState = {
             "source": source,
+            "image_key": image_key,
             "trace": [],
             "retry_counts": {},
             "generated_media": [],
@@ -260,17 +316,21 @@ class AnkiGenerationGraph:
         # with the true terminal status (raise -> failed; envelope status otherwise), and the
         # terminal_status hook lets product post-validation mark a "completed" engine run as
         # failed BEFORE the durable record is written. This class no longer finalizes.
-        result = await engine.run(
-            "anki_generation",
-            initial_state,
-            goal=goal,
-            recursion_fallback=self._engine_recursion_fallback,
-            recursion_limit=self._graph_recursion_limit(),
-            terminal_status=self._terminal_bundle_status,
-        )
+        try:
+            result = await engine.run(
+                "anki_generation",
+                initial_state,
+                goal=goal,
+                recursion_fallback=self._engine_recursion_fallback,
+                recursion_limit=self._graph_recursion_limit(),
+                terminal_status=self._terminal_bundle_status,
+            )
+        finally:
+            self._run_image_bytes.pop(image_key, None)
         self.last_run_result = result
         self._last_observation_bundle_path = result.observation_bundle_path
-        final_state = result.output if isinstance(result.output, dict) else {}
+        output = result.read_output()
+        final_state = _typed_state(output) if isinstance(output, dict) else {}
         self.last_run_state = final_state
         rendered = final_state.get("rendered")
         if not rendered:
@@ -284,7 +344,8 @@ class AnkiGenerationGraph:
     def _terminal_bundle_status(result: Any) -> Optional[str]:
         """Product post-validation for the durable record: no rendered cards == failed."""
 
-        final_state = result.output if isinstance(result.output, dict) else {}
+        output = result.read_output()
+        final_state = output if isinstance(output, dict) else {}
         if not final_state.get("rendered"):
             return "failed"
         return None
@@ -301,7 +362,7 @@ class AnkiGenerationGraph:
         text fallback, and return an engine-level update that re-wraps the merged Anki state.
         """
 
-        anki_state = wrapper_state.get("payload", {}) or {}
+        anki_state = _typed_state(wrapper_state.get("payload") or {})
         fallback_update = self._recursion_fallback(anki_state, exc)
         return {"payload": {**anki_state, **fallback_update}}
 
@@ -457,6 +518,7 @@ class AnkiGenerationGraph:
                     kind=self._capability_kind(name),
                     description=f"Anki workflow node: {name}",
                     side_effects=self._capability_side_effects(name),
+                    input_model=AnkiGraphStateModel,
                 ),
                 self._node_handler(name, fn),
             )
@@ -474,7 +536,10 @@ class AnkiGenerationGraph:
             if name in self.capability_registry.names():
                 continue
             self.capability_registry.register(
-                CapabilitySpec(name=name, kind="deterministic", description=f"Anki routing decision: {name}"),
+                CapabilitySpec(
+                    name=name, kind="deterministic", description=f"Anki routing decision: {name}",
+                    input_model=AnkiGraphStateModel,
+                ),
                 self._route_decider(route_fn),
             )
         self._capabilities_registered = True
@@ -487,7 +552,8 @@ class AnkiGenerationGraph:
         layer recovers instead of crashing.
         """
 
-        async def handler(_context: CapabilityContext, state: AnkiGraphState) -> Dict[str, Any]:
+        async def handler(_context: CapabilityContext, state: Any) -> Dict[str, Any]:
+            state = _typed_state(state)
             start = time.monotonic()
             try:
                 update = fn(state)
@@ -515,8 +581,8 @@ class AnkiGenerationGraph:
 
     @staticmethod
     def _route_decider(route_fn):
-        def decider(_context: CapabilityContext, state: AnkiGraphState) -> str:
-            return route_fn(state)
+        def decider(_context: CapabilityContext, state: Any) -> str:
+            return route_fn(_typed_state(state))
 
         return decider
 
@@ -1508,16 +1574,28 @@ class AnkiGenerationGraph:
             return reference_paths, temp_paths
 
         os.makedirs(output_dir, exist_ok=True)
+        # Uploaded bytes live with this run's adapter state, never in engine state. ``run``
+        # holds them only for the engine call; a key without bytes means the run outlived its
+        # media (e.g. a later pausing/durable configuration resumed elsewhere). Fail loudly
+        # rather than silently generating without the user's reference image.
+        image_key = state.get("image_key")
+        try:
+            run_images = self._run_image_bytes[image_key]
+        except KeyError:
+            raise LookupError(
+                f"uploaded images for run key {image_key!r} are no longer held by this graph"
+            ) from None
         for image_index in image_plan.reference_images:
             if image_index >= len(source.images):
                 continue
             content_image = source.images[image_index]
-            if not content_image.image_data:
+            image_data = run_images.get(content_image.index)
+            if not image_data:  # pre-existing skip: this uploaded image carried no bytes
                 continue
             basename = f"reference_{uuid.uuid4().hex}.jpg"
             path = os.path.join(output_dir, basename)
             with open(path, "wb") as fh:
-                fh.write(content_image.image_data)
+                fh.write(image_data)
             reference_paths.append(path)
             temp_paths.append(path)
 

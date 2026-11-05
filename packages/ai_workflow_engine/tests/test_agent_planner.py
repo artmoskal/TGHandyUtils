@@ -1155,7 +1155,7 @@ async def test_engine_run_applies_node_level_memory_config_end_to_end():  # R4 f
     )
 
     assert result.status == "completed"
-    assert result.output.output.caption == "state"
+    assert result.read_output()["output"]["caption"] == "state"
     assert "WORKING STATE" in (client.requests[0].messages[-1].content or "")
     assert "turns: 0" in (client.requests[0].messages[-1].content or "")
     assert any("WORKING STATE" in (message.content or "") for message in client.requests[1].messages)

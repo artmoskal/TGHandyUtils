@@ -378,7 +378,7 @@ def test_run_artifacts_are_archived_and_resolvable(tmp_path):
     assert archived.read_bytes() == b"png-bytes-evidence"
     assert entry["sha256"] == hashlib.sha256(b"png-bytes-evidence").hexdigest()
     # the EvidenceRef in the run output joins the manifest on source_path
-    evidence_uri = result.output["evidence"]["uri"]
+    evidence_uri = result.read_output()["evidence"]["uri"]
     assert evidence_uri == entry["source_path"]
     meta = json.loads((bundle_path / "meta.json").read_text())
     assert meta["artifact_root"] == "artifacts"

@@ -365,10 +365,24 @@ class WorkflowRunner:
                 except Exception as exc:
                     if not recursion_fallback or not self._is_recursion_exhaustion(exc):
                         raise
-                    fallback_update = recursion_fallback(state, exc)
+                    # S1: the product hook sees a PRIVATE decode of the running payload and
+                    # any payload it returns is admitted and published like a node output.
+                    from ai_workflow_engine._runtime_state import RUNNING_PAYLOAD
+                    from ai_workflow_engine.run_values import ValueRef
+
+                    values = getattr(session, "values", None)
+                    view = state
+                    if values is not None and isinstance(state.get(RUNNING_PAYLOAD), ValueRef):
+                        view = {**state, RUNNING_PAYLOAD: values.resolve(state[RUNNING_PAYLOAD])}
+                    fallback_update = recursion_fallback(view, exc)
                     if inspect.isawaitable(fallback_update):
                         fallback_update = await fallback_update
-                    result = {**state, **(fallback_update or {})}
+                    fallback_update = dict(fallback_update or {})
+                    if (values is not None and RUNNING_PAYLOAD in fallback_update
+                            and not isinstance(fallback_update[RUNNING_PAYLOAD], ValueRef)):
+                        fallback_update[RUNNING_PAYLOAD] = values.publish(
+                            fallback_update[RUNNING_PAYLOAD], node="__recursion_fallback__", slot="output")
+                    result = {**state, **fallback_update}
                     outcome = "fallback"
                     fallback_error = exc
             elapsed_ms = int((time.monotonic() - start) * 1000)

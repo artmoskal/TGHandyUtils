@@ -46,7 +46,11 @@ ALLOWED_NODE_SERVICE_ATTRS = {
     "runtime",
     "subworkflows",
     "scheduling",
-    "node_input",
+    # S1: node_input is replaced by the accepted-value surface (reference + private decode).
+    "select_input",
+    "input_ref",
+    "resolve",
+    "publish",
     "record",
     "invoke_bound",
     "gather_bound",
@@ -87,7 +91,7 @@ def test_engine_imports_no_product_code():
 def test_release_version_matches_current_pin():
     """Release guard: a pinned tag must not build a wheel that reports the previous version."""
 
-    expected = "0.12.18"
+    expected = "0.13.0"
     pyproject = tomllib.loads((PACKAGE_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
     assert pyproject["project"]["version"] == expected
     assert ai_workflow_engine.__version__ == expected
@@ -965,7 +969,7 @@ async def test_complexity_gradient_matrix_contract():
 
     medium = WorkflowEngineBuilder().register_pack(MediumPack()).build()
     result = await medium.run("medium_flow", {"v": 5})
-    assert result.status == "completed" and result.output == {"v": 10}
+    assert result.status == "completed" and result.read_output() == {"v": 10}
 
     # advanced: fanout + per-node memory + observation, opted into independently
     import tempfile

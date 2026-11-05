@@ -29,7 +29,7 @@
     "payload": {
       "rule": "replace",
       "scope": "every node completion (latest node output; branch passes payload through unchanged by design)",
-      "write_sites": ["node_services.py::ExecutorNodeServices.record (RUNNING_PAYLOAD)", "nodes/branch.py (pass-through override)", "executor.py::WorkflowExecutor._initial_state"],
+      "write_sites": ["node_services.py::ExecutorNodeServices.record (RUNNING_PAYLOAD)", "nodes/branch.py (pass-through override)", "run_state.py::fresh_state"],
       "snapshot_persisted": true,
       "boundaries": ["attempt", "retrace", "resume", "segment"]
     },
@@ -43,7 +43,7 @@
     "node_outputs": {
       "rule": "accumulate(key=node_id)",
       "scope": "run (cumulative across retrace/resume); a REVISIT replaces only that node's key — sibling keys must survive; '__input__' pinned at start; output_key aliases written alongside",
-      "write_sites": ["node_services.py::ExecutorNodeServices.record", "executor.py::WorkflowExecutor._initial_state", "executor.py (resume restore)"],
+      "write_sites": ["node_services.py::ExecutorNodeServices.record", "run_state.py::fresh_state", "executor.py (resume restore)"],
       "snapshot_persisted": true,
       "boundaries": ["attempt", "retrace", "resume", "segment"]
     },
@@ -51,6 +51,13 @@
       "rule": "accumulate(key=node_id)",
       "scope": "run; latest input per node id",
       "write_sites": ["node_services.py::ExecutorNodeServices.record", "executor.py (resume restore)"],
+      "snapshot_persisted": true,
+      "boundaries": ["attempt", "retrace", "resume", "segment"]
+    },
+    "node_events": {
+      "rule": "accumulate(key=node_id)",
+      "scope": "run; latest ADMITTED resume event per resumed node (S1-R1, amendment 2 point 2): an accepted input of that visit even when its output does not echo the answer; named in every later return's input_refs association",
+      "write_sites": ["nodes/human.py::build_human_node", "run_state.py::fresh_state", "run_state.py::waiting_state", "run_state.py::continuation_state"],
       "snapshot_persisted": true,
       "boundaries": ["attempt", "retrace", "resume", "segment"]
     },
@@ -113,7 +120,7 @@
     "status": {
       "rule": "replace",
       "scope": "run; running -> failed/requires_user_input at commit sites; terminal envelope status derived by result assembly",
-      "write_sites": ["node_services.py::ExecutorNodeServices.record (failed)", "nodes/human.py (requires_user_input)", "executor.py::WorkflowExecutor._initial_state"],
+      "write_sites": ["node_services.py::ExecutorNodeServices.record (failed)", "nodes/human.py (requires_user_input)", "run_state.py::fresh_state"],
       "snapshot_persisted": false,
       "boundaries": ["attempt", "retrace", "resume", "segment"],
       "note": "snapshot carries 'reason' instead; wait-record status lifecycle is coordinator-owned (waits.py), not this channel"
@@ -121,7 +128,7 @@
     "error": {
       "rule": "replace",
       "scope": "run; latest failure message (set on failed commits)",
-      "write_sites": ["node_services.py::ExecutorNodeServices.record", "executor.py::WorkflowExecutor._initial_state"],
+      "write_sites": ["node_services.py::ExecutorNodeServices.record", "run_state.py::fresh_state"],
       "snapshot_persisted": false,
       "boundaries": ["attempt", "retrace", "resume"]
     },

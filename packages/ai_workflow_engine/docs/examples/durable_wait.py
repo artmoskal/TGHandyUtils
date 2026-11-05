@@ -91,7 +91,7 @@ async def main() -> None:
         run_id = Path(suspended.observation_bundle_path).name.split("--", 1)[0]
         group = FileEventSource(directory).read_group(run_id)
         assert group.status == "completed" and len(group.segments) == 2
-        print(delivered.run_result.output)
+        print(delivered.run_result.read_output())
 
 
 if __name__ == "__main__":

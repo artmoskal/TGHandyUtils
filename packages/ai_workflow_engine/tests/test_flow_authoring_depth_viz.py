@@ -61,7 +61,7 @@ async def test_recursive_planning_allowed_when_depth_budget_remains():
     result = await engine.run("planned", {"goal": "go"})
 
     assert result.status == "completed"
-    plan = result.output
+    plan = result.read_output(model=PlanArtifact)  # S1: typed read of the JSON plan
     assert [t.status for t in plan.tasks] == ["done", "done"]
     assert calls["work"] == 3  # t1 + child s1 + s2
     assert any(e.decision == "plan:subplan_started" for e in result.trace)
@@ -147,7 +147,7 @@ async def test_authored_flow_validates_compiles_and_runs():
     result = await engine.run_authored_flow(_artifact(), "hello world")
 
     assert result.status == "completed"
-    assert result.output == {"summary": "hello"}
+    assert result.read_output() == {"summary": "hello"}
     assert any(e.decision == "flow:authored" for e in engine.trace_sink.events)
 
 
@@ -217,7 +217,7 @@ async def test_fanout_over_workflow_capability_runs_children_in_parallel():
     result = await engine.run("parent", None)
 
     assert result.status == "partial"  # one child failed, isolated
-    assert sorted(result.output) == [2, 6]
+    assert sorted(result.read_output()) == [2, 6]
 
 
 def test_register_workflow_capability_unknown_workflow_fails_loudly():
@@ -323,7 +323,7 @@ async def test_authored_fanout_compiles_runs_bounded_with_partial_isolation():
     result = await engine.run_authored_flow(_fanout_artifact(), {"source": "camera"})
 
     assert result.status == "partial", "one failed item must isolate, not sink the fanout"
-    assert sorted(result.output) == ["analyzed:a", "analyzed:c"]
+    assert sorted(result.read_output()) == ["analyzed:a", "analyzed:c"]
     assert sorted(analyzed) == ["a", "c"]
     fanout_events = [e for e in engine.trace_sink.events if e.decision == "fanout"]
     assert fanout_events and fanout_events[0].metadata["max_parallel"] == 2
@@ -449,7 +449,7 @@ async def test_hand_written_fanout_unchanged_without_max_items():
     result = await engine.run("hand_fanout", {})
 
     assert result.status == "completed"
-    assert sorted(result.output) == [0, 2, 4, 6, 8, 10, 12]
+    assert sorted(result.read_output()) == [0, 2, 4, 6, 8, 10, 12]
 
 
 # --------------------------------------- turnkey author + two-engine proof (tasks 2.4/2.5/2.1)
@@ -529,7 +529,7 @@ async def test_two_engine_proof_public_factory_authors_and_peer_engine_runs():
     authored = await author_engine.run("authoring", {"goal": "scan the frames", "context": {}})
 
     assert authored.status == "completed"
-    artifact_dict = authored.output
+    artifact_dict = authored.read_output()
     assert artifact_dict["flow_id"] == "frame_scan"
     assert spec.is_flow_author is True
     assert len(authored.usage.events) == 1, "authoring attempt must be metered on engine A"
@@ -537,7 +537,7 @@ async def test_two_engine_proof_public_factory_authors_and_peer_engine_runs():
     executed = await processing.run_authored_flow(artifact_dict, {"source": "camera"})
 
     assert executed.status == "completed"
-    assert sorted(executed.output) == ["analyzed:a", "analyzed:b", "analyzed:c"]
+    assert sorted(executed.read_output()) == ["analyzed:a", "analyzed:b", "analyzed:c"]
     assert sorted(analyzed) == ["a", "b", "c"]
     assert any(e.decision == "flow:authored" for e in processing.trace_sink.events)
     assert any(e.decision == "fanout" for e in processing.trace_sink.events)
@@ -582,7 +582,7 @@ async def test_stale_artifact_rejected_when_target_limits_shrink_after_authoring
     )
 
     with pytest.raises(WorkflowValidationError, match="max_items=5 must be between 1 and .*=3"):
-        await processing.run_authored_flow(authored.output, {})
+        await processing.run_authored_flow(authored.read_output(), {})
 
 
 async def test_author_repair_loop_feeds_validation_errors_and_recovers():
@@ -603,7 +603,7 @@ async def test_author_repair_loop_feeds_validation_errors_and_recovers():
     assert "ghost_analyzer" in repair_prompt and "not registered" in repair_prompt, (
         "the repair prompt must carry the target-registry validation error verbatim"
     )
-    executed = await processing.run_authored_flow(authored.output, {})
+    executed = await processing.run_authored_flow(authored.read_output(), {})
     assert executed.status == "completed"
     assert sorted(analyzed) == ["a", "b", "c"]
 
@@ -632,11 +632,11 @@ async def test_author_rejects_byte_unsafe_context_and_data_uri_output():
     llm = ScriptedAuthorLLM([_good_artifact_json()])
     author_engine, _spec = _author_engine_for(processing, llm)
 
-    unsafe_context = await author_engine.run(
-        "authoring", {"goal": "scan", "context": {"frame": b"raw-bytes"}}
-    )
-    assert unsafe_context.status == "failed"
-    assert "raw bytes" in (unsafe_context.error or "")
+    # S1: byte-unsafe run input is refused at admission, loudly, before any node runs.
+    from ai_workflow_engine import ValueAdmissionError
+
+    with pytest.raises(ValueAdmissionError, match="bytes"):
+        await author_engine.run("authoring", {"goal": "scan", "context": {"frame": b"raw-bytes"}})
     assert llm.requests == [], "unsafe context must be rejected BEFORE any prompt is sent"
 
     data_uri_goal = _json.loads(_good_artifact_json())
@@ -835,7 +835,7 @@ async def test_reduced_goal_only_override_renders_and_runs():
 
     assert authored.status == "completed"
     assert llm.requests[0].user.startswith("ONLY scan frames")
-    executed = await processing.run_authored_flow(authored.output, {})
+    executed = await processing.run_authored_flow(authored.read_output(), {})
     assert executed.status == "completed"
 
 
@@ -1018,9 +1018,9 @@ async def test_capability_registered_after_factory_is_visible_and_authorable():
     assert "late_analyzer" in llm.requests[0].user, (
         "the prompt catalog must include capabilities registered after factory construction"
     )
-    executed = await processing.run_authored_flow(authored.output, {})
+    executed = await processing.run_authored_flow(authored.read_output(), {})
     assert executed.status == "completed"
-    assert sorted(executed.output) == ["late:a", "late:b", "late:c"]
+    assert sorted(executed.read_output()) == ["late:a", "late:b", "late:c"]
 
 
 # --------------------------- Phase R10: FlowNodeSpec is a REAL discriminated base class

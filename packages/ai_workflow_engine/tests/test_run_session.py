@@ -1,7 +1,9 @@
 """H2 run-session tests: per-run isolation, resume without re-execution, bundle lifecycle."""
 
 import asyncio
-from types import SimpleNamespace
+from typing import Any
+
+from pydantic import BaseModel
 
 import pytest
 
@@ -22,6 +24,14 @@ from ai_workflow_engine.run_session import WorkflowRunSession
 from ai_workflow_engine.usage_events import record_usage_event
 
 pytestmark = pytest.mark.unit
+
+class _Answer(BaseModel):
+    """A human answer. S1 admits only JSON data or pydantic models as accepted outputs;
+    the human node reads ``status`` from the live answer before it is admitted."""
+
+    status: str
+    value: Any = None
+
 
 
 def _two_step_engine():
@@ -71,8 +81,8 @@ def test_concurrent_runs_share_no_per_run_state():
     result_a, result_b = asyncio.run(scenario())
 
     # Outputs: each run kept its own payload end to end.
-    assert result_a.output == {"tag": "A", "stage": "finished"}
-    assert result_b.output == {"tag": "B", "stage": "finished"}
+    assert result_a.read_output() == {"tag": "A", "stage": "finished"}
+    assert result_b.read_output() == {"tag": "B", "stage": "finished"}
 
     # Trace: each envelope carries exactly its own run's events (run_id partition).
     run_id_a = {e.run_id for e in result_a.trace}
@@ -115,8 +125,8 @@ def test_resume_rebuilds_session_without_reexecuting_completed_nodes():
 
     async def ask(context, payload):
         if "resume_event" in context.metadata:
-            return SimpleNamespace(status="answered", value=context.metadata["resume_event"])
-        return SimpleNamespace(status="pending")
+            return _Answer(status="answered", value=context.metadata["resume_event"])
+        return _Answer(status="pending")
 
     async def finish(context, payload):
         calls["finish"] += 1

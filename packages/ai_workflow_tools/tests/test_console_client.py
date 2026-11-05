@@ -1304,7 +1304,7 @@ async def test_console_llm_client_inherits_and_records_a_real_engine_window():
         return_result=True,
     )
 
-    assert result.status == "completed" and result.output.label == "ok"
+    assert result.status == "completed" and result.read_output(model=Verdict).label == "ok"
     process_bound = spy.request.metadata["process_execution_bound"]
     assert 0 < process_bound["work_timeout_s"] < process_bound["engine_hard_s"] <= 5.0
     assert process_bound["cleanup_headroom_s"] == 0.0
@@ -1377,7 +1377,7 @@ async def test_console_chat_model_inherits_a_real_engine_window():
         return_result=True,
     )
 
-    assert result.status == "completed" and result.output.label == "ok"
+    assert result.status == "completed" and result.read_output(model=Verdict).label == "ok"
     assert 0 < spy.request.timeout_s < 5.0
     usage = result.usage.events[0]
     assert usage.cost_class == "subscription_notional"

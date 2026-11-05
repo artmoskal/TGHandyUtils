@@ -460,14 +460,19 @@ class DurableWaitRuntime:
             from ai_workflow_engine.byte_safety import assert_byte_safe
 
             # Check BEFORE JSON projection: Pydantic can otherwise encode raw bytes as
-            # text, hiding a non-persistable result instead of refusing it honestly.
-            assert_byte_safe(run_result, mode="persist", path="wait_outcome.result")
+            # text, hiding a non-persistable result instead of refusing it honestly. The
+            # persisted projection (python mode keeps bytes as bytes) is what is checked: the
+            # result's private live value owner is a runtime resource, never persisted.
+            assert_byte_safe(run_result.model_dump(mode="python"), mode="persist", path="wait_outcome.result")
+            from ai_workflow_engine.result_binding import committed_result_form
+
+            # S1: the compact result (portable form when the run has no durable value store).
             committed = WaitDeliveryCommit(
                 wait_id=wait_id, registration_id=receipt.registration_id,
                 run_id=record.run_id, workflow_id=record.workflow_id,
                 definition_digest=record.definition_digest,
                 event_id=event.event_id, event_kind=event.kind,
-                event_digest=wait_event_digest(event), result=run_result.model_dump(mode="json"),
+                event_digest=wait_event_digest(event), result=committed_result_form(run_result),
             )
         except (ValueError, TypeError) as error:
             return WaitDeliveryOutcome(
@@ -492,6 +497,19 @@ class DurableWaitRuntime:
                 attempt=record.resume_attempts, refusal_reason=error.reason,
                 retryable=True, detail=str(error)[:500],
             )
+        from ai_workflow_engine.result_binding import (
+            association_digest, attach_record, committed_compact, result_association,
+        )
+        from ai_workflow_engine.run_values import CommittedRecordRef
+
+        if getattr(run_result, "values", None) is not None:
+            # The committed delivery outcome is this result's exact trusted record.
+            compact = committed_compact(committed.result)
+            run_result = attach_record(run_result, CommittedRecordRef(
+                kind="delivery_commit",
+                identity={"wait_id": wait_id, "event_id": event.event_id},
+                digest=association_digest(result_association(compact)),
+            ))
         return WaitDeliveryOutcome(
             kind="executed",
             wait_id=wait_id,

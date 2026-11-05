@@ -1,5 +1,5 @@
 {
- "comment": "Latest-only current-contract intentional-break ledger, introduced in v0.11 and carried into v0.12. The ONLY paths on which the sealed current-contract fixture may change at reseal. Every entry names its removal-manifest row. The sealer prints and refuses any fixture delta whose path matches no entry; the provenance record hashes this file so ledger edits are tamper-evident.",
+ "comment": "Latest-only current-contract intentional-break ledger, introduced in v0.11 and carried into v0.12. The ONLY paths on which the sealed current-contract fixture may change at reseal. Every entry names its removal-manifest row. The sealer prints and refuses any fixture delta whose path matches no entry; the provenance record hashes this file so ledger edits are tamper-evident. S1 (reference-first, 2026-11-05): integrity timing changed by the agreed amendment 1 R3 — selected values are verified before use and full verification happens in explicit export/import/adoption; an unselected damaged body can remain latent after a claim, but is never accepted on use or on full verification (was: eager whole-history verification before claim in 0.12.x).",
  "entries": [
  {
   "path_prefix": "public.signatures.WorkflowBuilder.plan",
@@ -3135,6 +3135,318 @@
   "manifest_row": "UNBOUNDED-RECOVERY-P2-0ebbabfa",
   "status": "spent",
   "consumed_by_seal": "2026-11-04 unbounded recovery P2:19 exact public paths, corpus0delta/two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.CommittedRecordRef",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the run value contract exports ValueRef, RunValuesBinding, CommittedRecordRef, ValueAdmissionError and ValueReferenceError; NodeExecutionState (raw_state body envelope) is removed.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.NodeExecutionState",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the run value contract exports ValueRef, RunValuesBinding, CommittedRecordRef, ValueAdmissionError and ValueReferenceError; NodeExecutionState (raw_state body envelope) is removed.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.RunValuesBinding",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the run value contract exports ValueRef, RunValuesBinding, CommittedRecordRef, ValueAdmissionError and ValueReferenceError; NodeExecutionState (raw_state body envelope) is removed.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.ValueAdmissionError",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the run value contract exports ValueRef, RunValuesBinding, CommittedRecordRef, ValueAdmissionError and ValueReferenceError; NodeExecutionState (raw_state body envelope) is removed.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.ValueRef",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the run value contract exports ValueRef, RunValuesBinding, CommittedRecordRef, ValueAdmissionError and ValueReferenceError; NodeExecutionState (raw_state body envelope) is removed.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.exports.ValueReferenceError",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the run value contract exports ValueRef, RunValuesBinding, CommittedRecordRef, ValueAdmissionError and ValueReferenceError; NodeExecutionState (raw_state body envelope) is removed.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.CommittedRecordRef",
+  "match": "exact",
+  "reason": "S1 (amendment R1/0c90d0c3): exact committed-record binding of compact results.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.$defs.ValueRef",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2a): compact accepted-value reference (digest, size).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.node_inputs.additionalProperties",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.node_outputs.additionalProperties",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.payload.anyOf",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.payload.title",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.plan_artifact.anyOf[0].$ref",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.plan_artifact.title",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.schema_version.const",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeExecutionState",
+  "match": "exact",
+  "reason": "S1 reference-backed state (BOTH plan draft4 58b7efa7 + amendments fc53b39c/0c90d0c3): the public value contract changes at this exact path.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.$defs",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f): NodeResult keeps compact metadata with output_ref; bodies are read by selection (read/export_full).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.properties.output",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f): NodeResult keeps compact metadata with output_ref; bodies are read by selection (read/export_full).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.NodeResult.properties.output_ref",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f): NodeResult keeps compact metadata with output_ref; bodies are read by selection (read/export_full).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.RunValuesBinding",
+  "match": "exact",
+  "reason": "S1 (amendment R1/0c90d0c3): serializable run value binding (namespace, incarnation, record).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.ValueRef",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2a): compact accepted-value reference (digest, size).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.CommittedRecordRef",
+  "match": "exact",
+  "reason": "S1 (amendment R1/0c90d0c3): exact committed-record binding of compact results.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.node_inputs.additionalProperties",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.node_outputs.additionalProperties",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.payload.anyOf",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.payload.title",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.plan_artifact.anyOf[0].$ref",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.plan_artifact.title",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.schema_version.const",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2e): MachineSnapshot schema v0.13 carries ValueRefs in payload, plan_artifact, node_inputs and node_outputs; bodies live in the run's value store or the portable envelope.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.NodeResult.properties.output",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f): NodeResult keeps compact metadata with output_ref; bodies are read by selection (read/export_full).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.NodeResult.properties.output_ref",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f): NodeResult keeps compact metadata with output_ref; bodies are read by selection (read/export_full).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.RunValuesBinding",
+  "match": "exact",
+  "reason": "S1 (amendment R1/0c90d0c3): serializable run value binding (namespace, incarnation, record).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.ValueRef",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2a): compact accepted-value reference (digest, size).",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.properties.output",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f + amendment R1/0c90d0c3): WorkflowRunResult is compact (output_ref, NodeResult refs) and carries its serializable run binding (values) naming the exact committed record.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.properties.output_ref",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f + amendment R1/0c90d0c3): WorkflowRunResult is compact (output_ref, NodeResult refs) and carries its serializable run binding (values) naming the exact committed record.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.properties.values",
+  "match": "exact",
+  "reason": "S1 (plan draft4 2f + amendment R1/0c90d0c3): WorkflowRunResult is compact (output_ref, NodeResult refs) and carries its serializable run binding (values) naming the exact committed record.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1 reference-first: 36 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.MachineSnapshot.properties.node_events",
+  "match": "exact",
+  "reason": "S1-R1 (amendment 2 point 2 / 0c90d0c3; Owner14 02:34): the snapshot retains node id -> the latest admitted resume event each resumed node consumed, beside node_inputs, so every later return's association binds it.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1-R1 input association: 3 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.$defs.MachineSnapshot.properties.node_events",
+  "match": "exact",
+  "reason": "S1-R1 (amendment 2 point 2 / 0c90d0c3; Owner14 02:34): the snapshot retains node id -> the latest admitted resume event each resumed node consumed, beside node_inputs, so every later return's association binds it.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1-R1 input association: 3 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.schemas.WorkflowRunResult.properties.input_refs",
+  "match": "exact",
+  "reason": "S1-R1 (amendment 2 point 2 / 0c90d0c3; Owner14 02:34): the compact result names every accepted input slot it references (__input__, plan_artifact, node_inputs.<node>, node_events.<node>), so its association, membership, portable export and rebind include them.",
+  "manifest_row": "REFERENCE-FIRST-S1-58b7efa7-fc53b39c-0c90d0c3",
+  "status": "spent",
+  "consumed_by_seal": "2026-11-05 S1-R1 input association: 3 exact public paths, corpus 0 delta / two-run EQUAL"
  }
  ]
 }

@@ -3,7 +3,9 @@ B-post3 resume preserves the original run identity (B-post2 lives in test_prompt
 plus the v0.6.3 validation edges: hook-suspension guard + strict resume overrides."""
 
 import asyncio
-from types import SimpleNamespace
+from typing import Any
+
+from pydantic import BaseModel
 
 import pytest
 
@@ -12,6 +14,14 @@ from ai_workflow_engine import LocalWaitPolicy
 from ai_workflow_engine.models import RuntimeLimits
 
 pytestmark = pytest.mark.unit
+
+class _Answer(BaseModel):
+    """A human answer. S1 admits only JSON data or pydantic models as accepted outputs;
+    the human node reads ``status`` from the live answer before it is admitted."""
+
+    status: str
+    value: Any = None
+
 
 
 def _noop(context, payload):
@@ -100,8 +110,8 @@ def test_resume_partial_context_override_is_rejected_loudly():
 
     async def ask(context, payload):
         if "resume_event" in context.metadata:
-            return SimpleNamespace(status="answered", value="ok")
-        return SimpleNamespace(status="pending")
+            return _Answer(status="answered", value="ok")
+        return _Answer(status="pending")
 
     builder.register_capability("ask", ask, kind="deterministic")
     builder.register_workflow(WorkflowBuilder("strict_resume_wf").human("ask", wait_policy=LocalWaitPolicy()).build())
@@ -139,8 +149,8 @@ def test_resume_preserves_original_goal_and_run_identity():
         if "resume_event" in context.metadata:
             seen["goal"] = context.goal
             seen["run_context"] = context.run_context
-            return SimpleNamespace(status="answered", value="ok")
-        return SimpleNamespace(status="pending")
+            return _Answer(status="answered", value="ok")
+        return _Answer(status="pending")
 
     builder.register_capability("work", work, kind="deterministic")
     builder.register_capability("ask", ask, kind="deterministic")

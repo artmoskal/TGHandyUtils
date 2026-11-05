@@ -634,8 +634,8 @@ async def test_public_engine_agent_runs_real_http_tool_round_trip():
             )
 
     assert result.status == "completed"
-    assert result.output.status == "completed"
-    assert result.output.output == _AgentAnswer(answer="seen-7")
+    assert result.read_output()["status"] == "completed"
+    assert result.read_output()["output"] == _AgentAnswer(answer="seen-7").model_dump(mode="json")
     assert tool_calls == [_ProbeInput(value=7)]
     assert len(server.requests) == 2
     assert len(result.usage.events) == 2

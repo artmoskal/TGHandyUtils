@@ -16,13 +16,14 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
     async def subflow_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
         child_def = services.subworkflows.get(ref.workflow_id) if ref else None
-        payload = services.node_input(state, node)
+        selected = services.select_input(state, node)
+        payload = selected.value
         if child_def is None:
             failed = CapabilityResult(
                 status="failed",
                 error=f"subworkflow '{node.id}' references unregistered workflow: {ref.workflow_id if ref else None}",
             )
-            return services.record(state, node, failed, attempts=1, input_payload=payload)
+            return services.record(state, node, failed, attempts=1, input_ref=selected.ref)
 
         # Subworkflows bind parent-machine cards, not capability-only memory/model settings.
         # Validation rejects the latter; child_context copies the decorated metadata below.
@@ -42,13 +43,12 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
             )
             failed = CapabilityResult(
                 status="failed",
-                output=child_result.output,
                 error=error,
                 metadata={"child_workflow": child_def.workflow_id, "child_status": child_result.status},
             )
             update = services.record(
-                state, node, failed, attempts=1, input_payload=payload,
-                force_status="failed", error=error,
+                state, node, failed, attempts=1, input_ref=selected.ref,
+                output_ref=child_result.output_ref, force_status="failed", error=error,
             )
             services.runtime.trace_sink.record(
                 WorkflowTraceEvent(
@@ -72,12 +72,15 @@ def build_subworkflow_node(services, definition: WorkflowDefinition, node: Workf
             capability_status = "failed"
         cap = CapabilityResult(
             status=capability_status,
-            output=child_result.output,
             artifacts=child_result.artifacts,
             error=child_result.error,
             metadata={"child_workflow": child_def.workflow_id, "child_status": child_result.status},
         )
-        update = services.record(state, node, cap, attempts=1, input_payload=payload)
+        # The child ran in this run's session, so its output reference is already a member
+        # of the same value owner: pass it through, no decode and no republication.
+        update = services.record(
+            state, node, cap, attempts=1, input_ref=selected.ref, output_ref=child_result.output_ref,
+        )
         services.runtime.trace_sink.record(
             WorkflowTraceEvent(
                 node=node.id,

@@ -77,7 +77,7 @@ async def run_single_llm(
     Raises ``RuntimeError`` when the run does not complete (parse/repair exhausted,
     budget denied, …) — never a silent fallback.
 
-    ``return_result=True`` returns the full ``WorkflowRunResult`` instead (``.output``,
+    ``return_result=True`` returns the full ``WorkflowRunResult`` instead (``.read_output()``,
     ``.usage``, ``.trace``, ``.observation_bundle_path``, …) — the usage/trace/budget
     proof stays reachable even on an ephemeral engine; nothing is hidden.
     """
@@ -116,7 +116,7 @@ async def run_single_llm(
     async with slot.lock:
         slot.worker = node
         result = await resolved_engine.run(f"{name}_flow", resolved_values)
-    return _unwrap(result, what=name, return_result=return_result)
+    return _unwrap(result, what=name, return_result=return_result, model=output_model)
 
 
 async def run_single_step(
@@ -188,10 +188,12 @@ def _positional_param_count(handler: Callable[..., Any]) -> int:
     return count
 
 
-def _unwrap(result: WorkflowRunResult, *, what: str, return_result: bool = False) -> Any:
+def _unwrap(result: WorkflowRunResult, *, what: str, return_result: bool = False,
+            model: Any = None) -> Any:
     if result.status != "completed":
         raise RuntimeError(
             f"single-call {what!r} did not complete: status={result.status!r}; "
             f"error={result.error or 'unknown'}"
         )
-    return result if return_result else result.output
+    # A declared output model is restored at this typed read; otherwise JSON data.
+    return result if return_result else result.read_output(model=model)

@@ -5,14 +5,44 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.12.18` is the release candidate.**
-> `engine-v0.12.17` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.13.0` is the release candidate.**
+> `engine-v0.12.18` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.13.0 reference-backed run state (S1). This is a public result-contract change: a consumer
+> adopts it only with its own migration and canaries.** Every accepted value is admitted once
+> (JSON-native data or a pydantic model's JSON projection) and published as a compact
+> `ValueRef(digest, size)`; each selection is a fresh private decode, so a handler mutating its
+> input can never rewrite accepted history. The initial input and every resume event are admitted
+> before any handler sees them; an unsupported resume event (bytes, a tuple, a runtime object) is
+> refused before the resumed node runs. Durable registration, cold recovery and compact results
+> carry references and metadata only. A result reads its values by selection:
+> `read(node_id, model=None)` (the latest recorded visit), `read_output(model=None)`, and the
+> explicit lossless `export_full()`. `engine.bind_result(data)` reconnects a saved compact result
+> to the exact record that committed it (delivery commit, durable pause registration or manifest
+> revision) and refuses any other; a memory-only result's JSON has no owner and is refused.
+> Each return also names its accepted inputs in `input_refs` (the run input, each node's latest
+> selected input and each resumed node's admitted event), so binding, membership and portable
+> export cover them even when an output does not echo its answer.
+> Typed consumers declare `input_model=`; an untyped capability receives JSON data. Raw bytes and
+> transport objects (`ImageInput`, `ExternalProcessRequest`) are refused as run data: persist an
+> `EvidenceRef` or plain JSON and build transport objects at the call boundary.
+>
+> **Integrity timing (agreed R3).** Selected values are verified before use, and explicit
+> export/import/adoption verifies every body it reads. An unselected damaged body can remain
+> latent after a claim, but it is never accepted on use or on full verification. 0.12.x verified
+> the whole retained history before claim; that eager timing is intentionally gone.
+>
+> Snapshot schema `v0.13` and the progress journal `compiled-progress-v3` are not readable by
+> 0.12.x, and this release reads only current-line data. A local snapshot that moves between
+> processes uses `snapshot.to_json()` (bodies inline, digest-checked on import); resuming it where
+> the run has a durable value store keeps that store's owner, and a deliberate fork (full
+> replacement goal) carries the accepted history it references into its own run.
 >
 > **v0.12.18 native memory correction.** Durable registration uses the committed state
 > without building a discarded live snapshot. It validates and serializes one stored value
@@ -86,8 +116,9 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > durable recovery remain unchanged. Model projections, defensive copies, cold decoding and
 > individual giant strings still scale; synthetic cost evidence is not a whole-product fit claim.
 >
-> **v0.12 is a latest-only line.** The engine supports exactly one current contract: current code,
-> current persisted schemas (snapshot `v0.11`, observation bundle meta v4, wait records `wait-v2`),
+> **v0.13 is a latest-only line.** The engine supports exactly one current contract: current code,
+> current persisted schemas (snapshot `v0.13`, progress `compiled-progress-v3`, observation bundle
+> meta v4, wait records `wait-v2`),
 > current docs. There are no importers, adapters, migration shims, or dual readers — data written
 > by older lines is REJECTED with an error naming the historical route: inspect it with its
 > matching historical tag (including `engine-v0.11.5` for `wait-v1` records). In particular,
@@ -110,12 +141,12 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.12.18`, tools `0.7.17`, viewer `0.4.17`; companion changes are
-> release identity only. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.13.0`, tools `0.7.18`, viewer `0.4.18`; tools reads results through
+> `read_output()` and both companions require engine `>=0.13.0,<0.14`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
-> file-waits-v3 control metadata; native progress remains v2. Use a fresh private wait namespace;
+> file-waits-v3 control metadata; native progress is `compiled-progress-v3` from 0.13.0. Use a fresh private wait namespace;
 > keep older waits on their matching release. See [the recovery contract](docs/operations.md#lost-delivery-response-or-application-save).
 > Native recovery now materializes its current revision once and passes a validated typed
 > snapshot internally, with a fresh compact revision/binding check before use. Equal-content
@@ -384,7 +415,8 @@ engine = builder.build()
 
 result = await engine.run("normalize_text", Input(text="too   many spaces"))
 assert result.status == "completed"
-assert result.output.normalized == "too many spaces"
+assert result.read_output() == {"normalized": "too many spaces"}  # accepted values are JSON data
+assert result.read_output(model=Output).normalized == "too many spaces"  # typed read
 ```
 
 This is the complete simple path. Do not add a product supervisor, node runner, retry loop, or

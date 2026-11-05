@@ -406,7 +406,7 @@ async def test_concurrent_fanout_items_attribute_their_own_models():
         f"input-order identity — got {by_index}"
     )
     # reversed completion order (b returns last) must not disturb input-order results
-    fan_output = [r.output for r in result.node_results if r.node_id == "fan"][-1]
+    fan_output = result.read("fan")
     assert [entry["ran"] for entry in fan_output] == ["a", "b"], (
         "fanout outputs stay input-ordered regardless of completion order"
     )

@@ -17,7 +17,8 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
 
     async def step_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
-        payload = services.node_input(state, node)
+        selected = services.select_input(state, node)
+        payload = selected.value
 
         # Engine-owned pre-invocation gate: forbidden side effect / raw-media export /
         # budget exhaustion are blocked BEFORE the handler runs (fail-closed, traced).
@@ -32,7 +33,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                 WorkflowTraceEvent(node=node.id, decision="denied", error=rejected.error, metadata={"denied": denial})
             )
             return services.record(
-                state, node, rejected, attempts=1, input_payload=payload, force_status="failed", error=rejected.error
+                state, node, rejected, attempts=1, input_ref=selected.ref, force_status="failed", error=rejected.error
             )
 
         # Backend scheduling/backpressure: gate this node through the shared scheduler. The
@@ -63,7 +64,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                     metadata={"scheduling": decision.action, "lane": lane},
                 )
                 return services.record(
-                    state, node, denied, attempts=1, input_payload=payload,
+                    state, node, denied, attempts=1, input_ref=selected.ref,
                     force_status="failed", error=denied.error,
                 )
             if decision.action == "cancel_previous":
@@ -80,7 +81,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                         metadata={"scheduling": "cancel_previous", "lane": lane},
                     )
                     return services.record(
-                        state, node, denied, attempts=1, input_payload=payload,
+                        state, node, denied, attempts=1, input_ref=selected.ref,
                         force_status="failed", error=cancel_error,
                     )
                 if services.scheduling.active_run_id(lane) != run_id:
@@ -90,7 +91,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                         metadata={"scheduling": "superseded", "lane": lane, "run_id": run_id},
                     )
                     return services.record(
-                        state, node, superseded, attempts=1, input_payload=payload,
+                        state, node, superseded, attempts=1, input_ref=selected.ref,
                         force_status="failed", error=superseded.error,
                     )
                 services.runtime.trace_sink.record(
@@ -113,10 +114,10 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
             )
             if result.status == "rejected":
                 return services.record(
-                    state, node, result, attempts=1, input_payload=payload,
+                    state, node, result, attempts=1, input_ref=selected.ref,
                     force_status="failed", error=result.error or "rejected by policy",
                 )
-            return services.record(state, node, result, attempts=1, input_payload=payload)
+            return services.record(state, node, result, attempts=1, input_ref=selected.ref)
 
         attempt_base = state.get("attempts", {}).get(node.id, 0)
         max_attempts = node.retry.max_attempts if node.retry else 1
@@ -124,16 +125,19 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
         attempts = 0
         for offset in range(max_attempts):
             attempts = attempt_base + offset + 1
+            if offset:
+                # Every attempt owns a fresh private decode of the ORIGINAL input.
+                payload = services.resolve(selected.ref)
             result = await services.invoke_bound(node, capability, payload, context, state, attempt=attempts, definition=definition)
             if result.status != "failed":
                 break
         if result.status == "rejected":
             # Runtime-level denial (defense in depth) is also fail-closed.
             return services.record(
-                state, node, result, attempts=attempts, input_payload=payload,
+                state, node, result, attempts=attempts, input_ref=selected.ref,
                 force_status="failed", error=result.error or "rejected by policy",
             )
-        return services.record(state, node, result, attempts=attempts, input_payload=payload)
+        return services.record(state, node, result, attempts=attempts, input_ref=selected.ref)
 
     return step_fn
 

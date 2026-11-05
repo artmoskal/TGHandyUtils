@@ -7,7 +7,7 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from ai_workflow_engine import (
     RunExecutionRequest,
@@ -129,10 +129,8 @@ async def test_graph_cleanup_grace_is_inside_wall_limit():
 async def test_effective_run_timeout_survives_snapshot_and_resume():
     seen: list[float | None] = []
 
-    class GateResult(dict):
-        @property
-        def status(self):
-            return self["status"]
+    class GateResult(BaseModel):  # S1: an accepted output is JSON data or a model
+        status: str
 
     async def gate(context, _payload):
         seen.append(context.limits.timeout_s)
@@ -161,7 +159,7 @@ async def test_effective_run_timeout_survives_snapshot_and_resume():
     assert first.snapshot.run_timeout_s == 7
 
     await build().resume(
-        first.snapshot.model_dump_json(),
+        first.snapshot.to_json(),  # S1: the portable form carries its bodies to a fresh engine
         "approved",
         execution=RunExecutionRequest(timeout_s=5, source="resume_caller"),
     )
@@ -183,16 +181,16 @@ async def test_latest_node_attempt_controls_status_and_terminal_error():
 
     assembler = RunResultAssembler(
         runtime=SimpleNamespace(),
-        result_factory=lambda **kwargs: kwargs,
+        result_factory=lambda **kwargs: SimpleNamespace(**kwargs),  # holds the private owner too
         suspension=SimpleNamespace(),
     )
     result = assembler.envelope(
         WorkflowBuilder("recovered").step("noop").build(),
         state,
     )
-    assert result["status"] == "completed"
-    assert result["error"] is None
-    assert result["node_results"] == historical
+    assert result.status == "completed"
+    assert result.error is None
+    assert result.node_results == historical
 
 
 async def test_latest_partial_attempt_remains_terminal_truth():
@@ -207,12 +205,12 @@ async def test_latest_partial_attempt_remains_terminal_truth():
     }
     assembler = RunResultAssembler(
         runtime=SimpleNamespace(),
-        result_factory=lambda **kwargs: kwargs,
+        result_factory=lambda **kwargs: SimpleNamespace(**kwargs),  # holds the private owner too
         suspension=SimpleNamespace(),
     )
     result = assembler.envelope(
         WorkflowBuilder("partial").step("noop").build(),
         state,
     )
-    assert result["status"] == "partial"
-    assert result["error"] == "final timeout"
+    assert result.status == "partial"
+    assert result.error == "final timeout"

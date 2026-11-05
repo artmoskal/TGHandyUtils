@@ -906,7 +906,7 @@ async def _sc_authored_fanout_flow():
         "result": {
             "kind": "result",
             "status": result.status,
-            "output": _canon(result.output, amap),
+            "output": _canon(result.read_output(), amap),
             "error": _canon(result.error, amap) if result.error else result.error,
         },
         "node_results": [[n.node_id, n.status] for n in result.node_results],
@@ -955,7 +955,8 @@ async def _sc_durable_suspend_resume():
     coordinator = InMemoryWaitCoordinator(clock=_frozen_clock)
     builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=_frozen_clock)
     builder.register_capability("gate", gate)
-    builder.register_capability("finish", finish)
+    # S1: a typed consumer declares its boundary (accepted values are JSON data otherwise).
+    builder.register_capability("finish", finish, input_model=Gate)
     builder.register_capability("escalate", lambda ctx, p: {"escalated": True})
     builder.register_workflow(
         WorkflowBuilder("dur_flow")
@@ -984,10 +985,10 @@ async def _sc_durable_suspend_resume():
         "delivery": {
             "kind": outcome.kind,
             "final_status": final.status,
-            "answer": (final.output or {}).get("answer") if isinstance(final.output, dict) else None,
+            "answer": (final.read_output() or {}).get("answer") if isinstance(final.read_output(), dict) else None,
             "idempotency_contract_held": (
-                isinstance(final.output, dict)
-                and final.output.get("wait_idempotency") == f"{handle.wait_id}:evt-1"
+                isinstance(final.read_output(), dict)
+                and final.read_output().get("wait_idempotency") == f"{handle.wait_id}:evt-1"
             ),
         },
         "node_results": [[n.node_id, n.status] for n in final.node_results],
@@ -1144,7 +1145,7 @@ async def _sc_human_bound_context():
         "visit1_cards": visit1_cards,
         "binding_trace_per_segment": [_bindings(first), _bindings(second), _bindings(third)],
         "node_results": [[n.node_id, n.status] for n in third.node_results],
-        "final_output": third.output,
+        "final_output": third.read_output(),
         "usage": _canon_usage_summary(third.usage),
         "exception": None,
     }

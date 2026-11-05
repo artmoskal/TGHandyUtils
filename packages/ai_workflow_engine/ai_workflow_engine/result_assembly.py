@@ -10,6 +10,7 @@ from ai_workflow_engine._runtime_state import RUNNING_PAYLOAD
 from ai_workflow_engine.engine.runner import derive_workflow_result_status
 from ai_workflow_engine.models import WorkflowTraceEvent, WorkflowUsageSummary
 from ai_workflow_engine.run_session import WorkflowRunSession
+from ai_workflow_engine.run_values import RunValuesBinding
 from ai_workflow_engine.workflow import WorkflowDefinition
 
 logger = logging.getLogger(__name__)
@@ -37,7 +38,10 @@ class RunResultAssembler:
         *,
         child_trace: Optional[List[WorkflowTraceEvent]] = None,
         durable_handle: Any = None,
+        values: Any = None,
     ) -> Any:
+        if values is None and session is not None:
+            values = session.values
         node_results = list(final_state.get("node_results", []))
         status = derive_workflow_result_status(final_state)
         usage = final_state.get("usage_summary")
@@ -74,11 +78,19 @@ class RunResultAssembler:
                     suspended,
                     final_state,
                     session,
-                )
-        return self._result_factory(
+                ).bind_values(values)
+        from ai_workflow_engine.result_binding import input_slot_refs
+
+        result = self._result_factory(
             workflow_id=definition.workflow_id,
             status=status,
-            output=final_state.get(RUNNING_PAYLOAD),
+            output_ref=final_state.get(RUNNING_PAYLOAD),
+            input_refs=input_slot_refs(
+                node_outputs=final_state.get("node_outputs"),
+                node_inputs=final_state.get("node_inputs"),
+                node_events=final_state.get("node_events"),
+                plan_artifact=final_state.get("plan_artifact"),
+            ),
             error=error,
             fallback_reason=final_state.get("fallback_reason"),
             node_results=node_results,
@@ -91,7 +103,13 @@ class RunResultAssembler:
             ),
             snapshot=snapshot,
             wait_handle=durable_handle,
+            values=(
+                RunValuesBinding(namespace=values.namespace, incarnation=values.incarnation)
+                if values is not None else None
+            ),
         )
+        result._values = values
+        return result
 
     def failed(self, definition: WorkflowDefinition, error: str) -> Any:
         event = WorkflowTraceEvent(

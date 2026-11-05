@@ -63,7 +63,7 @@ from ai_workflow_engine.run_session import (
     SessionScopedTraceSink,
     SessionScopedUsageSink,
 )
-from ai_workflow_engine.snapshot import MachineSnapshot
+from ai_workflow_engine.snapshot import MachineSnapshot, load_machine_snapshot
 from ai_workflow_engine.models import CapabilityResult, WorkflowTraceEvent
 from ai_workflow_engine.usage_events import UsageSink
 from ai_workflow_engine.workflow import BranchDecision, WorkflowDefinition
@@ -317,7 +317,7 @@ class WorkflowEngine:
                 limits_for_goal=lambda saved_goal: self._run_context_for(current, goal=saved_goal).limits,
                 acknowledgement=acknowledge_uncertainty,
             )
-            snapshot = MachineSnapshot.model_validate_json(snapshot_json)
+            snapshot = load_machine_snapshot(snapshot_json)
             del snapshot_json  # The callback owns the wire, including its lifetime.
             limits = self._run_context_for(current, goal=snapshot.goal).limits
             proof = journal.prepare_recovery(current, snapshot, delivery)
@@ -335,8 +335,23 @@ class WorkflowEngine:
             acknowledge_uncertainty=acknowledge_uncertainty,
         )
         if isinstance(outcome.run_result, dict):
-            outcome = outcome.model_copy(update={
-                "run_result": WorkflowRunResult.model_validate(outcome.run_result)})
+            # A redelivered committed event returns its EXACT committed compact result,
+            # rebound through that delivery commit (no caller metadata involved).
+            from ai_workflow_engine.result_binding import (
+                association_digest, committed_compact, restore_result, result_association,
+            )
+            from ai_workflow_engine.run_values import CommittedRecordRef
+
+            stored = outcome.run_result
+            compact = committed_compact(stored)
+            event_id = getattr(event, "event_id", None) or (
+                event.get("event_id") if isinstance(event, dict) else None)
+            outcome = outcome.model_copy(update={"run_result": restore_result(
+                stored, store=self.checkpoint_store,
+                record=CommittedRecordRef(
+                    kind="delivery_commit", identity={"wait_id": outcome.wait_id, "event_id": event_id},
+                    digest=association_digest(result_association(compact))),
+            )})
         from ai_workflow_engine import segment_lifecycle  # call-time (F1.1)
 
         observation_on = self.observation is not None and self.observation.enabled
@@ -384,6 +399,153 @@ class WorkflowEngine:
             )
             outcome = outcome.model_copy(update={"terminal_observation": observation})
         return outcome
+
+    async def bind_result(self, data: Any) -> WorkflowRunResult:
+        """Reconnect a compact run result (for example one an app saved as JSON) to the EXACT
+        trusted record that committed it, then serve its selected reads and full export.
+
+        The result must name its record (``values.record``). This engine, configured with the
+        run's store/coordinator, reloads THAT record and accepts only an exact match of every
+        visit, reference, status, error and wait door it vouches for. Membership afterwards is
+        exactly the references the record's association names. Memory-only results cannot be
+        rebound from JSON; a missing, pruned or different record is refused loudly.
+        """
+        import json as _json
+
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+        from ai_workflow_engine.result_binding import (
+            association_digest,
+            association_refs,
+            committed_compact,
+            input_slot_refs,
+            registration_association,
+            restore_result,
+            result_association,
+        )
+        from ai_workflow_engine.run_values import RunValues, RunValuesBinding, ValueReferenceError
+
+        if isinstance(data, WorkflowRunResult):
+            data = data.model_dump(mode="json")
+        elif isinstance(data, str):
+            data = _json.loads(data)
+        if not isinstance(data, dict):
+            raise TypeError("bind_result expects a compact run result (model, dict or JSON)")
+        try:
+            binding = RunValuesBinding.model_validate(data.get("values") or {})
+        except ValueError as exc:
+            raise ValueReferenceError(f"result carries no run value binding: {exc}") from exc
+        record = binding.record
+        if record is None:
+            raise ValueReferenceError("result names no committed record; it cannot be rebound")
+        presented = result_association(data)
+        runtime = getattr(self.executor, "wait_runtime", None)
+        coordinator = getattr(runtime, "coordinator", None)
+
+        def mismatch(what: str) -> ValueReferenceError:
+            return ValueReferenceError(
+                f"presented result does not match its committed {what}; binding refused")
+
+        def durable_incarnation() -> str:
+            if self.checkpoint_store is None:
+                raise ValueReferenceError("rebinding a compact result needs its run's durable value store")
+            stored = CompiledProgressJournal(self.checkpoint_store).values_incarnation(binding.namespace)
+            if stored != binding.incarnation:
+                raise mismatch("run value incarnation")
+            return stored
+
+        if record.kind == "memory":
+            raise ValueReferenceError(
+                "a memory-only result's values live only in its original process; its JSON "
+                "cannot be rebound (export_full() it there instead)")
+        if record.kind == "delivery_commit":
+            if coordinator is None or not hasattr(coordinator, "load_committed_outcome"):
+                raise ValueReferenceError("rebinding a delivery result needs its wait coordinator")
+            try:
+                terminal = await coordinator.load_committed_outcome(
+                    record.identity["wait_id"], record.identity["event_id"])
+            except (KeyError, ValueError) as exc:
+                raise ValueReferenceError(f"committed delivery outcome unavailable: {exc}") from exc
+            stored = terminal.commit.result
+            committed = result_association(committed_compact(stored))
+            if committed != presented or association_digest(committed) != record.digest:
+                raise mismatch("delivery outcome association")
+            return restore_result(
+                stored, store=self.checkpoint_store, record=record,
+                expected_incarnation=None if stored.get("format") else durable_incarnation())
+        if record.kind == "manifest":
+            if self.checkpoint_store is None:
+                raise ValueReferenceError("rebinding a manifest-bound result needs its run's value store")
+            try:
+                revision = CompiledProgressJournal(self.checkpoint_store).result_revision(
+                    binding.namespace, record.identity["step_index"], record.identity["content_sha256"])
+            except (KeyError, ValueError) as exc:
+                raise ValueReferenceError(f"committed result revision unavailable: {exc}") from exc
+            committed = revision["result"]
+            if (committed != presented or association_digest(committed) != record.digest
+                    or revision.get("values_incarnation") != binding.incarnation):
+                raise mismatch("manifest result association")
+            return restore_result({**committed, "values": data["values"]},
+                                  store=self.checkpoint_store, record=record)
+        # wait_registration: the registered wait record, its receipt and committed snapshot
+        # vouch for the WHOLE pause: visits/refs, status, error, workflow, the exact handle the
+        # registration exposed and the run the values belong to. Nothing else is trusted.
+        if coordinator is None:
+            raise ValueReferenceError("rebinding a durable pause needs its wait coordinator")
+        from ai_workflow_engine.wait_contract import WaitHandle
+
+        wait_id, registration_id = record.identity["wait_id"], record.identity["registration_id"]
+        wait = await coordinator.get(wait_id)
+        receipt = await coordinator.load_receipt(wait_id)
+        snapshot_json = await coordinator.load_snapshot(wait_id)
+        if (wait is None or receipt is None or receipt.registration_id != registration_id
+                or not snapshot_json):
+            raise mismatch("wait registration")
+        snapshot = load_machine_snapshot(snapshot_json)
+        run_id = str(snapshot.run_context.workflow_id)
+        if wait.run_id != run_id or binding.namespace != run_id:
+            raise mismatch("wait registration run namespace")
+        # Only a PENDING registration is ever exposed (fresh, or the crash-before-handle reuse),
+        # so the handle a pause returned is the record's identity with status "pending" —
+        # not its current lifecycle status, which a later delivery legitimately advances.
+        registered_handle = WaitHandle(
+            wait_id=wait.wait_id, run_id=wait.run_id, workflow_id=wait.workflow_id,
+            suspended_node=wait.suspended_node, deadline_at=wait.deadline_at,
+            registration_id=receipt.registration_id, status="pending")
+        try:
+            offered_handle = WaitHandle.model_validate(data.get("wait_handle"))
+        except ValueError:
+            raise mismatch("wait handle") from None
+        # A pause is assembled with no error under its definition's workflow id.
+        if (offered_handle != registered_handle or data.get("error") is not None
+                or data.get("workflow_id") != wait.workflow_id):
+            raise mismatch("wait registration handle, error or workflow")
+        expected = registration_association(
+            status="requires_user_input", output_ref=snapshot.payload, node_results=snapshot.node_results,
+            input_refs=input_slot_refs(
+                node_outputs=snapshot.node_outputs, node_inputs=snapshot.node_inputs,
+                node_events=snapshot.node_events, plan_artifact=snapshot.plan_artifact),
+            wait_id=wait_id, registration_id=registration_id)
+        handle = data.get("wait_handle") or {}
+        offered = registration_association(
+            status=data.get("status"), output_ref=data.get("output_ref"),
+            node_results=data.get("node_results") or [], input_refs=data.get("input_refs"),
+            wait_id=handle.get("wait_id"), registration_id=handle.get("registration_id"))
+        if expected != offered or association_digest(expected) != record.digest:
+            raise mismatch("wait registration association")
+        source = snapshot.values_owner
+        if source is None:
+            # Compact registration: the run's saved values incarnation must equal the binding's.
+            owner = RunValues(self.checkpoint_store, run_id, durable=True, incarnation=durable_incarnation())
+        else:
+            # No-store pause: its PORTABLE registered snapshot (digest-checked bodies) is the
+            # only values record. The original in-memory incarnation was never saved, so the
+            # bound result names the owner that actually serves it, not the caller's label.
+            owner = RunValues(source.store, run_id, durable=False, incarnation=source.incarnation)
+        owner.adopt(association_refs(presented))
+        result = WorkflowRunResult.model_validate({**data, "values": RunValuesBinding(
+            namespace=owner.namespace, incarnation=owner.incarnation, record=record).model_dump(mode="json")})
+        result._values = owner
+        return result
 
     async def continue_time_exhausted(self, workflow_id: str, payload: Any, *, goal: WorkflowGoal,
                                       amendment: Any, execution: Optional[RunExecutionRequest] = None,
@@ -638,7 +800,8 @@ class WorkflowEngine:
                 status = "failed"
             return CapabilityResult(
                 status=status,
-                output=run_result.output,
+                # The child ran in this run's session: a selected read of its final output.
+                output=run_result.read_output(),
                 error=run_result.error,
                 artifacts=run_result.artifacts,
                 metadata={"child_workflow": workflow_id, "child_status": run_result.status},
@@ -825,12 +988,16 @@ class WorkflowEngine:
         validated_time_recovery = None
         time_recovery_reenter = False
         if isinstance(snapshot, str):
-            snapshot = MachineSnapshot.model_validate_json(snapshot)
+            # Portable form: bodies imported and digest-checked into a fresh owner. Compact
+            # form: references only, resolved through this engine's durable value store.
+            snapshot = load_machine_snapshot(snapshot)
         else:
             # Recheck RR1: an already-built object re-passes the FULL seal (wire checks
             # included) — model_copy or other validator-skipping constructions cannot smuggle
-            # a conflicting identity through the public resume door.
-            snapshot = MachineSnapshot.model_validate(snapshot.model_dump())
+            # a conflicting identity through the public resume door. Its run value owner is
+            # an in-process binding, carried across the re-validation explicitly.
+            owner = snapshot.values_owner
+            snapshot = MachineSnapshot.model_validate(snapshot.model_dump()).bind_values(owner)
         # Native recovery may replace this with a cursor from an uncommitted delivery
         # attempt. Its progress position is not a NEW logical observation segment:
         # retries of this authenticated suspension keep the same origin/index.

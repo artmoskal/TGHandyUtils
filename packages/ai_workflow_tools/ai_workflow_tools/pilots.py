@@ -51,6 +51,7 @@ from ai_workflow_engine.models import (
 )
 
 from ai_workflow_tools.cli_agents import CliAgentCapability, ConsoleLLMClient, claude_p
+from ai_workflow_tools.cli_agents.models import CliAgentResult
 
 # ======================================================================================
 # Toy 3b — three-axis site audit proof (planner fanout + CLI agent + replay)
@@ -295,8 +296,13 @@ def _task_outputs(plan: PlanArtifact) -> dict[str, Any]:
     return outputs if isinstance(outputs, dict) else {}
 
 
-def _flexible_output(plan: PlanArtifact) -> Any:
-    return _task_outputs(plan).get("scenario_plan.flexible_axis")
+def _flexible_output(plan: PlanArtifact) -> CliAgentResult | None:
+    # Task outputs are accepted JSON data: restore the declared CLI-agent result type
+    # explicitly (a missing field must never silently read as zero artifacts).
+    output = _task_outputs(plan).get("scenario_plan.flexible_axis")
+    if output is None or isinstance(output, CliAgentResult):
+        return output
+    return CliAgentResult.model_validate(output)
 
 
 def _semirigid_output(plan: PlanArtifact) -> AgentRunResult:
@@ -410,7 +416,9 @@ class ThreeAxisSiteAuditPack:
         )
         builder.register_capability_spec(semirigid_agent.spec, semirigid_agent)
         builder.register_capability_spec(flexible_agent.spec, flexible_agent)
-        builder.register_capability("evaluate_three_axis_plan", _evaluate_three_axis_plan, kind="deterministic")
+        builder.register_capability(
+            "evaluate_three_axis_plan", _evaluate_three_axis_plan, kind="deterministic", input_model=PlanArtifact,
+        )
         builder.register_capability(
             "write_three_axis_report",
             _write_three_axis_report,
@@ -498,7 +506,7 @@ async def run_toy_three_axis_site_audit_pilot(
             metadata={"fake_cli_path": fake_cli_path},
         ),
     )
-    plan = result.node("scenario_plan").output
+    plan = result.read("scenario_plan", model=PlanArtifact)
     semirigid = _semirigid_output(plan)
     replay_memory = InMemoryTraceSink()
     replay_engine = (

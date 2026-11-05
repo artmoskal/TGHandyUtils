@@ -8,8 +8,12 @@ Control loops that are naturally node-local (retry, evaluator retry/retrace, fan
 inside the relevant node. The compiled graph therefore remains a predictable DAG with explicit,
 bounded back-edges only where a workflow declares graph-level retrace.
 
-Public concepts: ``WorkflowExecutor``, ``NodeExecutionState``, ``NodeResult``,
-``WorkflowRunResult``, ``UnsupportedNodeError``, ``CapabilityBindingError``.
+Public concepts: ``WorkflowExecutor``, ``NodeResult``, ``WorkflowRunResult``,
+``UnsupportedNodeError``, ``CapabilityBindingError``.
+
+S1 reference-backed state: accepted bodies are ``ValueRef`` s owned by the run session's
+``RunValues``; nodes select private decodes and results expose selected reads plus an explicit
+lossless ``export_full()``.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ import asyncio
 from contextvars import ContextVar
 from typing import Any, Callable, Dict, List, Optional, TypedDict
 
-from pydantic import field_validator, model_validator, BaseModel, ConfigDict, Field
+from pydantic import field_validator, model_validator, BaseModel, ConfigDict, Field, PrivateAttr
 
 from ai_workflow_engine.engine.capabilities import CapabilityRuntime
 
@@ -48,6 +52,7 @@ from ai_workflow_engine._runtime_state import (
     observation_capture_scope,
     retrace_provenance_scope,
     run_session_scope,
+    run_values_scope,
 )
 from ai_workflow_engine.models import (
     CapabilityContext,
@@ -57,6 +62,8 @@ from ai_workflow_engine.models import (
     WorkflowUsageSummary,
 )
 from ai_workflow_engine.snapshot import MachineSnapshot
+from ai_workflow_engine.run_values import RunValues, RunValuesBinding, ValueRef, ValueReferenceError
+from ai_workflow_engine import run_state
 from ai_workflow_engine.suspension import SuspensionCoordinator
 from ai_workflow_engine.wait_contract import WaitHandle
 from ai_workflow_engine.workflow import WorkflowDefinition, WorkflowNode
@@ -71,6 +78,8 @@ class WorkflowState(TypedDict, total=False):
     engine_context: Any
     node_outputs: Dict[str, Any]
     node_inputs: Dict[str, Any]
+    # S1 (amendment 2 point 2): node id -> the latest admitted resume event it consumed.
+    node_events: Dict[str, Any]
     node_results: List[Any]
     node_status: Dict[str, str]
     branch_decisions: Dict[str, str]
@@ -111,24 +120,13 @@ class NodeResult(BaseModel):
     node_id: str
     kind: str
     status: str
-    output: Any = None
+    # S1: the visit's published output (every recorded output is published, None included).
+    output_ref: Optional[ValueRef] = None
     branch_label: Optional[str] = None
     error: Optional[str] = None
     fallback_reason: Optional[str] = None
     attempts: int = 1
     artifact_ids: List[str] = Field(default_factory=list)
-
-
-class NodeExecutionState(BaseModel):
-    """In-flight snapshot handed to a node handler (live execution state envelope)."""
-
-    model_config = ConfigDict(arbitrary_types_allowed=True)
-
-    node: WorkflowNode
-    context: CapabilityContext
-    attempt: int
-    input_payload: Any = None
-    raw_state: Dict[str, Any] = Field(default_factory=dict)
 
 
 class WorkflowRunResult(BaseModel):
@@ -138,7 +136,13 @@ class WorkflowRunResult(BaseModel):
 
     workflow_id: str
     status: WorkflowResultStatus = "completed"
-    output: Any = None
+    # S1 compact result: the final output is a reference; read it with read_output().
+    output_ref: Optional[ValueRef] = None
+    # S1 (amendment 2 point 2): every ACCEPTED INPUT slot this return references, so its
+    # association binds them: "__input__" (the run input), "plan_artifact" where present,
+    # "node_inputs.<node>" (each node's latest selected input) and "node_events.<node>"
+    # (the latest admitted resume event each resumed node consumed).
+    input_refs: Dict[str, ValueRef] = Field(default_factory=dict)
     error: Optional[str] = None
     fallback_reason: Optional[str] = None
     node_results: List[NodeResult] = Field(default_factory=list)
@@ -155,6 +159,10 @@ class WorkflowRunResult(BaseModel):
     # JSON schema all see the same WaitHandle contract (tiny contract leaf; the full waits
     # module stays out of the simple tier).
     wait_handle: Optional[WaitHandle] = None
+    # Serializable run binding (namespace/incarnation/committed record); never a path or a
+    # store object. The in-process value owner itself is private.
+    values: Optional[RunValuesBinding] = None
+    _values: Any = PrivateAttr(default=None)
 
     @model_validator(mode="after")
     def _status_dependent_wait_door(self) -> "WorkflowRunResult":
@@ -184,13 +192,58 @@ class WorkflowRunResult(BaseModel):
         # every field validator and the status XOR on the ACTUAL objects (no serialization),
         # so no engine or public update path can smuggle a forged handle or invalid status.
         copied = super().model_copy(update=update, deep=deep)
-        return WorkflowRunResult(**{name: getattr(copied, name) for name in WorkflowRunResult.model_fields})
+        rebuilt = WorkflowRunResult(**{name: getattr(copied, name) for name in WorkflowRunResult.model_fields})
+        rebuilt._values = self._values
+        return rebuilt
 
     def node(self, node_id: str) -> Optional[NodeResult]:
         for record in reversed(self.node_results):
             if record.node_id == node_id:
                 return record
         return None
+
+    # ---- S1 selected reads and explicit lossless export --------------------------------
+    def _decode(self, ref: Optional[ValueRef], model: Optional[type] = None) -> Any:
+        if ref is None:
+            value = None
+        else:
+            if self._values is None:
+                raise ValueReferenceError(
+                    "this run result is not bound to its run's values; rebind it with "
+                    "engine.bind_result(...) on an engine configured with its store"
+                )
+            value = self._values.resolve(ref)
+        return model.model_validate(value) if model is not None else value
+
+    def read(self, node_id: str, model: Optional[type] = None) -> Any:
+        """Decode the LATEST RECORDED visit of ``node_id`` whatever its status — the same
+        record :meth:`node` selects. ``model`` validates the decoded JSON into that type."""
+
+        record = self.node(node_id)
+        if record is None:
+            raise KeyError(f"node {node_id!r} has no recorded visit in this result")
+        return self._decode(record.output_ref, model)
+
+    def read_output(self, model: Optional[type] = None) -> Any:
+        """Decode the run's final output (the running payload when the run returned)."""
+
+        return self._decode(self.output_ref, model)
+
+    def export_full(self) -> Dict[str, Any]:
+        """Explicit LOSSLESS export: every visit's decoded output in order, the final output,
+        all metadata/statuses, artifacts, usage, trace and the full wait door (a local
+        snapshot in its portable form). Costs the size of everything it decodes."""
+
+        data = self.model_dump(mode="json", exclude={"output_ref", "node_results", "snapshot"})
+        data["output"] = self._decode(self.output_ref)
+        data["node_results"] = [
+            {**row.model_dump(mode="json", exclude={"output_ref"}), "output": self._decode(row.output_ref)}
+            for row in self.node_results
+        ]
+        import json as _json
+
+        data["snapshot"] = _json.loads(self.snapshot.to_json()) if self.snapshot is not None else None
+        return data
 
 
 class WorkflowExecutor:
@@ -289,6 +342,7 @@ class WorkflowExecutor:
                 delivery=getattr(state.get(CONTEXT), "metadata", {}).get("wait_delivery"),
                 limits=state[CONTEXT].limits,
                 time_recovery=getattr(session, "_time_recovery", None),
+                values_incarnation=getattr(session.values, "incarnation", None),
             )
 
     @property
@@ -388,13 +442,14 @@ class WorkflowExecutor:
             definition=definition,
             bundle=observation_bundle,
             capture_active_time=self.checkpoint_store is not None,
+            values=self._values_for(str(context.run_context.workflow_id)),
         )
         # Top-level run: WorkflowRunner installs the usage/budget scope + lifecycle logging.
         try:
             with observation_capture_scope(self.runtime.observation), run_session_scope(session):
                 recovered = await self._recover_registration(definition, payload, context)
                 recovered_state = (
-                    self._initial_state(recovered.payload, context, waiting_snapshot=recovered)
+                    run_state.waiting_state(recovered, context, session.values)
                     if recovered is not None else None
                 )
                 if recovered_state is not None:
@@ -437,7 +492,7 @@ class WorkflowExecutor:
                 if final_state is None:
                     final_state = await self.runner.run(
                         compiled,
-                        self._initial_state(payload, context),
+                        run_state.fresh_state(payload, context, session.values),
                         workflow_type=context.goal.workflow_type,
                         goal=context.goal,
                         graph_config=graph_config,
@@ -468,7 +523,7 @@ class WorkflowExecutor:
                 envelope,
                 terminal_status,
             )
-        return self._finalize_result(session, envelope)
+        return self._bind_return(definition, self._finalize_result(session, envelope), session, context)
 
     async def _run_inner(
         self,
@@ -503,8 +558,14 @@ class WorkflowExecutor:
             compiled = self.compile(definition)
             graph_config = {"recursion_limit": self._recursion_limit(definition, context)}
             with observation_capture_scope(self.runtime.observation):
-                child_state = self._initial_state(payload, context)
-                if (session := current_run_session()) is not None:
+                session = current_run_session()
+                values = (
+                    session.values
+                    if session is not None and session.values is not None
+                    else RunValues.memory(str(context.run_context.workflow_id))
+                )
+                child_state = run_state.fresh_state(payload, context, values)
+                if session is not None:
                     # Child workflows share the parent's usage/budget scope. Carry that same
                     # summary into the child envelope too; an empty fabricated summary would
                     # make nested costs look like zero and emit a false plumbing warning on
@@ -512,7 +573,9 @@ class WorkflowExecutor:
                     child_state["usage_summary"] = session.usage_summary
                     child_state["workflow_context"] = session.run_context
                 child_decision = self._child_window.resolve(definition, session)
-                with child_trace_slice() as child_events:
+                # The child's nodes resolve through the SAME owner its envelope reports: the
+                # session's (shared with the parent) or, invoked outside any run, its own.
+                with run_values_scope(values), child_trace_slice() as child_events:
                     if child_decision is None:
                         final_state = await compiled.ainvoke(child_state, config=graph_config)
                     else:
@@ -522,7 +585,7 @@ class WorkflowExecutor:
                             child_state,
                             child_decision,
                         )
-            return self._results.envelope(definition, final_state, child_trace=child_events)
+            return self._results.envelope(definition, final_state, child_trace=child_events, values=values)
 
     async def resume(
         self,
@@ -586,60 +649,42 @@ class WorkflowExecutor:
             _close_failed_bundle()
             return self._results.failed(definition, binding_error)
         compiled = self.compile(definition)
-        state = self._initial_state(snapshot.payload, context)
+        values = self._resume_values(snapshot, context)
+        fanout_progress = pending_invocations = cursor_position = None
         if self.checkpoint_store is not None and context.run_context.workflow_id == snapshot.run_context.workflow_id:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
             journal = CompiledProgressJournal(self.checkpoint_store)
-            # This path needs restored progress, not a second live full machine.
-            # Drop the validated body's reference before dispatching any work.
+            # This path needs restored progress controls, not a second live machine.
             saved = journal.restore_progress(definition, snapshot)
-            state["fanout_progress"] = saved.data.get("fanout_progress", {})
-            state["pending_invocations"] = saved.data.get("pending_invocations", {})
+            fanout_progress = saved.data.get("fanout_progress", {})
+            pending_invocations = saved.data.get("pending_invocations", {})
             delivery = context.metadata.get("wait_delivery")
             if delivery and saved.data.get("delivery", {}).get("wait_id") == delivery.get("wait_id"):
-                state["resume_cursor_position"] = saved.data["cursor"]["position"]
+                cursor_position = saved.data["cursor"]["position"]
             if (time_recovery is not None
                     and saved.data.get("delivery", {}).get("wait_id") == time_recovery.amendment.source_wait_id):
                 # The source may have committed an accepted boundary before the
                 # graph window expired. Never repeat an already-completed step.
-                state["resume_cursor_position"] = saved.data["cursor"]["position"]
+                cursor_position = saved.data["cursor"]["position"]
             if time_recovery_reenter:
-                state["resume_cursor_position"] = "before"
-                progress = state["fanout_progress"]
-                if snapshot.suspended_node in progress:
-                    progress[snapshot.suspended_node] = {**progress[snapshot.suspended_node], "phase": "running"}
-        node_status = dict(snapshot.node_status)
-        routes = dict(snapshot.routes)
-        # The suspended node re-executes live (with the event); clear its halt verdict.
-        if state.get("resume_cursor_position") != "after":
-            node_status.pop(snapshot.suspended_node, None)
-            routes.pop(snapshot.suspended_node, None)
-        state.update(
-            {
-                "node_outputs": {
-                    **snapshot.node_outputs,
-                    "__input__": snapshot.node_outputs.get("__input__", snapshot.payload),
-                },
-                "node_inputs": dict(snapshot.node_inputs),
-                "node_status": node_status,
-                "routes": routes,
-                "branch_decisions": dict(snapshot.branch_decisions),
-                "eval_counters": {k: dict(v) for k, v in snapshot.eval_counters.items()},
-                "transition_counts": dict(snapshot.transition_counts),
-                "attempts": dict(snapshot.attempts),
-                "node_results": [NodeResult.model_validate(r) for r in snapshot.node_results],
-                "artifacts": [
-                    WorkflowArtifact.model_validate(a) if isinstance(a, dict) else a
-                    for a in snapshot.artifacts
-                ],
-                "plan_artifact": snapshot.plan_artifact,
-                "fallback_reason": snapshot.fallback_reason,
-                "resume_suspended_node": snapshot.suspended_node,
-                "resume_event": event_payload,
-                "machine_replay_done": False,
-            }
-        )
+                cursor_position = "before"
+                if snapshot.suspended_node in fanout_progress:
+                    fanout_progress[snapshot.suspended_node] = {
+                        **fanout_progress[snapshot.suspended_node], "phase": "running"}
+        try:
+            state = run_state.continuation_state(
+                snapshot, context, values,
+                event_payload=event_payload,
+                fanout_progress=fanout_progress,
+                pending_invocations=pending_invocations,
+                cursor_position=cursor_position,
+            )
+        except Exception:
+            # The resume event is admitted here: a refusal is an exit path of this resume,
+            # so the eagerly created bundle is finalized like every other one (F8/R0).
+            _close_failed_bundle()
+            raise
         restored_usage = (
             WorkflowUsageSummary.model_validate(snapshot.usage) if snapshot.usage else None
         )
@@ -657,6 +702,7 @@ class WorkflowExecutor:
             # finalized together in this continuation segment.
             artifacts=state["artifacts"],
             capture_active_time=self.checkpoint_store is not None,
+            values=values,
         )
         session._time_recovery = time_recovery
         try:
@@ -706,7 +752,7 @@ class WorkflowExecutor:
             raise
         envelope = self._results.envelope(
             definition, final_state, session=session, durable_handle=durable_handle)
-        return self._finalize_result(session, envelope)
+        return self._bind_return(definition, self._finalize_result(session, envelope), session, context)
 
     def _bind_or_validate_event_loop(self) -> None:
         current = asyncio.get_running_loop()
@@ -719,43 +765,103 @@ class WorkflowExecutor:
                 "asyncio.run_coroutine_threadsafe(engine.run(...), engine_loop)"
             )
 
-    @staticmethod
-    def _initial_state(
-        payload: Any, context: CapabilityContext, *, waiting_snapshot: Optional[MachineSnapshot] = None,
-    ) -> Dict[str, Any]:
-        state = {
-            RUNNING_PAYLOAD: payload,
-            CONTEXT: context,
-            # "__input__" lets any node read the original workflow input via input_key.
-            "node_outputs": {"__input__": payload},
-            "node_inputs": {},
-            "node_results": [],
-            "node_status": {},
-            "branch_decisions": {},
-            "routes": {},
-            "transition_counts": {},
-            "eval_counters": {},
-            "attempts": {},
-            "artifacts": [],
-            "status": "running",
-            "error": None,
-            "fallback_reason": None,
-            "plan_artifact": None,
-        }
-        if waiting_snapshot is not None:
-            state.update({key: getattr(waiting_snapshot, key) for key in (
-                "node_outputs", "node_inputs", "node_status", "routes", "branch_decisions",
-                "transition_counts", "eval_counters", "attempts", "plan_artifact", "fallback_reason",
-            )})
-            state.update({
-                "workflow_context": waiting_snapshot.run_context,
-                "workflow_goal": waiting_snapshot.goal,
-                "node_results": [NodeResult.model_validate(row) for row in waiting_snapshot.node_results],
-                "artifacts": [WorkflowArtifact.model_validate(row) for row in waiting_snapshot.artifacts],
-                "usage_summary": WorkflowUsageSummary.model_validate(waiting_snapshot.usage),
-                "status": "requires_user_input",
-            })
-        return state
+    def _values_for(self, run_id: str) -> RunValues:
+        """The run's ONE value owner: its durable store when configured, else memory only."""
+
+        if self.checkpoint_store is None:
+            return RunValues.memory(run_id)
+        from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+        return RunValues(
+            self.checkpoint_store, run_id, durable=True,
+            incarnation=CompiledProgressJournal(self.checkpoint_store).values_incarnation(run_id),
+        )
+
+    def _resume_values(self, snapshot: MachineSnapshot, context: CapabilityContext) -> RunValues:
+        """The resuming run's ONE value owner, holding every body its snapshot references.
+
+        Unchanged identity reuses the snapshot's owner (or the run's durable owner for a
+        compact snapshot). Where they differ, the referenced bodies are published into the
+        resuming run's owner, each verified against its reference: a PORTABLE snapshot resumed
+        where the run has a durable store keeps that store's owner and saved incarnation, and
+        a deliberate fork (full replacement goal, new run identity) carries the accepted
+        history it references into its own run, leaving the source run untouched.
+        """
+
+        run_id = str(context.run_context.workflow_id)
+        source = snapshot.values_owner
+        if source is None:
+            if self.checkpoint_store is None:
+                raise ValueReferenceError(
+                    "this machine snapshot is in its COMPACT form and this engine has no value store "
+                    "for its run; resume the portable form (snapshot.to_json()) instead"
+                )
+            source_id = str(snapshot.run_context.workflow_id)
+            if source_id == run_id:
+                return self._values_for(run_id)
+            source = self._values_for(source_id)
+            source.adopt(snapshot.value_refs())
+        elif source.namespace == run_id and (self.checkpoint_store is None or source.durable):
+            return source
+        target = self._values_for(run_id)
+        for ref in snapshot.value_refs():
+            if target.publish_projection(source.resolve(ref)) != ref:
+                raise ValueReferenceError("resumed snapshot value does not match its reference")
+        return target
+
+    def _bind_return(
+        self,
+        definition: WorkflowDefinition,
+        envelope: WorkflowRunResult,
+        session: WorkflowRunSession,
+        context: CapabilityContext,
+    ) -> WorkflowRunResult:
+        """Name the EXACT record this compact return binds to (plan amendment 2)."""
+
+        from ai_workflow_engine.result_binding import (
+            association_digest,
+            attach_record,
+            registration_association,
+            result_association,
+        )
+        from ai_workflow_engine.run_values import CommittedRecordRef
+
+        if envelope.values is None:
+            return envelope
+        if envelope.wait_handle is not None:
+            handle = envelope.wait_handle
+            association = registration_association(
+                status=envelope.status,
+                output_ref=envelope.output_ref,
+                node_results=[row.model_dump(mode="json") for row in envelope.node_results],
+                input_refs=envelope.input_refs,
+                wait_id=handle.wait_id,
+                registration_id=handle.registration_id,
+            )
+            return attach_record(envelope, CommittedRecordRef(
+                kind="wait_registration",
+                identity={"wait_id": handle.wait_id, "registration_id": handle.registration_id},
+                digest=association_digest(association),
+            ))
+        if context.metadata.get("wait_delivery"):
+            # A claimed delivery's record is its committed outcome; the wait runtime names it.
+            return envelope
+        association = result_association(envelope)
+        if self.checkpoint_store is not None and session.values is not None and session.values.durable:
+            from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
+
+            revision = CompiledProgressJournal(self.checkpoint_store).record_result(
+                str(context.run_context.workflow_id), definition.workflow_id, association,
+                status=envelope.status,
+            )
+            return attach_record(envelope, CommittedRecordRef(
+                kind="manifest",
+                identity={"step_index": revision.step_index,
+                          "content_sha256": revision.metadata["content_sha256"]},
+                digest=association_digest(association),
+            ))
+        return attach_record(envelope, CommittedRecordRef(
+            kind="memory", identity={}, digest=association_digest(association)))
 
     @staticmethod
     def _finalize_result(

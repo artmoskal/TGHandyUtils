@@ -907,470 +907,36 @@ def test_jsonl_latest_reads_the_relevant_tail_not_retained_history(tmp_path, mon
     assert len(JsonlCheckpointStore(path).list("first")) == 130
 
 
-def _native_cpu_fixture(fact_count=256, node_count=6):
+def _native_cpu_fixture(fact_count=256, node_count=6, *, store=None):
+    """S1 native position: ONE accepted body, published once to the run's value ``store``
+    and named by reference from every slot (payload, inputs, outputs and recorded visits).
+    The snapshot is bound to that owner: ``snapshot.values_owner`` publishes and resolves."""
     from ai_workflow_engine import MachineSnapshot, WorkflowBuilder
     from ai_workflow_engine.models import WorkflowRunContext
+    from ai_workflow_engine.run_values import RunValues
+
     definition = WorkflowBuilder("native-cpu-fixture").step("accepted").build()
     facts = {"facts": [
         {"index": index, "summary": f"fact-{index}:" + "x" * 256,
          "evidence": {"ref_id": f"ref-{index}", "accepted": True}}
         for index in range(fact_count)
     ]}
+    owner = RunValues(store if store is not None else InMemoryCheckpointStore(), "cpu-run", durable=True)
+    ref = owner.publish(facts, node="__input__", slot="input")
     goal = WorkflowGoal(goal_id="cpu-goal", workflow_type=definition.workflow_id,
                         objective="save accepted structured work without repeated conversion")
     snapshot = MachineSnapshot(
-        schema_version="v0.11", workflow_id=definition.workflow_id,
-        suspended_node="accepted", payload=facts,
-        node_outputs={"__input__": facts, **{f"node-{i}": facts for i in range(node_count)}},
-        node_inputs={f"node-{i}": facts for i in range(node_count)},
-        node_results=[{"node_id": f"node-{i}", "status": "accepted", "output": facts}
+        schema_version="v0.13", workflow_id=definition.workflow_id,
+        suspended_node="accepted", payload=ref,
+        node_outputs={"__input__": ref, **{f"node-{i}": ref for i in range(node_count)}},
+        node_inputs={f"node-{i}": ref for i in range(node_count)},
+        node_results=[{"node_id": f"node-{i}", "status": "accepted", "output_ref": ref.model_dump(mode="json")}
                       for i in range(node_count)],
         node_status={"accepted": "accepted"}, usage={"events": []}, goal=goal,
         run_context=WorkflowRunContext(workflow_id="cpu-run", workflow_type=definition.workflow_id,
                                        goal_id=goal.goal_id),
     )
-    return definition, snapshot
-
-
-@pytest.mark.parametrize("shape", ["tree", "snapshot"])
-def test_native_isolation_avoids_unused_model_imports(monkeypatch, shape):
-    """Plain proof visits must not repeatedly resolve an unused model class."""
-    import builtins
-    import sys
-    from pydantic import BaseModel
-    from ai_workflow_engine.engine import checkpoints
-
-    _definition, snapshot = _native_cpu_fixture(3)
-    value = snapshot if shape == "snapshot" else snapshot.payload
-    helper = checkpoints._isolated_native_projection
-    helper_code = helper.__code__
-    original_import = builtins.__import__
-    calls = {"helper": 0, "control": 0}
-
-    def positive_control():
-        from pydantic import BaseModel as ImportedModel
-        return ImportedModel
-
-    def observed_import(name, globals=None, locals=None, fromlist=(), level=0):
-        if name == "pydantic" and "BaseModel" in (fromlist or ()):
-            caller = sys._getframe(1).f_code
-            if caller is helper_code:
-                calls["helper"] += 1
-            elif caller is positive_control.__code__:
-                calls["control"] += 1
-        return original_import(name, globals, locals, fromlist, level)
-
-    with monkeypatch.context() as observation:
-        observation.setattr(builtins, "__import__", observed_import)
-        assert positive_control() is BaseModel
-        assert helper(value) is True
-        assert positive_control() is BaseModel
-    assert calls["control"] == 2, "zero helper imports must not come from a dead spy"
-    assert calls["helper"] == 0, calls
-
-
-_NATIVE_RECORD_COMPOSED_PROGRAM = r'''
-import asyncio, gc, hashlib, json, os, resource, sys, time
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
-root, count, flavor, proof = Path(sys.argv[1]), int(sys.argv[2]), sys.argv[3], Path(sys.argv[4])
-c1 = len(sys.argv) > 5 and sys.argv[5] == "c1"
-record_phase = {"name": None}
-counts = {"record": 0, "usage": 0, "puts": 0}
-if flavor != "candidate":
-    sys.path.insert(0, flavor)
-from pydantic import BaseModel
-import ai_workflow_engine
-from ai_workflow_engine import DurableWaitPolicy, FileWaitCoordinator, JsonlCheckpointStore, WaitEvent, WorkflowBuilder, WorkflowEngineBuilder, WorkflowGoal
-from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD, run_session_scope
-from ai_workflow_engine.engine.capabilities import capability_context_for_goal
-from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-from ai_workflow_engine.engine import checkpoints
-from ai_workflow_engine.executor import NodeResult
-from ai_workflow_engine.models import WorkflowUsageEvent, WorkflowUsageSummary
-from ai_workflow_engine.run_session import WorkflowRunSession
-
-def emit(**row):
-    with proof.open("a") as output:
-        output.write(json.dumps({"facts": count, "flavor": flavor, **row}, sort_keys=True) + "\n")
-        output.flush()
-        os.fsync(output.fileno())
-
-def measured(phase, function):
-    emit(phase=phase, edge="begin")
-    before = gc.get_stats() if c1 else []
-    cpu, wall = time.process_time(), time.perf_counter()
-    result = function()
-    used_cpu, used_wall = time.process_time()-cpu, time.perf_counter()-wall
-    after = gc.get_stats() if c1 else []
-    emit(phase=phase, edge="end", cpu_s=used_cpu, wall_s=used_wall,
-         record_phase=record_phase["name"],
-         gc_delta=[{key: end[key]-start[key] for key in start}
-                   for start, end in zip(before, after)],
-         maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    return result
-
-class Answer(BaseModel):
-    status: str
-    data: object
-
-async def main():
-    if count > 32:
-        # The normal runner operator applies its exact owned container limits.
-        # Wait BEFORE fixture construction, then refuse an unbounded observer.
-        until = time.monotonic() + 30
-        memory = Path("/sys/fs/cgroup/memory.max")
-        cpu = Path("/sys/fs/cgroup/cpu.max")
-        while time.monotonic() < until and (not memory.exists() or memory.read_text().strip() == "max"):
-            await asyncio.sleep(.1)
-        assert memory.exists() and memory.read_text().strip() != "max", "apply owned 8GiB bound before construction"
-        assert int(memory.read_text()) <= 8 * 1024**3
-        quota, period = cpu.read_text().split()
-        assert quota != "max" and int(quota) / int(period) <= 2
-    now = lambda: datetime(2026, 10, 18, 12, tzinfo=timezone.utc)
-    coordinator = FileWaitCoordinator(root, clock=now)
-    raw = JsonlCheckpointStore(root / "progress.jsonl")
-    store = coordinator.checkpoint_store(raw)
-    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now).with_checkpoint_store(store)
-    builder.register_capability("entry", lambda c, p: Answer(status="pending", data=p), kind="human")
-    builder.register_capability("identity", lambda c, p: p)
-    builder.register_capability("accept", lambda c, p: "accept", kind="deterministic")
-    builder.register_capability("expired", lambda c, p: None)
-    graph = WorkflowBuilder("composed-record").wait("entry", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
-    for index in range(34):
-        if index < 3:
-            graph.fanout(f"node-{index}", capability="identity", item_gate="accept", items_key="__input__.items", max_parallel=1)
-        else:
-            graph.step(f"node-{index}", capability="identity")
-    definition = graph.step("expired").build()
-    builder.register_workflow(definition)
-    engine = builder.build()
-    # Registration binds capability contracts into the actual definition.
-    definition = engine.workflows[definition.workflow_id]
-    goal = WorkflowGoal(goal_id="composed-goal", workflow_type=definition.workflow_id,
-                        objective="preserve accepted data through the real checkpoint owners", metadata={"run_id": "composed-run"})
-    initial = {"items": []}
-    waiting = await engine.run(definition.workflow_id, initial, goal=goal)
-    assert waiting.status == "requires_user_input", waiting.model_dump(mode="json")
-    handle = waiting.wait_handle
-    event = WaitEvent(kind="signal", event_id="continue", payload={"continue": True})
-    claimed = await coordinator.claim_event(handle.wait_id, event, registration_id=handle.registration_id, lease_until=now()+timedelta(seconds=600))
-    assert claimed.kind == "claimed"
-    delivery = {"wait_id": handle.wait_id, "event_id": event.event_id, "wait_version": claimed.claim.wait_version}
-    registered, small = CompiledProgressJournal(store).load_snapshot(handle.run_id)
-    assert registered.data["definition_digest"] == definition.definition_digest()
-    context = capability_context_for_goal(small.goal, workflow_id=handle.run_id)
-    context = context.model_copy(update={"metadata": {**context.metadata, "wait_delivery": delivery}})
-    summary = WorkflowUsageSummary(events=[WorkflowUsageEvent(event_id=f"event-{i}", node="node-33", provider="fixture", model="offline", operation="tool") for i in range(201)])
-    session = WorkflowRunSession(workflow_id=definition.workflow_id, context=context, usage_summary=summary, definition=definition)
-    session.start_execution_window(run_timeout_s=None)
-    emit(phase="setup", edge="end", module=ai_workflow_engine.__file__, run_id=handle.run_id,
-         checkpoint_sha256=hashlib.sha256(checkpoints.__loader__.get_data(checkpoints.__file__)).hexdigest(),
-         claimed=True, maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-
-    def fixture():
-        facts = [{"index": i, "summary": f"fact-{i}:"+"x"*256,
-                  "evidence": {"ref_id": f"ref-{i}", "accepted": True}} for i in range(count)]
-        values = {f"node-{i}": {"node": i, "facts": facts} for i in range(34)}
-        progress = {}
-        for group, width in enumerate((124, 124, 123)):
-            items = [{"group": group, "item": i, "facts": facts[:min(count, 1024)]} for i in range(width)]
-            values[f"node-{group}"] = items
-            progress[f"node-{group}"] = {"input_digest": CompiledProgressJournal._digest(items), "phase": "completed",
-                "accepted": {str(i): {"status": "accepted", "output": item} for i, item in enumerate(items)}}
-        outputs = {"__input__": initial, "entry": Answer(status="answered", data=initial), **values}
-        return {CONTEXT: context, RUNNING_PAYLOAD: values["node-33"], "workflow_goal": small.goal,
-            "workflow_context": session.run_context, "usage_summary": summary, "node_outputs": outputs,
-            "node_inputs": {name: value for name, value in values.items()},
-            "node_results": [NodeResult(node_id=name, kind=definition.node(name).kind, status="accepted", output=value) for name, value in values.items()],
-            "node_status": {name: "accepted" for name in values}, "fanout_progress": progress,
-            "pending_invocations": {}, "artifacts": []}
-
-    state = measured("fixture", fixture)
-    gc.collect()
-    original_build = engine.executor._suspension.build_snapshot
-    engine.executor._suspension.build_snapshot = lambda *a, **kw: measured("build_snapshot", lambda: original_build(*a, **kw))
-    original_pack = CompiledProgressJournal._pack_snapshot
-    CompiledProgressJournal._pack_snapshot = lambda self, *a, **kw: measured("snapshot_pack", lambda: original_pack(self, *a, **kw))
-    original_record = CompiledProgressJournal.record
-    def record(self, *a, **kw):
-        counts["record"] += 1
-        return measured("record", lambda: original_record(self, *a, **kw))
-    CompiledProgressJournal.record = record
-    if c1:
-        original_isolation = checkpoints._isolated_native_projection
-        def isolation(*a, **kw):
-            checkpoints._isolated_native_projection = original_isolation
-            try:
-                return measured("isolation_root", lambda: original_isolation(*a, **kw))
-            finally:
-                checkpoints._isolated_native_projection = isolation
-        checkpoints._isolated_native_projection = isolation
-        original_put = JsonlCheckpointStore.put_value
-        def put(self, *a, **kw):
-            counts["puts"] += 1
-            return original_put(self, *a, **kw)
-        JsonlCheckpointStore.put_value = put
-        original_usage = CompiledProgressJournal.record_usage
-        def usage(self, *a, **kw):
-            counts["usage"] += 1
-            return original_usage(self, *a, **kw)
-        CompiledProgressJournal.record_usage = usage
-    with run_session_scope(session):
-        phases = ("cold", "warm-0") if c1 else ("cold", "warm-0", "warm-1", "warm-2")
-        for phase in phases:
-            record_phase["name"] = phase
-            counts.update(record=0, usage=0, puts=0)
-            writer = getattr(session, "_native_progress_journal", None)
-            cache_before = len(writer._value_refs) if writer else 0
-            measured(phase, lambda: engine.executor._record_progress(definition, definition.node("node-33"), state))
-            if c1:
-                cache_after = len(session._native_progress_journal._value_refs)
-                assert counts["record"] == 1 and counts["usage"] == 0
-                if phase == "warm-0":
-                    assert cache_after == cache_before > 0 and counts["puts"] == 0
-                emit(phase="record_counts", edge="end", record_phase=phase,
-                     counts=dict(counts), cache_before=cache_before, cache_after=cache_after)
-        prior = raw.latest(handle.run_id).data["machine"]["node_outputs"]["node-33"]
-        state["node_outputs"]["node-33"]["changed"] = {"nested": [42]}
-        state["fanout_progress"]["node-0"]["accepted"]["124"] = {"status": "accepted", "output": {"extra": "accepted"}}
-        record_phase["name"] = "changed"
-        measured("changed", lambda: engine.executor._record_progress(definition, definition.node("node-33"), state))
-    if c1:
-        checkpoints._isolated_native_projection = original_isolation
-    record_phase["name"] = None
-    # All whole-projection/readback/oracle allocations happen AFTER the cost peak.
-    emit(phase="cost_complete", edge="end", maxrss_kib=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
-    engine.executor._suspension.build_snapshot = original_build
-    expected = original_build(definition, "node-33", state, session)
-    # Existing native unpacking appends these ENGINE envelope fields. Preserve
-    # that baseline order, without sorting or normalizing any user-value keys.
-    for result in expected.node_results:
-        result["output"] = result.pop("output")
-    expected.usage["events"] = expected.usage.pop("events")
-    # Compare the COMPLETE ordered wire bytes, but release the original state
-    # before cold restoration. Holding two full oracles is not a product cost.
-    expected_wire = hashlib.sha256(expected.model_dump_json().encode()).hexdigest()
-    expected_progress = CompiledProgressJournal._digest(state["fanout_progress"])
-    del expected, state, session, small
-    gc.collect()
-    saved, restored = measured("cold_recovery", lambda: CompiledProgressJournal(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl"))).load_snapshot(handle.run_id))
-    assert hashlib.sha256(restored.model_dump_json().encode()).hexdigest() == expected_wire
-    assert CompiledProgressJournal._digest(saved.data["fanout_progress"]) == expected_progress
-    current = saved.data["machine"]["node_outputs"]["node-33"]
-    assert prior != current and "changed" not in raw.load_value(handle.run_id, prior)
-    restored.node_outputs["node-33"]["facts"][0]["index"] = -1
-    assert restored.node_inputs["node-33"]["facts"][0]["index"] == 0
-    refs = []
-    machine = saved.data["machine"]
-    for key in ("payload_ref", "goal_ref", "run_context_ref", "plan_artifact_ref"):
-        refs.append(machine[key])
-    for key in ("node_inputs", "node_outputs"):
-        refs.extend(machine[key].values())
-    refs.extend(row["output_ref"] for row in machine["node_results"])
-    refs.extend(machine["artifacts"])
-    refs.extend(machine["usage"]["event_refs"])
-    packed_progress = raw.latest(handle.run_id).data["fanout_progress"]
-    refs.extend(row["output_ref"] for group in packed_progress.values() for row in group["accepted"].values())
-    sizes = {ref: raw._values._path(handle.run_id, ref).stat().st_size for ref in set(refs)}
-    emit(phase="verified", edge="end", logical_bytes=sum(sizes[ref] for ref in refs), unique_bytes=sum(sizes.values()),
-         references=len(refs), unique_values=len(sizes), accepted=sum(len(g["accepted"]) for g in saved.data["fanout_progress"].values()),
-         disk_bytes=sum(p.stat().st_size for p in root.rglob("*") if p.is_file()), equality=True, independent_slots=True)
-
-asyncio.run(main())
-'''
-
-
-@pytest.mark.parametrize("flavor", ["candidate", "baseline"])
-@pytest.mark.parametrize("fact_count", [32, 4096, 16384, 32768])
-def test_native_record_composed_phase_cost(tmp_path, request, fact_count, flavor):
-    """Opt-in nested geometry through real session/snapshot/claimed file-store owners."""
-    selected = any("test_native_record_composed_phase_cost" in str(arg) for arg in request.config.invocation_params.args)
-    if not selected and (fact_count > 32 or flavor == "baseline"):
-        pytest.skip("select the composed cost node explicitly through ./test.sh")
-    _native_composed_arm(tmp_path, fact_count, flavor, selected=selected)
-
-
-def _native_composed_arm(tmp_path, fact_count, flavor, *, selected, sample=None):
-    import hashlib
-    source = "candidate"
-    if flavor == "baseline":
-        wheel = Path("infra/test-results/native-record-baseline-v01213.whl").resolve()
-        assert wheel.is_file(), "provide the released0.12.13 wheel through the normal test flow"
-        assert hashlib.sha256(wheel.read_bytes()).hexdigest() == "0b735cfc568d3720e6455bd29f342c2b9cae1d41a7cb3d15805a610e4f88ed7c"
-        source = str(wheel)
-    label = f"c1-{sample}-" if sample is not None else ""
-    proof = ((Path("infra/test-results") if selected else tmp_path)
-             / f"{label}native-record-composed-{fact_count}-{flavor}.jsonl").resolve()
-    proof.parent.mkdir(parents=True, exist_ok=True)
-    proof.write_text("")
-    completed = subprocess.run([sys.executable, "-c", _NATIVE_RECORD_COMPOSED_PROGRAM,
-        str(tmp_path / "native"), str(fact_count), source, str(proof),
-        "c1" if sample is not None else "default"], text=True,
-        capture_output=True, timeout=360)
-    assert completed.returncode == 0, completed.stdout + completed.stderr + "\n" + proof.read_text()
-    rows = [json.loads(line) for line in proof.read_text().splitlines()]
-    assert rows[-1]["equality"] and rows[-1]["independent_slots"]
-    if flavor == "baseline":
-        assert next(row for row in rows if row["phase"] == "setup")["checkpoint_sha256"] == "c891686dfc799599f360fb174a40887165d3c1753177574d1b91be47d3692d99"
-    return rows
-
-
-def test_native_record_composed_interleaved_c1_cost(tmp_path, request, record_property):
-    """Opt-in ABBAAB comparison: one verified released/source subprocess per arm."""
-    if not any("test_native_record_composed_interleaved_c1_cost" in str(arg)
-               for arg in request.config.invocation_params.args):
-        pytest.skip("select the C1 interleaved proof explicitly through ./test.sh")
-    samples = []
-    order = ("baseline", "candidate", "candidate", "baseline", "baseline", "candidate")
-    for index, flavor in enumerate(order):
-        rows = _native_composed_arm(tmp_path / str(index), 4096, flavor,
-                                    selected=True, sample=index)
-        warm = [row for row in rows if row.get("record_phase") == "warm-0" and row.get("edge") == "end"]
-        isolation = [row for row in warm if row["phase"] == "isolation_root"]
-        outer = [row for row in warm if row["phase"] == "record"]
-        assert len(isolation) == len(outer) == 1
-        samples.append({"index": index, "arm": flavor, "isolation": isolation[0],
-                        "record": outer[0], "verified": rows[-1]})
-        print("C1_SAMPLE", json.dumps(samples[-1], sort_keys=True), flush=True)
-    baseline = [sample["isolation"]["cpu_s"] for sample in samples if sample["arm"] == "baseline"]
-    candidate = [sample["isolation"]["cpu_s"] for sample in samples if sample["arm"] == "candidate"]
-    shown = max(candidate) < min(baseline)
-    result = {"order": list(order), "samples": samples, "baseline_isolation_cpu_s": baseline,
-              "candidate_isolation_cpu_s": candidate,
-              "benefit": "SHOWN" if shown else "NOT SHOWN",
-              "rule": "every candidate isolation CPU below every baseline; not a USER threshold or significance guarantee"}
-    destination = Path("infra/test-results/C1-interleaved-cost.json")
-    destination.write_text(json.dumps(result, indent=2, sort_keys=True))
-    record_property("C1_interleaved_cost", json.dumps(result, sort_keys=True))
-    assert shown, result
-
-
-@pytest.mark.parametrize("fact_count", [32, 512, 4096])
-def test_native_load_and_first_record_phase_cost(tmp_path, monkeypatch, record_property, fact_count, request):
-    """Generic nested-state phases survive a failed bound; no application imports/data."""
-    import gc
-    import hashlib
-    import resource
-    import shutil
-    import time
-    from ai_workflow_engine import MachineSnapshot
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    selected = any("test_native_load_and_first_record_phase_cost" in str(arg)
-                   for arg in request.config.invocation_params.args)
-    if fact_count > 32 and not selected:
-        pytest.skip("select the phase-cost node explicitly through ./test.sh unit -- <node-id>")
-    proof = (Path("infra/test-results") if selected else tmp_path) / f"native-load-phases-{fact_count}.jsonl"
-    proof.parent.mkdir(parents=True, exist_ok=True)
-    metrics = {"value_reads": 0, "value_read_bytes": 0, "snapshot_json_encodes": 0,
-               "value_read_cpu_s": 0.0, "value_read_wall_s": 0.0}
-    phases = []
-
-    def emit(event):
-        with proof.open("a", encoding="utf-8") as output:
-            output.write(json.dumps({"fact_count": fact_count, **event}, sort_keys=True) + "\n")
-            output.flush()
-            os.fsync(output.fileno())
-
-    proof.write_text("")
-
-    def measured(name, operation):
-        emit({"phase": name, "edge": "begin", **metrics})
-        wall, cpu = time.perf_counter(), time.process_time()
-        try:
-            result = operation()
-        except BaseException as error:
-            emit({"phase": name, "edge": "failed", "exception": type(error).__name__, **metrics})
-            raise
-        sample = {"phase": name, "edge": "end", "wall_s": time.perf_counter() - wall,
-                  "cpu_s": time.process_time() - cpu,
-                  "maxrss_platform_units": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-                  **metrics}
-        phases.append(sample)
-        emit(sample)
-        return result
-
-    class MeasuredStore(JsonlCheckpointStore):
-        def load_value(self, run_id, digest):
-            metrics["value_reads"] += 1
-            metrics["value_read_bytes"] += self._values._path(run_id, digest).stat().st_size
-            if metrics["value_reads"] == 1 or metrics["value_reads"] % 64 == 0:
-                emit({"phase": "native.value_materialization", "edge": "progress", **metrics})
-            wall, cpu = time.perf_counter(), time.process_time()
-            try:
-                return super().load_value(run_id, digest)
-            finally:
-                metrics["value_read_cpu_s"] += time.process_time() - cpu
-                metrics["value_read_wall_s"] += time.perf_counter() - wall
-
-    original_to_json = MachineSnapshot.to_json
-
-    def observed_to_json(snapshot):
-        metrics["snapshot_json_encodes"] += 1
-        return measured("native.snapshot_wire_encode", lambda: original_to_json(snapshot))
-
-    monkeypatch.setattr(MachineSnapshot, "to_json", observed_to_json)
-    original_validate = MachineSnapshot.model_validate
-    monkeypatch.setattr(MachineSnapshot, "model_validate", classmethod(
-        lambda cls, value, *args, **kwargs: measured("native.snapshot_model_validation",
-            lambda: original_validate(value, *args, **kwargs))))
-    original_dump = MachineSnapshot.model_dump
-    monkeypatch.setattr(MachineSnapshot, "model_dump", lambda self, *args, **kwargs:
-        measured("native.snapshot_projection_" + kwargs.get("mode", "python"),
-                 lambda: original_dump(self, *args, **kwargs)))
-    original_pack = CompiledProgressJournal._pack_snapshot
-    monkeypatch.setattr(CompiledProgressJournal, "_pack_snapshot", lambda self, run_id, snapshot, **kwargs:
-        measured("native.snapshot_pack", lambda: original_pack(self, run_id, snapshot, **kwargs)))
-
-    def seed():
-        definition, snapshot = _native_cpu_fixture(fact_count, node_count=34)
-        snapshot.usage["events"] = [
-            {"event_id": f"event-{index}", "provider": "fixture", "model": "offline",
-             "operation": "tool", "input_tokens": index, "output_tokens": 1}
-            for index in range(201)
-        ]
-        accepted = {str(index): {"node_id": "fanout", "status": "accepted",
-                    "output": {"item": index, "facts": snapshot.payload["facts"][:min(512, fact_count)]}}
-                    for index in range(124)}
-        progress = {"fanout": {"accepted": accepted}}
-        store = JsonlCheckpointStore(tmp_path / "source" / "journal.jsonl")
-        CompiledProgressJournal(store).record(definition, snapshot, fanout_progress=progress)
-        return definition
-
-    definition = measured("fixture.seed_publication", seed)
-    gc.collect()
-    measured("harness.copy", lambda: shutil.copytree(tmp_path / "source", tmp_path / "captured"))
-
-    def inventory():
-        files = [path for path in (tmp_path / "captured").rglob("*") if path.is_file()]
-        total = 0
-        for path in files:
-            body = path.read_bytes()
-            hashlib.sha256(body).hexdigest()
-            total += len(body)
-        return total
-
-    captured_bytes = measured("harness.hash_inventory", inventory)
-    source = MeasuredStore(tmp_path / "captured" / "journal.jsonl")
-    loaded = measured("native.load_snapshot", lambda: CompiledProgressJournal(source).load_snapshot("cpu-run"))
-    saved, snapshot = loaded
-    measured("harness.definition_validation", lambda: type(definition).model_validate_json(definition.model_dump_json()))
-    journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "destination" / "journal.jsonl"))
-    progress = saved.data["fanout_progress"]
-    del loaded, saved
-    gc.collect()
-    measured("native.first_record", lambda: journal.record(definition, snapshot, fanout_progress=progress))
-    measured("native.warm_record", lambda: journal.record(definition, snapshot, fanout_progress=progress))
-    latest = journal.store.latest("cpu-run")
-    assert latest.step_index == 1
-    assert len(latest.data["machine"]["node_outputs"]) == 35
-    assert len(latest.data["machine"]["usage"]["event_refs"]) == 201
-    assert len(latest.data["fanout_progress"]["fanout"]["accepted"]) == 124
-    assert latest.data == source.latest("cpu-run").data
-    summary = {"captured_bytes": captured_bytes, "phases": phases, **metrics}
-    record_property("native_load_phase_cost", json.dumps(summary, sort_keys=True))
-    print("NATIVE_LOAD_PHASE_COST", json.dumps(summary, sort_keys=True), flush=True)
+    return definition, snapshot.bind_values(owner)
 
 
 def test_native_recovery_does_not_materialize_the_same_revision_twice(tmp_path, monkeypatch):
@@ -1378,10 +944,11 @@ def test_native_recovery_does_not_materialize_the_same_revision_twice(tmp_path, 
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
     from ai_workflow_engine import MachineSnapshot
 
-    definition, snapshot = _native_cpu_fixture(2)
+    store = JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    definition, snapshot = _native_cpu_fixture(2, store=store)
     delivery = {"wait_id": "wait", "event_id": "event", "registration_id": "registration", "wait_version": 1}
     snapshot.durable_wait_id = "wait"
-    journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "journal.jsonl"))
+    journal = CompiledProgressJournal(store)
     journal.record(definition, snapshot, delivery=delivery)
     calls = []
     original = MachineSnapshot.model_validate
@@ -1409,10 +976,9 @@ def test_native_typed_load_has_wire_equivalence_and_no_shared_mutable_slots(tmp_
     from ai_workflow_engine import MachineSnapshot
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
-    definition, snapshot = _native_cpu_fixture(2)
-    snapshot.node_results[0]["metadata"] = {"tags": ["original"]}
-    snapshot.node_outputs["tuple"] = {"sequence": (1, 2)}
     store = InMemoryCheckpointStore() if adapter == "memory" else JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    definition, snapshot = _native_cpu_fixture(2, store=store)
+    snapshot.node_results[0]["metadata"] = {"tags": ["original"]}
     writer = CompiledProgressJournal(store)
     writer.record(definition, snapshot)
     manifest_before = json.dumps(store.latest("cpu-run").model_dump(mode="json"), sort_keys=True)
@@ -1421,11 +987,11 @@ def test_native_typed_load_has_wire_equivalence_and_no_shared_mutable_slots(tmp_
     wire = MachineSnapshot.model_validate_json(CompiledProgressJournal(store).load("cpu-run").data["snapshot_json"])
     expected = snapshot.model_dump(mode="json")
     assert warm.model_dump(mode="json") == cold.model_dump(mode="json") == wire.model_dump(mode="json") == expected
-    warm.node_outputs["node-0"]["facts"][0]["index"] = 999
+    # S1: slots are frozen references (no shared mutable body exists to alias); the free-form
+    # visit metadata a load returns is the loader's own copy, never the saved record's.
+    with pytest.raises(ValueError):
+        warm.node_outputs["node-0"].digest = "0" * 64
     warm.node_results[0]["metadata"]["tags"].append("changed")
-    assert warm.node_outputs["node-1"]["facts"][0]["index"] == 0
-    assert warm.node_inputs["node-0"]["facts"][0]["index"] == 0
-    assert warm.node_results[0]["output"]["facts"][0]["index"] == 0
     assert saved.data["machine"]["node_results"][0]["metadata"] == {"tags": ["original"]}
     assert cold.model_dump(mode="json") == expected
     assert writer.load_snapshot("cpu-run")[1].model_dump(mode="json") == expected
@@ -1435,8 +1001,8 @@ def test_native_typed_load_has_wire_equivalence_and_no_shared_mutable_slots(tmp_
 def test_native_materialization_refuses_a_newer_revision_before_binding(tmp_path, monkeypatch):
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal, NativeProgressError
 
-    definition, snapshot = _native_cpu_fixture(2)
     store = JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    definition, snapshot = _native_cpu_fixture(2, store=store)
     writer = CompiledProgressJournal(store)
     writer.record(definition, snapshot)
     reader = CompiledProgressJournal(store)
@@ -1461,11 +1027,12 @@ async def test_native_registration_recovery_materializes_once_without_wire_round
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
     from ai_workflow_engine.suspension import SuspensionCoordinator
 
-    definition, snapshot = _native_cpu_fixture(2)
+    store = JsonlCheckpointStore(tmp_path / "journal.jsonl")
+    definition, snapshot = _native_cpu_fixture(2, store=store)
     snapshot.node_status["accepted"] = "requires_user_input"
     snapshot.durable_wait_id = "pending-wait"
-    store = JsonlCheckpointStore(tmp_path / "journal.jsonl")
     CompiledProgressJournal(store).record(definition, snapshot)
+    request_input = snapshot.values_owner.resolve(snapshot.node_outputs["__input__"])
     coordinator = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(status="pending")))
     owner = SuspensionCoordinator(None, wait_runtime=SimpleNamespace(coordinator=coordinator))
     owner.checkpoint_store = store
@@ -1481,70 +1048,12 @@ async def test_native_registration_recovery_materializes_once_without_wire_round
 
     monkeypatch.setattr(MachineSnapshot, "model_validate", classmethod(observed_validate))
     monkeypatch.setattr(MachineSnapshot, "to_json", unexpected_wire)
-    recovered = await owner.recover_registration(definition, snapshot.payload, SimpleNamespace(
+    recovered = await owner.recover_registration(definition, request_input, SimpleNamespace(
         goal=snapshot.goal, run_context=snapshot.run_context,
     ))
     assert recovered.model_dump(mode="json") == snapshot.model_dump(mode="json")
     assert len(calls) == 1
     coordinator.get.assert_awaited_once_with("pending-wait")
-
-
-@pytest.mark.parametrize("mixed", [False, True])
-def test_native_record_projects_and_guards_each_slot_without_a_whole_dump(tmp_path, monkeypatch, mixed):
-    """A standard typed wait answer must not force every plain slot through the guard."""
-    from copy import deepcopy
-    from pydantic import BaseModel
-    from ai_workflow_engine import MachineSnapshot
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    class Answer(BaseModel):
-        status: str = "answered"
-        data: object
-
-    definition, snapshot = _native_cpu_fixture(3)
-    snapshot.node_outputs["ordered"] = {"second": (1, 2), "first": float("nan")}
-    if mixed:
-        snapshot.node_outputs["wait"] = Answer(data={"items": [{"value": 4}]})
-    expected = snapshot.model_dump(mode="json")
-    expected_wire = json.loads(snapshot.model_dump_json())
-    expected_python = snapshot.model_dump(mode="python")
-    calls = []
-    dump = MachineSnapshot.model_dump
-
-    def measured(self, *args, **kwargs):
-        result = dump(self, *args, **kwargs)
-        # The packer owns/mutates its returned control dictionary; retain the
-        # projection AT the boundary, not a later packed-ref view of that object.
-        calls.append((kwargs.get("mode", "python"), kwargs.get("include"), deepcopy(result)))
-        return result
-
-    monkeypatch.setattr(MachineSnapshot, "model_dump", measured)
-    path = tmp_path / "progress.jsonl"
-    CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
-    assert calls and all(include is not None for _mode, include, _value in calls), [
-        (mode, include) for mode, include, _value in calls
-    ]
-    python_projections = [value for mode, _include, value in calls if mode == "python"]
-    if mixed:
-        assert python_projections == [{"node_outputs": {"wait": expected_python["node_outputs"]["wait"]}}]
-    else:
-        assert python_projections == []
-    # Every include projector must preserve the selected subtree, including order.
-    for mode, include, value in calls:
-        source = expected if mode == "json" else expected_python
-        for field, selected in value.items():
-            if isinstance(include, dict) and isinstance(include.get(field), dict):
-                selection = include[field]
-                if isinstance(selected, dict):
-                    assert list(selected) == [key for key in source[field] if key in selection]
-                    assert selected == {key: source[field][key] for key in selected}
-                else:
-                    assert selected == [source[field][index] for index in sorted(selection)]
-            else:
-                assert selected == source[field]
-    recovered = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
-    assert recovered.model_dump(mode="json") == expected_wire
-    assert list(recovered.node_outputs["ordered"]) == ["second", "first"]
 
 
 @pytest.mark.parametrize("field", ["node_inputs", "node_outputs"])
@@ -1553,165 +1062,23 @@ def test_native_record_preserves_literal_all_key_in_ordered_cold_wire(tmp_path, 
     from ai_workflow_engine import WorkflowBuilder
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
-    definition, snapshot = _native_cpu_fixture(2)
+    path = tmp_path / "progress.jsonl"
+    definition, snapshot = _native_cpu_fixture(2, store=JsonlCheckpointStore(path))
     definition = WorkflowBuilder(definition.workflow_id).step("__all__", output_key="__all__").build()
     snapshot.suspended_node = "__all__"
     snapshot.node_status["__all__"] = snapshot.node_status.pop("accepted")
     values = getattr(snapshot, field)
-    values["__all__"] = {"second": (1, 2), "first": [3, 4]}
+    # S1: the slot names its accepted body by reference; the body keeps its own key order.
+    body = {"second": [1, 2], "first": [3, 4]}
+    values["__all__"] = snapshot.values_owner.publish(body, node="__all__", slot="output")
     expected = snapshot.model_dump(mode="json")
-    # Existing native unpacking appends these ENGINE envelope fields. Do not
-    # reorder any user dictionary, including the literal wildcard-named slot.
-    for result in expected["node_results"]:
-        result["output"] = result.pop("output")
-    expected["usage"]["events"] = expected["usage"].pop("events")
-    expected_wire = json.dumps(expected, separators=(",", ":"))
-    path = tmp_path / "progress.jsonl"
     CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
     restored = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
     assert "__all__" in getattr(restored, field)
-    assert list(getattr(restored, field)) == list(values)
-    assert json.dumps(restored.model_dump(mode="json"), separators=(",", ":")) == expected_wire
-
-
-def test_native_slot_proof_failure_cannot_make_a_later_alias_byte_safe(tmp_path):
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    definition, snapshot = _native_cpu_fixture(2)
-    unsafe = {"nested": [b"must-not-be-laundered"]}
-    snapshot.node_outputs.update(first=unsafe, second=unsafe)
-    path = tmp_path / "progress.jsonl"
-    with pytest.raises(ValueError, match="raw bytes"):
-        CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
-    assert not path.exists()
-
-
-def test_native_slot_proof_failure_guards_each_later_model_alias(tmp_path, monkeypatch):
-    from pydantic import BaseModel
-    from ai_workflow_engine import MachineSnapshot
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    class Answer(BaseModel):
-        data: object
-
-    definition, snapshot = _native_cpu_fixture(2)
-    shared = [Answer(data={"value": 4})]
-    snapshot.node_outputs.update(first=shared, second=shared)
-    calls = []
-    dump = MachineSnapshot.model_dump
-
-    def observed(self, *args, **kwargs):
-        if kwargs.get("mode", "python") == "python":
-            calls.append(kwargs.get("include"))
-        return dump(self, *args, **kwargs)
-
-    monkeypatch.setattr(MachineSnapshot, "model_dump", observed)
-    CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "progress.jsonl")).record(definition, snapshot)
-    assert calls == [{"node_outputs": {"first": True}}, {"node_outputs": {"second": True}}]
-
-
-@pytest.mark.parametrize("opaque", ["serializer", "snapshot_subclass", "snapshot_lookalike", "model_override", "field_descriptor", "metaclass", "instance_getter", "dump_descriptor", "mapping_subclass"])
-def test_native_slot_isolation_keeps_opaque_projection_order(tmp_path, monkeypatch, opaque):
-    from pydantic import BaseModel, create_model, field_serializer
-    from ai_workflow_engine import MachineSnapshot
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    reads = []
-
-    class InstrumentedMeta(type(BaseModel)):
-        def __getattribute__(cls, name):
-            if name == "__bases__":
-                reads.append("metaclass getter")
-            return super().__getattribute__(name)
-
-    class MetaOutput(BaseModel, metaclass=InstrumentedMeta):
-        data: object
-
-    class AccessOutput(BaseModel):
-        data: object
-
-        def __getattribute__(self, name):
-            if name == "__pydantic_decorators__":
-                reads.append("instance getter")
-            return super().__getattribute__(name)
-
-    class DumpOutput(BaseModel):
-        data: object
-
-    class DumpDescriptor:
-        def __get__(self, instance, owner):
-            reads.append("dump descriptor")
-            return BaseModel.model_dump.__get__(instance, owner)
-
-    class MappingSubclass(dict):
-        def __getattr__(self, name):
-            if name == "__pydantic_decorators__":
-                reads.append("mapping getter")
-            raise AttributeError(name)
-
-    class Serialized(BaseModel):
-        data: object
-
-        @field_serializer("data")
-        def dump_data(self, value, info):
-            assert info.include is None  # Never partially select the custom slot.
-            return value
-
-    class Overridden(BaseModel):
-        data: object
-
-        def model_dump(self, **kwargs):
-            raise AssertionError("nested model_dump override is not the Pydantic projector")
-
-    class Described(BaseModel):
-        data: object
-
-    class SnapshotSubclass(MachineSnapshot):
-        pass
-
-    definition, snapshot = _native_cpu_fixture(2)
-    if opaque == "snapshot_subclass":
-        snapshot = SnapshotSubclass.model_validate(snapshot.model_dump())
-    elif opaque == "snapshot_lookalike":
-        from copy import deepcopy
-
-        alternate = create_model("AlternateSnapshot", **{
-            name: (field.annotation, deepcopy(field)) for name, field in MachineSnapshot.model_fields.items()
-        })
-        snapshot = alternate(**{name: getattr(snapshot, name) for name in MachineSnapshot.model_fields})
-    elif opaque == "field_descriptor":
-        value = Described(data={"actual": [1, 2]})
-        Described.data = property(lambda self: reads.append("getter") or self.__dict__["data"])
-        snapshot.node_outputs["opaque"] = value
-    elif opaque == "metaclass":
-        snapshot.node_outputs["opaque"] = MetaOutput(data={"actual": [1, 2]})
-    elif opaque == "instance_getter":
-        snapshot.node_outputs["opaque"] = AccessOutput(data={"actual": [1, 2]})
-    elif opaque == "dump_descriptor":
-        value = DumpOutput(data={"actual": [1, 2]})
-        DumpOutput.model_dump = DumpDescriptor()
-        snapshot.node_outputs["opaque"] = value
-    elif opaque == "mapping_subclass":
-        snapshot.node_outputs["opaque"] = MappingSubclass(actual=[1, 2])
-    else:
-        snapshot.node_outputs["opaque"] = (Serialized if opaque == "serializer" else Overridden)(data={"actual": [1, 2]})
-    expected = snapshot.model_dump(mode="json")
-    reads.clear()  # Exclude class construction, not calls made by eligibility.
-    calls = []
-    dump = BaseModel.model_dump
-
-    def observed(self, *args, **kwargs):
-        if self is snapshot:
-            calls.append((kwargs.get("mode", "python"), kwargs.get("include")))
-        return dump(self, *args, **kwargs)
-
-    monkeypatch.setattr(BaseModel, "model_dump", observed)
-    path = tmp_path / "progress.jsonl"
-    CompiledProgressJournal(JsonlCheckpointStore(path)).record(definition, snapshot)
-    assert not reads, "eligibility must not invoke a user field descriptor"
-    assert calls == [("python", None), ("json", None)]
-    loaded = CompiledProgressJournal(JsonlCheckpointStore(path)).load_snapshot("cpu-run")[1]
-    assert loaded.model_dump(mode="json") == expected
+    assert list(getattr(restored, field)) == list(values)  # slot order, wildcard name included
+    assert restored.model_dump(mode="json") == expected
+    stored = JsonlCheckpointStore(path).load_value("cpu-run", getattr(restored, field)["__all__"].digest)
+    assert list(stored) == ["second", "first"] and stored == body
 
 
 @pytest.mark.asyncio
@@ -1787,145 +1154,30 @@ async def test_native_successful_tail_record_geometry(tmp_path, local_items, por
     assert len(rows) - start == 37 + 2*local_items + 2*portfolio_items
 
 
-@pytest.mark.parametrize("cost", ["snapshot_dumps", "unchanged_puts"])
-def test_native_record_cpu_reuses_only_unchanged_content(tmp_path, monkeypatch, record_property, cost):
-    """Content-free native-owner cost witness; cold readback must remain exact."""
-    import time
-    from ai_workflow_engine import MachineSnapshot
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    measurements = {"put_calls": 0, "snapshot_dump_modes": []}
-
-    class MeasuredStore(JsonlCheckpointStore):
-        def put_value(self, workflow_id, value):
-            measurements["put_calls"] += 1
-            return super().put_value(workflow_id, value)
-
-    original_dump = MachineSnapshot.model_dump
-
-    def measured_dump(self, *args, **kwargs):
-        measurements["snapshot_dump_modes"].append(kwargs.get("mode", "python"))
-        return original_dump(self, *args, **kwargs)
-
-    monkeypatch.setattr(MachineSnapshot, "model_dump", measured_dump)
-    definition, snapshot = _native_cpu_fixture()
-    path = tmp_path / "progress.jsonl"
-    journal = CompiledProgressJournal(MeasuredStore(path))
-    journal.record(definition, snapshot)
-    measurements["put_calls"] = 0
-    measurements["snapshot_dump_modes"].clear()
-    started_wall, started_cpu = time.perf_counter(), time.process_time()
-    journal.record(definition, snapshot)
-    measured = {
-        **measurements,
-        "snapshot_dump_modes": list(measurements["snapshot_dump_modes"]),
-        "warm_wall_s": time.perf_counter() - started_wall,
-        "warm_cpu_s": time.process_time() - started_cpu,
-        "unique_fact_bytes": len(json.dumps(snapshot.payload).encode()),
-    }
-    print("native_record_cpu_stats", json.dumps(measured, sort_keys=True))
-    record_property("native_record_cpu_stats", json.dumps(measured, sort_keys=True))
-    # The cache may reduce construction work, never become recovery authority.
-    cold = CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
-    assert cold.step_index == 1
-    assert json.loads(cold.data["snapshot_json"]) == snapshot.model_dump(mode="json")
-    if cost == "snapshot_dumps":
-        assert len(measured["snapshot_dump_modes"]) > 1, measured
-        assert set(measured["snapshot_dump_modes"]) == {"json"}, measured
-    else:
-        assert measured["put_calls"] == 0, measured
-
-
-@pytest.mark.parametrize("shape", ["excluded", "private", "field_serializer", "annotated_serializer", "model_serializer"])
-def test_native_record_cpu_preserves_python_projection_byte_refusals(tmp_path, shape):
-    from typing import Annotated
-    from pydantic import BaseModel, Field, PlainSerializer, PrivateAttr, field_serializer, model_serializer
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    class Excluded(BaseModel):
-        value: str = "safe"
-        hidden: bytes = Field(default=b"not-persisted", exclude=True)
-
-    class Private(BaseModel):
-        value: str = "safe"
-        _hidden: bytes = PrivateAttr(default=b"not-persisted")
-
-    class FieldSerialized(BaseModel):
-        value: str = "safe"
-
-        @field_serializer("value")
-        def serialize_value(self, value):
-            return b"serializer-bytes"
-
-    class AnnotatedSerialized(BaseModel):
-        value: Annotated[str, PlainSerializer(lambda value: b"serializer-bytes")] = "safe"
-
-    class ModelSerialized(BaseModel):
-        value: str = "safe"
-
-        @model_serializer
-        def serialize_model(self):
-            return {"value": b"serializer-bytes"}
-
-    outputs = {"excluded": Excluded, "private": Private, "field_serializer": FieldSerialized,
-               "annotated_serializer": AnnotatedSerialized, "model_serializer": ModelSerialized}
-    definition, snapshot = _native_cpu_fixture(2)
-    snapshot.node_outputs["custom"] = outputs[shape]()
-    path = tmp_path / "progress.jsonl"
-    journal = CompiledProgressJournal(JsonlCheckpointStore(path))
-    if shape in {"excluded", "private"}:
-        journal.record(definition, snapshot)
-        saved = CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
-        assert json.loads(saved.data["snapshot_json"])["node_outputs"]["custom"] == {"value": "safe"}
-    else:
-        with pytest.raises(ValueError, match="raw bytes"):
-            journal.record(definition, snapshot)
-        assert not path.exists()
-
-
-def test_native_record_cpu_reuse_observes_in_place_changes_and_cold_integrity(tmp_path):
-    from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
-
-    definition, snapshot = _native_cpu_fixture(2)
-    snapshot.node_outputs["isolated"] = {"nested": [{"count": 1}]}
-    path = tmp_path / "progress.jsonl"
-    store = JsonlCheckpointStore(path)
-    journal = CompiledProgressJournal(store)
-    journal.record(definition, snapshot)
-    prior = store.latest("cpu-run").data["machine"]["node_outputs"]["isolated"]
-    snapshot.node_outputs["isolated"]["nested"][0]["count"] = 2
-    journal.record(definition, snapshot)
-    saved = CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
-    assert json.loads(saved.data["snapshot_json"])["node_outputs"]["isolated"] == {"nested": [{"count": 2}]}
-    assert store.load_value("cpu-run", prior) == {"nested": [{"count": 1}]}
-    # Actual cold reads still authenticate content, regardless of a warm writer cache.
-    current = store.latest("cpu-run").data["machine"]["node_outputs"]["isolated"]
-    body = next(path.with_name(path.name + ".values").rglob(current))
-    body.write_bytes(b"{}")
-    with pytest.raises(ValueError, match="integrity"):
-        CompiledProgressJournal(JsonlCheckpointStore(path)).load("cpu-run")
-
-
 @pytest.mark.parametrize("change", ["input", "goal", "definition", "bytes", "bytearray", "memoryview"])
 def test_native_record_cpu_reuse_retains_bindings_and_refuses_unsafe_changes(tmp_path, change):
     from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
-    definition, snapshot = _native_cpu_fixture(2)
-    snapshot.node_outputs["isolated"] = {"nested": [{"count": 1}]}
     path = tmp_path / "progress.jsonl"
+    definition, snapshot = _native_cpu_fixture(2, store=JsonlCheckpointStore(path))
+    owner = snapshot.values_owner
+    snapshot.node_outputs["isolated"] = owner.publish({"nested": [{"count": 1}]}, node="isolated", slot="output")
     journal = CompiledProgressJournal(JsonlCheckpointStore(path))
     journal.record(definition, snapshot)
     before = path.read_bytes()
     if change == "input":
-        snapshot.node_outputs["__input__"]["facts"][0]["index"] = 999
+        # S1: the run input binding is its accepted reference; a different input is refused.
+        snapshot.node_outputs["__input__"] = owner.publish({"facts": []}, node="__input__", slot="input")
     elif change == "goal":
         snapshot.goal.objective = "changed goal"
     elif change == "definition":
         definition = definition.model_copy(update={"workflow_id": "different-definition"})
     else:
+        # Accepted bodies are admitted at publication; raw bytes can still only reach the
+        # machine through its free-form visit metadata, which recording refuses.
         values = {"bytes": b"unsafe", "bytearray": bytearray(b"unsafe"),
                   "memoryview": memoryview(b"unsafe")}
-        snapshot.node_outputs["isolated"]["nested"][0]["count"] = values[change]
+        snapshot.node_results[0]["metadata"] = {"nested": [{"count": values[change]}]}
     with pytest.raises(ValueError):
         journal.record(definition, snapshot)
     assert path.read_bytes() == before
@@ -1986,7 +1238,7 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
 
     stats = {
         "latest_reads": 0, "progress_writes": 0, "read_bytes": 0,
-        "fresh_binding_reads": 0,
+        "fresh_binding_reads": 0, "owner_binding_reads": 0,
         "logical_write_bytes": 0, "fsync_calls": 0, "fsync_elapsed_s": 0.0,
         "peak_retained_and_temp_bytes": 0, "coordinator_read_bytes": 0,
         "coordinator_write_bytes": 0, "coordinator_usage_read_bytes": 0,
@@ -1998,11 +1250,22 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     path = private / "progress.jsonl"
     run_id = "native-cost-witness"
     binding_depth = 0
+    owner_binding_depth = 0
     discarded_validation_snapshots = []
     progress_restorations = []
     original_binding_check = CompiledProgressJournal._validate_bindings
     original_snapshot_check = CompiledProgressJournal.validate_snapshot
     original_progress_restore = CompiledProgressJournal.restore_progress
+    original_values_incarnation = CompiledProgressJournal.values_incarnation
+
+    def measured_values_incarnation(self, *args, **kwargs):
+        # S1: each run segment binds its ONE value owner to the run's saved incarnation.
+        nonlocal owner_binding_depth
+        owner_binding_depth += 1
+        try:
+            return original_values_incarnation(self, *args, **kwargs)
+        finally:
+            owner_binding_depth -= 1
 
     def measured_snapshot_check(self, *args, **kwargs):
         result = original_snapshot_check(self, *args, **kwargs)
@@ -2026,12 +1289,15 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     monkeypatch.setattr(CompiledProgressJournal, "_validate_bindings", measured_binding_check)
     monkeypatch.setattr(CompiledProgressJournal, "validate_snapshot", measured_snapshot_check)
     monkeypatch.setattr(CompiledProgressJournal, "restore_progress", measured_progress_restore)
+    monkeypatch.setattr(CompiledProgressJournal, "values_incarnation", measured_values_incarnation)
 
     class MeasuredStore(JsonlCheckpointStore):
         def latest(self, workflow_id):
             stats["latest_reads"] += 1
             if binding_depth:
                 stats["fresh_binding_reads"] += 1
+            if owner_binding_depth:
+                stats["owner_binding_reads"] += 1
             return super().latest(workflow_id)
 
         def save(self, checkpoint):
@@ -2259,7 +1525,11 @@ async def test_native_usage_persistence_cost_does_not_repeat_unchanged_structure
     # cannot hide a repeated read inside validation: either extra or missing
     # checks fail the exact freshness count.
     assert stats["fresh_binding_reads"] == 2 * 4, stats
-    checked_cost = stats[cost] - stats["fresh_binding_reads"] if cost == "latest_reads" else stats[cost]
+    # S1: one owner-binding manifest read per run segment (the run and its two continuations),
+    # counted exactly at its owner like the freshness reads above; it never scales with items.
+    assert stats["owner_binding_reads"] == 3, stats
+    checked_cost = (stats[cost] - stats["fresh_binding_reads"] - stats["owner_binding_reads"]
+                    if cost == "latest_reads" else stats[cost])
     measured = {"cost": cost, "budget": budget, "checked_cost": checked_cost, **stats}
     print("native_cost_stats", json.dumps(measured, sort_keys=True))
     record_property("native_cost_stats", json.dumps(measured, sort_keys=True))
@@ -3993,7 +3263,7 @@ async def test_executor_runs_deterministic_sequential_workflow():
 
     assert isinstance(result, WorkflowRunResult)
     assert result.status == "completed"
-    assert result.output == "HI!"
+    assert result.read_output() == "HI!"
     # Result envelope carries status, output, node records, usage summary, and trace.
     assert [r.node_id for r in result.node_results] == ["upper", "exclaim"]
     assert all(r.status == "accepted" for r in result.node_results)
@@ -4026,8 +3296,8 @@ async def test_executor_runs_structured_llm_step_with_fake_llm():
     result = await engine.run("greeter", {"name": "Ada"})
 
     assert result.status == "completed"
-    assert isinstance(result.output, Greeting)
-    assert result.output.greeting == "hello world"
+    assert result.read_output() == {"greeting": "hello world"}  # accepted values are JSON data
+    assert result.read_output(model=Greeting) == Greeting(greeting="hello world")
 
 
 async def test_executor_fails_loudly_on_unsupported_node_kind():
@@ -4066,7 +3336,7 @@ async def test_engine_builder_register_pack_runs():
     result = await engine.run("doubler", 21)
 
     assert result.status == "completed"
-    assert result.output == 42
+    assert result.read_output() == 42
 
 
 def test_engine_from_config_swaps_profile_without_touching_workflow():
@@ -4116,13 +3386,13 @@ async def test_executor_branch_routes_two_inputs_two_ways():
 
     big = await engine.run("router", {"n": 20})
     assert big.status == "completed"
-    assert big.output == "BIG:20"
+    assert big.read_output() == "BIG:20"
     assert big.node("route").branch_label == "big"
     # Branch decision is traced.
     assert any(e.node == "route" and e.decision == "branch" for e in big.trace)
 
     small = await engine.run("router", {"n": 5})
-    assert small.output == "SMALL:5"
+    assert small.read_output() == "SMALL:5"
     assert small.node("route").branch_label == "small"
 
 
@@ -4235,7 +3505,7 @@ async def test_input_key_with_present_none_output_stays_valid():
 
     assert result.status == "completed"
     assert saw["payload"] is None
-    assert result.output == "read-none-ok"
+    assert result.read_output() == "read-none-ok"
 
 
 # ======================================================================================
@@ -4270,7 +3540,7 @@ async def test_evaluate_retry_with_criticism_then_accepts():
     result = await engine.run("retry_demo", {"value": "seed"})
 
     assert result.status == "completed"
-    assert result.output == {"value": "good"}
+    assert result.read_output() == {"value": "good"}
     assert _count(result, "draft") == 2  # engine re-ran the upstream step (no product loop)
 
 
@@ -4304,7 +3574,7 @@ async def test_evaluate_retrace_to_earlier_node_then_accepts():
     result = await engine.run("retrace_demo", {})
 
     assert result.status == "completed"
-    assert result.output == {"result": "rich-T"}
+    assert result.read_output() == {"result": "rich-T"}
     assert _count(result, "ingest") == 2  # retraced to the earlier node and re-ran forward
 
 
@@ -4326,7 +3596,7 @@ async def test_evaluate_fallback_capability_on_reject():
     result = await engine.run("fallback_demo", {})
 
     assert result.status == "completed"
-    assert result.output == {"value": "repaired"}
+    assert result.read_output() == {"value": "repaired"}
     assert result.node("gate").fallback_reason is not None
 
 
@@ -4383,7 +3653,7 @@ async def test_fanout_gather_isolates_partial_failure():
     # Parent receives partial results; the timed-out child is isolated as PARTIAL (v0.10:
     # a capability timeout is bounded/partial, not a hard failure).
     assert result.status == "partial"
-    assert sorted(result.output) == [10, 30]
+    assert sorted(result.read_output()) == [10, 30]
     fan_event = next(e for e in result.trace if e.decision == "fanout")
     assert fan_event.metadata["succeeded"] == 2
     assert fan_event.metadata["partial"] == 1
@@ -4427,8 +3697,8 @@ async def test_subworkflow_runs_as_capability_on_same_executor():
     result = await engine.run("main", {"x": 1})
 
     assert result.status == "completed"
-    assert result.output == {"x": 120}  # prep(+1) -> enrich(*10) -> finish(+100)
-    assert result.node("call_enrich").output == {"x": 20}
+    assert result.read_output() == {"x": 120}  # prep(+1) -> enrich(*10) -> finish(+100)
+    assert result.read('call_enrich') == {"x": 20}
     # Trace shows the parent/child relationship and the child's own nodes.
     sub_event = next(e for e in result.trace if e.decision == "subworkflow")
     assert sub_event.metadata["parent_workflow"] == "main"
@@ -4503,8 +3773,13 @@ def _clarify_engine(channel: InMemoryHumanClarificationChannel) -> WorkflowEngin
     workflow = WorkflowBuilder("clarify").human("ask", wait_policy=LocalWaitPolicy()).step("use_answer").build()
     builder = WorkflowEngineBuilder()
     builder.register_capability("ask", human_cap)
+    from ai_workflow_engine.models import HumanClarificationResponse
+
+    # S1: a typed consumer declares its boundary. Untyped, it would read JSON data and a
+    # getattr default would silently turn every answer into None.
     builder.register_capability(
-        "use_answer", lambda ctx, p: {"answer": getattr(p, "value", None)}, kind="deterministic"
+        "use_answer", lambda ctx, p: {"answer": p.value}, kind="deterministic",
+        input_model=HumanClarificationResponse,
     )
     builder.register_workflow(
         workflow,
@@ -4538,7 +3813,7 @@ async def test_human_clarification_resumes_from_submitted_answer():
     result = await engine.run("clarify", request)
 
     assert result.status == "completed"
-    assert result.output == {"answer": "living room"}
+    assert result.read_output() == {"answer": "living room"}
     assert any(e.decision == "answered" for e in result.trace)
 
 
@@ -4555,7 +3830,7 @@ async def test_human_clarification_provisional_value_continues():
     )
 
     assert result.status in ("completed", "partial")
-    assert result.output == {"answer": "unknown room"}
+    assert result.read_output() == {"answer": "unknown room"}
     assert any(e.decision == "provisional" for e in result.trace)
 
 
@@ -4635,7 +3910,7 @@ async def test_raw_media_export_denied_then_allowed_by_node_flag():
     )
     allowed = await allowed_engine.run("exp2", {})
     assert allowed.status == "completed"
-    assert allowed.output == "exported"
+    assert allowed.read_output() == "exported"
     assert called["n"] == 1
 
 
@@ -4899,12 +4174,12 @@ async def test_executor_runs_external_process_step():
     )
     result = await engine.run(
         "proc_demo",
-        ExternalProcessRequest(command=["python", "-c", "print('engine-process-ok')"]),
+        dict(command=["python", "-c", "print('engine-process-ok')"]),
     )
 
     assert result.status == "completed"
-    assert result.output["returncode"] == 0
-    assert "engine-process-ok" in result.output["stdout"]
+    assert result.read_output()["returncode"] == 0
+    assert "engine-process-ok" in result.read_output()["stdout"]
 
 
 async def test_executor_external_process_step_denied_without_side_effect_allowance():
@@ -4921,7 +4196,7 @@ async def test_executor_external_process_step_denied_without_side_effect_allowan
         .register_workflow(WorkflowBuilder("proc_denied").step("run_process").build())  # default profile forbids it
         .build()
     )
-    result = await engine.run("proc_denied", ExternalProcessRequest(command=["python", "-c", "print('should-not-run')"]))
+    result = await engine.run("proc_denied", dict(command=["python", "-c", "print('should-not-run')"]))
 
     assert result.status == "failed"
     assert "external_call" in (result.error or "")
@@ -5102,7 +4377,7 @@ async def test_normal_child_below_breaker_completes_unchanged(door):
     result = await engine.run("parent", {"sleep_s": 0.02})
     assert result.status == "completed", result.error
     # The child's real terminal output survives (no fabricated timeout envelope).
-    assert result.output == {"child": "finished"}
+    assert result.read_output() == {"child": "finished"}
 
 
 async def test_child_timeout_clean_expiry_is_partial_not_failed():
@@ -5453,7 +4728,7 @@ async def test_child_window_reaps_process_backed_descendant(tmp_path):
     )
     result = await engine.run(
         "parent",
-        ExternalProcessRequest(
+        dict(  # S1: run data is plain JSON; the capability builds its request
             command=[
                 sys.executable,
                 # These two synthetic programs use ONLY stdlib. Do not spend

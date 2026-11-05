@@ -190,7 +190,7 @@ async def test_real_ollama_drives_engine_agent_tool_round_trip():
         )
 
     assert result.status == "completed"
-    assert result.output.output == _LiveAgentAnswer(answer="seen-7")
+    assert result.read_output()["output"] == _LiveAgentAnswer(answer="seen-7").model_dump(mode="json")
     assert calls == [_LiveProbeInput(value=7)]
     assert len(result.usage.events) == 2
     assert all(event.provider == "ollama" for event in result.usage.events)

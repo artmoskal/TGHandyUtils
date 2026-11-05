@@ -141,8 +141,8 @@ async def run_qualification(
     if usage.notional_usd is None:
         raise RuntimeError("qualification notional pricing is missing")
 
-    output = result.output
-    output_text = output.text if hasattr(output, "text") else str(output)
+    output = result.read_output()  # S1: the selected final output as JSON data
+    output_text = output["text"] if isinstance(output, dict) and "text" in output else str(output)
     if config.expected_output.lower() not in output_text.lower():
         raise RuntimeError("qualification output did not contain the expected marker")
     serialized_trace = json.dumps(result.trace, default=str)

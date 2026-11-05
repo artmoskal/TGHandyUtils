@@ -1009,6 +1009,8 @@ class InMemoryWaitCoordinator:
 
     @staticmethod
     def _validate_outcome(record, receipt, binding, outcome):
+        from ai_workflow_engine.result_binding import committed_compact
+
         if any((outcome.wait_id != record.wait_id,
                 outcome.registration_id != receipt.registration_id,
                 outcome.run_id != record.run_id,
@@ -1017,7 +1019,7 @@ class InMemoryWaitCoordinator:
                 outcome.event_id != binding["event_id"],
                 outcome.event_kind != binding["event_kind"],
                 outcome.event_digest != binding["event_digest"],
-                outcome.result.get("workflow_id") != record.workflow_id)):
+                committed_compact(outcome.result).get("workflow_id") != record.workflow_id)):
             raise ValueError("committed delivery outcome identity mismatch")
 
     def _store_outcome(self, outcome: WaitDeliveryCommit) -> tuple[Any, str]:

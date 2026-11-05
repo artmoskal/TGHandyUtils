@@ -819,7 +819,7 @@ async def test_hermetic_slack_durable_approval_full_lifecycle(tmp_path):
         return Draft(status="answered", decision=str(event.get("decision")), draft="second")
 
     def finish(_context, payload):
-        return {"done": True, "decision": getattr(payload, "decision", "")}
+        return {"done": True, "decision": payload.get("decision", "") if isinstance(payload, dict) else getattr(payload, "decision", "")}
 
     def record_escalation_intent(context, _payload):
         # PRODUCT pattern: external action INTENTS are keyed by the engine's stable
@@ -882,7 +882,7 @@ async def test_hermetic_slack_durable_approval_full_lifecycle(tmp_path):
         {"kind": "signal", "event_id": "evt-2", "payload": {"decision": "ship"}},
     )
     assert done.kind == "executed" and done.run_result.status == "completed"
-    assert done.run_result.output["done"] is True
+    assert done.run_result.read_output()["done"] is True
 
     # arc 3 (timeout + ACTION-INTENT DEDUP): nobody answers; the product loop discovers
     # the overdue wait via due() and delivers the timeout; REDELIVERING the same timeout
@@ -898,7 +898,7 @@ async def test_hermetic_slack_durable_approval_full_lifecycle(tmp_path):
         handle_t, {"kind": "timeout", "event_id": "evt-T"}
     )
     assert timed_out.kind == "executed"
-    assert timed_out.run_result.output["intent_key"] == f"{wait_t}:evt-T"
+    assert timed_out.run_result.read_output()["intent_key"] == f"{wait_t}:evt-T"
     redelivered = await engine.deliver_wait_event(
         handle_t, {"kind": "timeout", "event_id": "evt-T"}
     )
@@ -1028,7 +1028,7 @@ async def test_hermetic_slack_cooldown_ack_and_membership_lifecycle(tmp_path):
         return {"escalated": True}
 
     def finish(_context, payload):
-        return {"done": True, "value": getattr(payload, "value", None) or payload}
+        return {"done": True, "value": (payload.get("value") if isinstance(payload, dict) else getattr(payload, "value", None)) or payload}
 
     builder.register_capability("flaky_classifier", flaky_classifier, kind="deterministic")
     builder.register_capability(
@@ -1043,8 +1043,8 @@ async def test_hermetic_slack_cooldown_ack_and_membership_lifecycle(tmp_path):
         kind="deterministic",
         output_model=ClassifierOutput,
     )
-    builder.register_guard(
-        "outage_router", lambda payload: "cooldown" if not payload.classified else "proceed"
+    builder.register_guard(  # S1: a guard reads the accepted value as JSON data
+        "outage_router", lambda payload: "cooldown" if not payload["classified"] else "proceed"
     )
     builder.register_capability("cooldown_gate", cooldown_gate, kind="deterministic")
     builder.register_capability("retry_classify", retry_classify, kind="deterministic")
@@ -1105,10 +1105,8 @@ async def test_hermetic_slack_cooldown_ack_and_membership_lifecycle(tmp_path):
     )
     assert outage.status == "requires_user_input", f"outage must suspend recoverably, never die: {outage.error}"
     assert outage.wait_handle.suspended_node == "cooldown_gate"
-    alert = next(
-        r.output for r in outage.node_results if r.node_id == "outage_classifier"
-    ).alert_proposal
-    assert alert.kind == "provider_outage" and alert.proposed_action == "notify-oncall"
+    alert = outage.read("outage_classifier")["alert_proposal"]  # accepted output: JSON data
+    assert alert["kind"] == "provider_outage" and alert["proposed_action"] == "notify-oncall"
     # strictness AT THE ENGINE BOUNDARY (W5RR.5): a handler emitting data that violates
     # the registered output_model fails the NODE before any routing/action mapping —
     # not merely a constructor check inside the test.
@@ -1127,7 +1125,7 @@ async def test_hermetic_slack_cooldown_ack_and_membership_lifecycle(tmp_path):
         outage.wait_handle, {"kind": "timeout", "event_id": "evt-cool"}
     )
     assert recovered.kind == "executed" and recovered.run_result.status == "completed"
-    assert recovered.run_result.output.get("recovered") is True, (
+    assert recovered.run_result.read_output().get("recovered") is True, (
         "the declared on_timeout route re-classified successfully after healing"
     )
     stored = await coordinator.get(outage.wait_handle.wait_id)
@@ -1165,6 +1163,6 @@ async def test_hermetic_slack_cooldown_ack_and_membership_lifecycle(tmp_path):
         {"kind": "signal", "event_id": "evt-roster", "payload": {"manager": "alice"}},
     )
     assert refreshed.kind == "executed" and refreshed.run_result.status == "completed"
-    assert "alice" in str(refreshed.run_result.output["value"]), (
+    assert "alice" in str(refreshed.run_result.read_output()["value"]), (
         "the resumed run must consume the REFRESHED membership payload"
     )

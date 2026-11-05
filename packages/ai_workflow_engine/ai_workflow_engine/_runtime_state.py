@@ -20,6 +20,7 @@ RESERVED_STATE_KEYS = frozenset(
         CONTEXT,
         "node_outputs",
         "node_inputs",
+        "node_events",
         "node_results",
         "node_status",
         "branch_decisions",
@@ -113,6 +114,32 @@ def run_session_scope(session: Any) -> Iterator[Any]:
 
 def current_run_session() -> Optional[Any]:
     return _ACTIVE_RUN_SESSION.get()
+
+
+_ACTIVE_RUN_VALUES: ContextVar[Optional[Any]] = ContextVar(
+    "workflow_run_values",
+    default=None,
+)
+
+
+@contextmanager
+def run_values_scope(values: Any) -> Iterator[Any]:
+    """The accepted-value owner of one child invocation that runs WITHOUT a session owner
+    (a workflow capability invoked directly, outside any engine run)."""
+
+    token = _ACTIVE_RUN_VALUES.set(values)
+    try:
+        yield values
+    finally:
+        _ACTIVE_RUN_VALUES.reset(token)
+
+
+def current_run_values() -> Optional[Any]:
+    """The active run session's owner — child runs share it — else a scoped child owner."""
+
+    session = _ACTIVE_RUN_SESSION.get()
+    owner = getattr(session, "values", None) if session is not None else None
+    return owner if owner is not None else _ACTIVE_RUN_VALUES.get()
 
 
 @contextmanager

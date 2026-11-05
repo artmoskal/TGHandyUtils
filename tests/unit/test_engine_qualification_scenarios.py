@@ -613,9 +613,9 @@ async def test_v010_real_timeout_through_engine_run_salvages_reaps_and_projects(
     assert node is not None and node.status == "partial"
 
     # the pre-deadline PNG survived as salvage on the real result path
-    cap_output = node.output
-    assert getattr(cap_output, "status", None) == "truncated"
-    assert [a.role for a in cap_output.artifacts] == ["screenshot"]
+    cap_output = result.read("browser_probe")  # accepted output: JSON data
+    assert cap_output["status"] == "truncated"
+    assert [a["role"] for a in cap_output["artifacts"]] == ["screenshot"]
 
     # the child was killed AND reaped — no survivor, no zombie outliving the engine's claim
     pid = json.loads(record_path.read_text(encoding="utf-8"))["pid"]
@@ -667,7 +667,7 @@ async def test_v0101_real_process_flood_and_unsafe_result_project_bounded_throug
     import sys
 
     from ai_workflow_engine import ObservationConfig, WorkflowBuilder, WorkflowEngineBuilder
-    from ai_workflow_engine.engine.external import ExternalProcessCapability, ExternalProcessRequest
+    from ai_workflow_engine.engine.external import ExternalProcessCapability
     from ai_workflow_engine.models import SafetyPolicy, WorkflowProfile
     from ai_workflow_viewer import FileEventSource, build_observation_graph
     from ai_workflow_viewer.observability import _observation_view_data, observation_graph_to_html
@@ -698,7 +698,7 @@ async def test_v0101_real_process_flood_and_unsafe_result_project_bounded_throug
     flood = "import sys; sys.stdout.write('F' * (6 * 1024 * 1024))"
     result = await engine.run(
         "proc_e2e",
-        ExternalProcessRequest(
+        dict(  # S1: run data is plain JSON; the capability builds its request
             command=[sys.executable, "-c", flood],
             cwd=str(workspace),
             result_file=str(result_link),
@@ -711,7 +711,7 @@ async def test_v0101_real_process_flood_and_unsafe_result_project_bounded_throug
     envelope = result.model_dump_json()
     assert "SENTINEL-E2E-DO-NOT-LEAK-77aa" not in envelope, "the symlink target leaked into the result"
     # capture stayed bounded despite 6 MiB of stdout
-    assert len(result.output["stdout"]) <= 2 * 1024 * 1024
+    assert len(result.read_output()["stdout"]) <= 2 * 1024 * 1024
 
     # the observation bundle + viewer project the same bounded truth from persisted records
     run_data = FileEventSource(str(bundle_dir)).read()

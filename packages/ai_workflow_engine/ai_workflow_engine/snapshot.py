@@ -1,25 +1,34 @@
 """Durable machine position: capture at suspension, resume anywhere.
 
 A :class:`MachineSnapshot` is the serializable position of a suspended state machine — node
-outputs/status, recorded routes, loop counters, plan and usage — captured automatically when a
-run returns ``requires_user_input``. ``engine.resume(snapshot, event)`` fast-forwards through
-completed nodes (zero re-execution: recorded routes steer the compiled graph) and continues live
-from the suspended node with the resume event injected.
+status, recorded routes, loop counters and usage, with every accepted body held as a compact
+:class:`~ai_workflow_engine.run_values.ValueRef` into the run's value owner (S1). It is captured
+automatically when a run returns ``requires_user_input``. ``engine.resume(snapshot, event)``
+fast-forwards through completed nodes (zero re-execution: recorded routes steer the compiled
+graph) and continues live from the suspended node with the resume event injected.
 
-In-process resume accepts any payload; CROSS-process resume requires JSON-serializable payloads —
-:meth:`MachineSnapshot.to_json` raises loudly when they are not (never a silent downgrade).
+Two serialized forms exist and both are explicit:
+
+* the COMPACT form (``to_compact_json``): references only; meaningful where a durable value
+  store holds the run's values (durable-wait registration with a CheckpointStore);
+* the PORTABLE form (``to_json``): the compact snapshot plus every referenced body inline,
+  each authenticated by digest and size on import. A local snapshot's public JSON is portable,
+  so a fresh process can resume it without the original run's memory.
 """
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from ai_workflow_engine.models import WorkflowGoal, WorkflowRunContext
+from ai_workflow_engine.run_values import ValueRef, ValueReferenceError
 
 
-SNAPSHOT_SCHEMA_VERSION = "v0.11"
+SNAPSHOT_SCHEMA_VERSION = "v0.13"
+PORTABLE_SNAPSHOT_FORMAT = "portable-machine-snapshot-v0.13"
 
 
 class MachineSnapshot(BaseModel):
@@ -33,13 +42,16 @@ class MachineSnapshot(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True, extra="forbid")
 
-    schema_version: Literal["v0.11"]
+    schema_version: Literal["v0.13"]
     workflow_id: str
     suspended_node: str
     reason: str = "requires_user_input"
-    payload: Any = None
-    node_outputs: Dict[str, Any] = Field(default_factory=dict)
-    node_inputs: Dict[str, Any] = Field(default_factory=dict)
+    # S1: every accepted body is a reference into the run's value owner, never inline.
+    payload: Optional[ValueRef] = None
+    node_outputs: Dict[str, ValueRef] = Field(default_factory=dict)
+    node_inputs: Dict[str, ValueRef] = Field(default_factory=dict)
+    # S1 (amendment 2 point 2): node id -> the latest admitted resume event it consumed.
+    node_events: Dict[str, ValueRef] = Field(default_factory=dict)
     node_status: Dict[str, str] = Field(default_factory=dict)
     routes: Dict[str, str] = Field(default_factory=dict)
     branch_decisions: Dict[str, str] = Field(default_factory=dict)
@@ -48,7 +60,7 @@ class MachineSnapshot(BaseModel):
     attempts: Dict[str, int] = Field(default_factory=dict)
     node_results: List[Dict[str, Any]] = Field(default_factory=list)
     artifacts: List[Any] = Field(default_factory=list)
-    plan_artifact: Optional[Any] = None
+    plan_artifact: Optional[ValueRef] = None
     usage: Dict[str, Any] = Field(default_factory=dict)
     fallback_reason: Optional[str] = None
     # B-post3: the run's identity travels with the machine position, so resume continues under
@@ -78,6 +90,8 @@ class MachineSnapshot(BaseModel):
     run_timeout_s: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False, strict=True
     )
+    # The run value owner this in-process snapshot resolves through (never serialized).
+    _values: Any = PrivateAttr(default=None)
 
     @model_validator(mode="before")
     @classmethod
@@ -165,9 +179,87 @@ class MachineSnapshot(BaseModel):
                 "unsupported machine-snapshot identity: " + "; ".join(problems)
                 + " — resume requires the exact captured identity"
             )
+        for index, row in enumerate(self.node_results):
+            if "output" in row:
+                raise ValueError(
+                    f"node_results[{index}] carries an inline output body; a machine snapshot "
+                    "holds output_ref references only"
+                )
+            if row.get("output_ref") is not None:
+                ValueRef.model_validate(row["output_ref"])
         return self
 
-    def to_json(self) -> str:
-        """Serialize for cross-process resume. Raises loudly on non-serializable payloads."""
+    # ---- value references ---------------------------------------------------------------
+    def value_refs(self) -> List[ValueRef]:
+        """Every referenced slot of this position (the snapshot's committed membership)."""
+
+        refs: List[ValueRef] = []
+        if self.payload is not None:
+            refs.append(self.payload)
+        refs.extend(self.node_outputs.values())
+        refs.extend(self.node_inputs.values())
+        refs.extend(self.node_events.values())
+        if self.plan_artifact is not None:
+            refs.append(self.plan_artifact)
+        for row in self.node_results:
+            if row.get("output_ref") is not None:
+                refs.append(ValueRef.model_validate(row["output_ref"]))
+        return refs
+
+    @property
+    def values_owner(self) -> Any:
+        return self._values
+
+    def bind_values(self, owner: Any) -> "MachineSnapshot":
+        """Attach the run value owner every referenced slot resolves through."""
+
+        if owner is not None:
+            owner.adopt(self.value_refs())
+        self._values = owner
+        return self
+
+    def to_compact_json(self) -> str:
+        """References only: for durable registration where a value store holds the bodies."""
 
         return self.model_dump_json()
+
+    def to_json(self) -> str:
+        """The PORTABLE form: compact snapshot plus every referenced body, digest-checked on
+        import. Requires the snapshot's run value owner; raises loudly without it."""
+
+        if self._values is None:
+            raise ValueReferenceError(
+                "this machine snapshot has no run value owner; export it from the run result "
+                "or engine that captured it"
+            )
+        values = self._values.export_values(self.value_refs())
+        return json.dumps(
+            {
+                "format": PORTABLE_SNAPSHOT_FORMAT,
+                "snapshot": self.model_dump(mode="json"),
+                "values": values,
+            },
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+
+
+def load_machine_snapshot(text: str) -> MachineSnapshot:
+    """Parse either serialized form.
+
+    The PORTABLE form imports its bodies into a fresh memory-only run value owner after
+    authenticating each digest and size. The COMPACT form returns an unbound snapshot; the
+    caller binds the run's durable value owner (or the resume fails loudly on first read).
+    """
+
+    data = json.loads(text)
+    if isinstance(data, dict) and data.get("format") == PORTABLE_SNAPSHOT_FORMAT:
+        from ai_workflow_engine.run_values import RunValues
+
+        if set(data) != {"format", "snapshot", "values"} or not isinstance(data["values"], dict):
+            raise ValueError("malformed portable machine snapshot envelope")
+        snapshot = MachineSnapshot.model_validate(data["snapshot"])
+        owner = RunValues.memory(snapshot.run_context.workflow_id)
+        owner.import_values(data["values"], snapshot.value_refs())
+        return snapshot.bind_values(owner)
+    return MachineSnapshot.model_validate(data)
