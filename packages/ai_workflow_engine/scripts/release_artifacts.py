@@ -528,7 +528,8 @@ def durable_engine(coordinator, clock, *, workflow_id, two_gates=False):
 
     def finish(_context, payload):
         calls["finish"] += 1
-        return {"finished": True, "value": getattr(payload, "value", "")}
+        # Declared typed boundary (input_model=GateState): the gate's value really arrives.
+        return {"finished": True, "value": payload.value}
 
     def escalate(_context, _payload):
         calls["escalate"] += 1
@@ -537,7 +538,7 @@ def durable_engine(coordinator, clock, *, workflow_id, two_gates=False):
     builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=clock)
     builder.register_capability("gate", gate)
     builder.register_capability("second", second)
-    builder.register_capability("finish", finish)
+    builder.register_capability("finish", finish, input_model=GateState)
     builder.register_capability("escalate", escalate)
     flow = WorkflowBuilder(workflow_id).human(
         "gate",
@@ -630,7 +631,7 @@ async def main():
         ),
     )
     assert ordinary.status == "completed"
-    assert ordinary.output == {"value": 42}
+    assert ordinary.read_output() == {"value": 42}
     ordinary_group = FileEventSource(ordinary_root).read_group("installed-ordinary")
     assert ordinary_group.status == "completed"
     starts = [event for event in ordinary_group.trace_events if event.phase == "node:execution:start"]
@@ -1103,6 +1104,9 @@ async def main():
     assert crash_done.kind == "executed"
     assert crash_duplicate.kind == "duplicate"
     assert recovered_calls["finish"] == 1
+    # The gate's accepted value reaches finish, and the committed duplicate rebinds it.
+    assert crash_done.run_result.read_output() == {"finished": True, "value": "approved"}
+    assert crash_duplicate.run_result.read_output() == {"finished": True, "value": "approved"}
 
     # Timeout uses the same complete-handle door, and a resumed run may expose another
     # complete handle without losing the first claim's terminal truth.

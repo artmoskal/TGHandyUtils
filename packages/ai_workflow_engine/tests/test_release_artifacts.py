@@ -297,6 +297,16 @@ def test_installed_smoke_uses_fresh_venv_and_installs_declared_dependencies(
     assert "len(_stdin) == 256 * 1024" in smoke_program
     assert 'prompt_delivery="argv_last"' in smoke_program
     assert "argv_last must be rejected by the installed model" in smoke_program
+    # The shipped program must itself be valid Python: it only ever executes at release time.
+    compile(smoke_program, "<installed-smoke>", "exec")
+    # S1: results are read through their doors and the durable finish declares its typed
+    # input, so the gate's value reaches it; a silent attribute default would read "".
+    assert "ordinary.output" not in smoke_program and "getattr(payload" not in smoke_program
+    assert 'assert ordinary.read_output() == {"value": 42}' in smoke_program
+    assert 'builder.register_capability("finish", finish, input_model=GateState)' in smoke_program
+    for result in ("crash_done", "crash_duplicate"):
+        assert (f'assert {result}.run_result.read_output() == {{"finished": True, "value": "approved"}}'
+                in smoke_program), result
 
 
 def test_release_runbook_requires_installed_real_browser_rss_for_viewer_changes():
