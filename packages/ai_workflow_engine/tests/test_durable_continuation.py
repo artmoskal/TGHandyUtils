@@ -716,12 +716,15 @@ print('MEMORY=' + json.dumps(asyncio.run(fixture._memory_composed_cost(
 async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
                                crash=None, observation=False, state_bytes=0, state_tail="",
                                timed_cost_fixture=False, amend_initial_policy=False, state_in="request",
-                               units=("a", "b", "c"), adapter="file", max_parallel=1):
+                               units=("a", "b", "c"), adapter="file", max_parallel=1, door=False):
     """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
 
     The injected session clock consumes the total after the second acceptance.
     A test-only graph yield AFTER the real node commit lets the real graph
     failsafe contain the run before downstream work. No record/proof is forged.
+    ``door`` declares the G1 ``child_unfinished_after`` generator's wait door (same nodes, same
+    order): unaccepted work interrupts and routes to ONE wait whose answer loops back to ``units``;
+    ``case.technical`` names units whose NEXT call fails output-free.
     """
     from ai_workflow_engine.node_replay import NodeReplayRuntime
     from ai_workflow_engine.run_session import WorkflowRunSession
@@ -737,6 +740,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     stop_node = ["units"]
     calls = Counter()
     work_keys = {}
+    technical = []
     start_window = WorkflowRunSession.start_execution_window
 
     def clocked_window(session, **kwargs):
@@ -775,6 +779,9 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
         calls[payload] += 1
         work_keys[payload] = context.metadata["work_idempotency"]
         _log(tmp_path, payload, work_id=work_keys[payload], run_id=context.run_context.workflow_id)
+        if payload in technical:  # an output-free technical failure of exactly this call
+            technical.remove(payload)
+            return CapabilityResult(status="failed", error="temporary technical refusal")
         record_usage_event(WorkflowUsageEvent(
             provider=context.model_profile.provider, model=context.model_profile.model, operation="chat", node="units",
             estimated_usd=0.01, event_id=f"usage-{payload}",
@@ -783,7 +790,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
 
     async def accept(_context, payload):
         if payload["result"]["status"] != "accepted":
-            return "reject"
+            return "interrupt" if door else "reject"
         if stopping[0] and payload["index"] == stop_index[0]:
             ticks[0] += clock_advance[0]
         return "accept"
@@ -800,6 +807,19 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     async def finish(_context, payload):
         _log(tmp_path, "finish")
         return payload
+
+    async def units_route(_context, payload):  # async: a finite run window refuses sync handlers
+        try:
+            ids = [item.get("id") if isinstance(item, dict) else None for item in payload]
+        except TypeError:
+            ids = None
+        return "ready" if ids == list(units) else "pending"
+
+    async def units_continue(_context, _payload):
+        return "continue"
+
+    async def units_pause(context, _payload):  # the door's own gate: a wait receives the LIST output
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={})
 
     from ai_workflow_engine import InMemoryWaitCoordinator
 
@@ -843,8 +863,10 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
             from ai_workflow_engine import ObservationConfig
 
             builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(tmp_path / "observation")))
+        deciders = ({"units_route": units_route, "units_continue": units_continue, "units_pause": units_pause}
+                    if door else {})
         for name, handler in {"admission": admission, "prepare": prepare, "collect": collect,
-                              "accept": accept, "done": done, "finish": finish, "expired": expired}.items():
+                              "accept": accept, "done": done, "finish": finish, "expired": expired, **deciders}.items():
             builder.register_capability_spec(CapabilitySpec(
                 name=name, kind="external" if name == "collect" else "deterministic",
                 recovery="safe_retry", metered=name == "collect", metadata={"revision": revision},
@@ -853,8 +875,13 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
             .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
             .step("prepare", input_key="__input__")
             .fanout("units", capability="collect", item_gate="accept", items_key="prepare.units", max_parallel=max_parallel,
-                    model_profile="time-selected")
-            .step("done", input_key="units"))
+                    model_profile="time-selected"))
+        if door:
+            workflow.branch("units_route", {"ready": "done", "pending": "units_wait"}, decider="units_route")
+            workflow.wait("units_wait", capability="units_pause", wait_policy=DurableWaitPolicy(timeout_s=600),
+                          timeout_to="expired")
+            workflow.branch("units_continue", {"continue": "units"}, decider="units_continue", bounds={"continue": 3})
+        workflow.step("done", input_key="units")
         if later_wait:
             workflow.wait("followup", capability="admission", wait_policy=DurableWaitPolicy(timeout_s=600),
                           timeout_to="expired").step("finish", input_key="done")
@@ -870,7 +897,7 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     if not prepared:
         persisted = json.loads((tmp_path / "time-case.json").read_text())
         return SimpleNamespace(build=build, engine=engine, goal=goal, payload=payload,
-                               amendment=persisted["amendment"], calls=calls, stopping=stopping)
+                               amendment=persisted["amendment"], calls=calls, stopping=stopping, technical=technical)
     first = await engine.run("time-exhausted", payload, goal=goal)
     handle = first.wait_handle
     if amend_initial_policy:
@@ -1652,29 +1679,51 @@ async def test_time_exhausted_total_and_unknown_fact_survive_later_ordinary_wait
                                                                      "c": 1, "done": 1, "finish": 1})
 
 
-def _time_recovery_child(root, *, crash=None, later_wait=False):
+def _time_recovery_child(root, *, crash=None, later_wait=False, options=None):
+    """ONE cold OS process running the public original command. ``options`` (JSON): ``case``
+    kwargs for ``_time_exhausted_case``, ``build`` kwargs and an ``acknowledge`` uncertainty, or
+    ``operation="adopt"`` with the source ``pair`` (a lost adoption reply retried); the child also
+    reports its own capability invocations (names) and handler calls."""
     script = r'''
-import asyncio, hashlib, importlib.util, json, sys
+import asyncio, hashlib, importlib.util, json, os, sys
 from pathlib import Path
 import pytest
 spec = importlib.util.spec_from_file_location("time_recovery_fixture", sys.argv[1])
 fixture = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = fixture
 spec.loader.exec_module(fixture)
+from ai_workflow_engine.engine.capabilities import CapabilityRuntime
+options = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
 async def main():
     patch = pytest.MonkeyPatch()
+    invoked, invoke = [], CapabilityRuntime.invoke
+    async def spied(runtime, name, payload, context, **kwargs):
+        invoked.append(name)
+        return await invoke(runtime, name, payload, context, **kwargs)
+    patch.setattr(CapabilityRuntime, "invoke", spied)
     case = await fixture._time_exhausted_case(Path(sys.argv[2]), patch, prepared=False,
-        crash=sys.argv[3] or None, later_wait=sys.argv[4] == "1")
-    result = await case.build().continue_time_exhausted("time-exhausted", case.payload,
-        goal=case.goal, amendment=case.amendment)
+        crash=sys.argv[3] or None, later_wait=sys.argv[4] == "1", **options.get("case", {}))
+    if options.get("operation") == "adopt":  # a lost reply/save retried by a fresh process: ORIGINAL pair
+        receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, goal=case.goal,
+            amendment=case.amendment, **options["pair"])
+        print(json.dumps({"kind": "adopted", "receipt": receipt.model_dump(mode="json"),
+            "invoked": invoked, "calls": dict(case.calls), "pid": os.getpid()}))
+        return
+    consent = {"acknowledge_uncertainty": options["acknowledge"]} if "acknowledge" in options else {}
+    result = await case.build(**options.get("build", {})).continue_time_exhausted("time-exhausted", case.payload,
+        goal=case.goal, amendment=case.amendment, **consent)
     body = result.run_result.model_dump(mode="json") if result.run_result is not None else None
     print(json.dumps({"kind": result.kind, "wait_id": result.wait_id,
         "status": body["status"] if body else None,
-        "output": result.run_result.read_output() if body else None,  # S1: the selected read
-        "result_sha": hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest() if body else None}))
+        "output": result.run_result.read_output() if body and body["status"] == "completed" else None,  # S1
+        "result_sha": hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest() if body else None,
+        "wait_handle": body.get("wait_handle") if body else None, "error": body.get("error") if body else None,
+        "refusal_reason": getattr(result, "refusal_reason", None), "detail": getattr(result, "detail", None),
+        "invoked": invoked, "calls": dict(case.calls), "pid": os.getpid()}))
 asyncio.run(main())
 '''
-    return [sys.executable, "-c", script, str(Path(__file__).resolve()), str(root), crash or "", str(int(later_wait))]
+    return [sys.executable, "-c", script, str(Path(__file__).resolve()), str(root), crash or "", str(int(later_wait)),
+            json.dumps(options or {})]
 
 
 @pytest.mark.asyncio
@@ -1808,19 +1857,24 @@ _G1_WRITERS = {
 # source is then the ``followup`` gate wait, and its fresh-edge child dies the same way.
 # ``chain_unanswered`` is the old suites' OWN two-amendment flow (the first ask exhausts inside the
 # time child's run; amendment 2's source is that failed time child), then the same crash.
+# ``child_unfinished_after`` (D1730) is the consumer's collection shape: the fanout routes to ONE wait
+# door; the time child's OWN delivery interrupts the unfinished third unit (output-free technical
+# failure), commits its paused door ``after`` row and the process exits before any registration.
 _G1_SHAPES = {
     "time_recovery": {"6832df92": ("accepted-third", 62, "claimed"), "fbfab1e": ("accepted-third", 62, "claimed")},
     "fresh_edge": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
     "human_unanswered": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
     "human_completed_after": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
     "chain_unanswered": {"6832df92": ("registration", 61, "pending"), "fbfab1e": ("claim", 63, "claimed")},
+    "child_unfinished_after": {"6832df92": ("door", 65, "claimed"), "fbfab1e": ("door", 65, "claimed")},
 }
 _G1_GENERATE = r'''
-import asyncio, importlib.util, json, sys
+import asyncio, importlib.util, json, os, sys
 from pathlib import Path
 old, root, tail, crash = Path(sys.argv[1]), Path(sys.argv[2]), json.loads(sys.argv[3]), sys.argv[4]
 flow = sys.argv[5] if len(sys.argv) > 5 else "edge"
-state = {"state_bytes": 8, **({} if tail is None else {"state_tail": tail}), **({} if flow == "edge" else {"later_wait": True})}
+gated = flow.startswith(("human_", "chain_"))
+state = {"state_bytes": 8, **({} if tail is None else {"state_tail": tail}), **({"later_wait": True} if gated else {})}
 import ai_workflow_engine
 from ai_workflow_engine import WaitEvent
 assert Path(ai_workflow_engine.__file__).resolve().is_relative_to(old.resolve()), ai_workflow_engine.__file__
@@ -1833,10 +1887,67 @@ def facts():
     head = json.loads((root / "progress.jsonl").read_text().splitlines()[-1])["data"]
     command = json.loads((root / "time-case.json").read_text())["amendment"]
     source = json.loads((root / "coordinator.json").read_text())["records"].get(command["source_wait_id"]) or {}
+    units = (head.get("fanout_progress") or {}).get("units") or {}
     return {"command": command, "source": {key: source.get(key) for key in ("status", "failure_kind", "version")},
             "cursor": head["cursor"], "owner": {key: head["delivery"].get(key) for key in ("wait_id", "event_id")},
             "timeout_s": head["limits"].get("timeout_s"), "active_elapsed_s": head["machine"]["active_elapsed_s"],
-            "node_status": head["machine"]["node_status"].get(head["cursor"]["node_id"])}
+            "node_status": head["machine"]["node_status"].get(head["cursor"]["node_id"]),
+            "units": {"phase": units.get("phase"), "accepted": sorted(units.get("accepted") or {})}}
+def door(patch):
+    # The consumer's own collection shape (append_native_collection): an unfinished fanout routes to
+    # ONE wait door whose answer loops back. Declared through the writer's public builder (its
+    # workflow.py is byte-equal to the current one, so the definition digest binds both sides).
+    class DoorBuilder(fixture.WorkflowBuilder):
+        def step(self, node_id, *args, **kwargs):
+            if node_id == "done":
+                self.branch("units_route", {"ready": "done", "pending": "units_wait"}, decider="units_route")
+                self.wait("units_wait", capability="units_pause", wait_policy=fixture.DurableWaitPolicy(timeout_s=600),
+                          timeout_to="expired")
+                self.branch("units_continue", {"continue": "units"}, decider="units_continue", bounds={"continue": 3})
+            return super().step(node_id, *args, **kwargs)
+    # Deciders are ASYNC like every handler of this finite-window case: the writer refuses a
+    # synchronous (uninterruptible) handler under a finite run window before it runs (d1745-gen-1817).
+    async def route(_context, payload):
+        ids = [item.get("id") if isinstance(item, dict) else None for item in payload] if isinstance(payload, list) else None
+        return "ready" if ids == ["a", "b", "c"] else "pending"
+    async def proceed(_context, _payload):
+        return "continue"
+    # The door's own gate (the writer's native-plan ``pause`` shape): a wait has no input_key, so it
+    # receives the collection's LIST output, which the dict-typed admission gate refuses (d1745-gen-1833).
+    async def pause(context, _payload):
+        return fixture._Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={})
+    register = fixture.WorkflowEngineBuilder.register_workflow
+    def with_deciders(builder, definition, *args, **kwargs):
+        for name, handler in {"units_route": route, "units_continue": proceed, "units_pause": pause}.items():
+            builder.register_capability_spec(fixture.CapabilitySpec(
+                name=name, kind="deterministic", recovery="safe_retry", metadata={"revision": "v1"}), handler)
+        return register(builder, definition, *args, **kwargs)
+    fixture.WorkflowBuilder = DoorBuilder
+    patch.setattr(fixture.WorkflowEngineBuilder, "register_workflow", with_deciders)
+def interrupted(patch):
+    # The writer's OWN interruption doubles (its native-plan tests): an output-free technical failure
+    # of the unfinished third unit, and an item gate that interrupts unaccepted work.
+    register = fixture.WorkflowEngineBuilder.register_capability_spec
+    def doubled(builder, spec, handler, *args, **kwargs):
+        inner = handler
+        if spec.name == "collect":
+            async def handler(context, payload):
+                if payload == "c":
+                    return fixture.CapabilityResult(status="failed", error="temporary technical refusal")
+                return await inner(context, payload)
+        elif spec.name == "accept":
+            async def handler(context, payload):
+                return "interrupt" if payload["result"]["status"] != "accepted" else await inner(context, payload)
+        return register(builder, spec, handler, *args, **kwargs)
+    patch.setattr(fixture.WorkflowEngineBuilder, "register_capability_spec", doubled)
+    class PausedDoorStop(fixture.JsonlCheckpointStore):
+        def save(self, checkpoint):
+            super().save(checkpoint)
+            if (checkpoint.data.get("time_recovery")
+                    and checkpoint.data["cursor"] == {"node_id": "units_wait", "position": "after"}
+                    and checkpoint.data["machine"]["node_status"].get("units_wait") == "requires_user_input"):
+                os._exit(65)  # the time child's OWN delivery committed its PAUSED door; no registration ran
+    fixture.JsonlCheckpointStore = PausedDoorStop
 async def chain(case):
     # The old suites' own two-amendment flow (test_time_exhausted_amendment_cannot_answer_an_unanswered_human_wait).
     case.stopping[0], case.stop_index[0], case.stop_node[0], case.clock_advance[0] = True, -1, "followup", 4.0
@@ -1866,13 +1977,17 @@ async def human(case):
             "reason": "More time is not a domain answer"}
 async def main():
     patch = pytest.MonkeyPatch()
+    if flow == "door":
+        door(patch)
     if crash == "prepare":
         case = await fixture._time_exhausted_case(root, patch, **state)
-        if flow != "edge":
+        if gated:
             command = await (chain(case) if flow == "chain_unanswered" else human(case))
             (root / "time-case.json").write_text(json.dumps({"amendment": command}))
             print("G1FACTS=" + json.dumps(facts()), flush=True)
         return
+    if flow == "door":
+        interrupted(patch)
     case = await fixture._time_exhausted_case(root, patch, prepared=False, crash=crash, **state)
     outcome = await case.build().continue_time_exhausted("time-exhausted", case.payload, goal=case.goal, amendment=case.amendment)
     print("G1OUTCOME=" + json.dumps({key: getattr(outcome, key, None) for key in
@@ -1894,8 +2009,10 @@ def test_g1_generate_legacy_saved_child_fixture(tmp_path, request, writer, shape
     as source). Fresh processes whose import path holds ONLY that tree run the writer's OWN
     fixture code: the prepared time-exhausted run, then the public ``continue_time_exhausted``
     child that dies (exit 62) after committing the third accepted unit (``time_recovery``), or the
-    shape's own fresh-edge crash; ``human_*`` shapes first run the generator's human flow. The output
-    (store + PROVENANCE.json) becomes the static fixture; tests never run old code."""
+    shape's own fresh-edge crash; ``human_*`` shapes first run the generator's human flow, and
+    ``child_unfinished_after`` declares the wait door in BOTH processes and dies (exit 65) after the
+    child commits its paused door. The output (store + PROVENANCE.json) becomes the static fixture;
+    tests never run old code."""
     import shutil
     from importlib import metadata
 
@@ -1908,7 +2025,7 @@ def test_g1_generate_legacy_saved_child_fixture(tmp_path, request, writer, shape
     old = repo / f"infra/test-results/legacy-{writer}/packages/ai_workflow_engine"
     assert (old / "ai_workflow_engine" / "__init__.py").is_file(), f"extract {writer} into infra/test-results/legacy-{writer} first"
     crash, exit_code, child_status = _G1_SHAPES[shape][writer]
-    flow = shape if shape.startswith(("human_", "chain_")) else "edge"
+    flow = "door" if shape == "child_unfinished_after" else shape if shape.startswith(("human_", "chain_")) else "edge"
     # A changed generator never reuses an attempted output: flow shapes carry the script's own sha.
     suffix = {"time_recovery": "", "fresh_edge": "-fresh_edge"}.get(
         shape, f"-{shape}-g{hashlib.sha256(_G1_GENERATE.encode()).hexdigest()[:8]}")
@@ -1939,18 +2056,27 @@ def test_g1_generate_legacy_saved_child_fixture(tmp_path, request, writer, shape
         "amendment": amendment, "tail": spec["tail"],
         "head": {"step_index": head["step_index"], "content_sha256": head["metadata"]["content_sha256"],
                  "schema_version": head["data"]["schema_version"], "cursor": head["data"]["cursor"],
-                 "node_status": head["data"]["machine"]["node_status"].get(head["data"]["cursor"]["node_id"])},
+                 "node_status": head["data"]["machine"]["node_status"].get(head["data"]["cursor"]["node_id"]),
+                 "owner": (head["data"].get("delivery") or {}).get("wait_id")},
+        "units": {"phase": ((head["data"].get("fanout_progress") or {}).get("units") or {}).get("phase"),
+                  "accepted": sorted(((head["data"].get("fanout_progress") or {}).get("units") or {}).get("accepted") or {})},
         "entry": {"wait_id": amendment["source_wait_id"], **control["snapshots"][amendment["source_wait_id"]]},
         "child": {key: child[key] for key in ("wait_id", "status", "version", "resume_attempts")},
         "files": files,
     }
     (out / "PROVENANCE.json").write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
     assert provenance["head"]["schema_version"] == "compiled-progress-v2" and provenance["child"]["status"] == child_status
-    assert provenance["head"]["cursor"] == {"node_id": "followup" if flow != "edge" else "units", "position": "after"}
-    if flow in {"human_unanswered", "chain_unanswered"}:
+    node = {"edge": "units", "door": "units_wait"}.get(flow, "followup")
+    assert provenance["head"]["cursor"] == {"node_id": node, "position": "after"}
+    if flow in {"human_unanswered", "chain_unanswered", "door"}:
         assert provenance["head"]["node_status"] == "requires_user_input", provenance["head"]
     elif flow == "human_completed_after":
         assert provenance["head"]["node_status"] in {"accepted", "completed"}, provenance["head"]
+    if flow == "door":  # CHILD-owned paused door over unfinished collection with accepted units kept
+        assert provenance["head"]["owner"] == provenance["child"]["wait_id"], provenance["head"]
+        assert provenance["units"] == {"phase": "interrupted", "accepted": ["0", "1"]}, provenance["units"]
+        assert not [record["wait_id"] for record in control["records"].values()
+                    if record.get("suspended_node") == "units_wait"], "the paused door was registered"
     shutil.rmtree(tmp_path, ignore_errors=True)
 
 
@@ -2253,6 +2379,139 @@ async def test_g1_adopted_completed_after_human_stays_completed(tmp_path, monkey
     assert skips == {"resume_committed_after"}, skips
     assert Counter(row["stage"] for row in _calls(root)) == Counter(
         {"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1, "finish": 1})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", sorted(_G1_WRITERS))
+async def test_g1_adopted_child_paused_door_asks_again_then_finishes_unfinished_work(tmp_path, monkeypatch, writer):
+    """G1 D1730, the consumer's collection shape per writer: the time child's OWN delivery
+    interrupted the unfinished third unit (output-free technical failure), routed to the ONE wait
+    door, committed the door's paused ``after`` row and died before registering it (a, b accepted;
+    c unfinished; usage unknown). Public source -> adopt -> lost reply -> the SAME receipt -> the
+    cold ORIGINAL command refuses strictly without consent, then, in ONE cold OS process with
+    fixture-only exact consent: the adopted command is control, never the door's answer, so the
+    door asks again under a NEW ordinary full wait whose sealed identity is the registered one (no
+    unit/done runs; attempts retained). The same command in another cold process is a duplicate.
+    Each later real answer is first refused strictly with nothing changed, then acknowledged with
+    ITS OWN fresh uncertainty: it re-enters the unfinished round, an output-free technical failure
+    of c yields another valid ordinary door handle, and the next answer finishes with a and b
+    never redispatched."""
+    import shutil
+
+    from ai_workflow_engine import TimeExhaustionAmendment
+    from ai_workflow_engine.engine.capabilities import CapabilityRuntime
+
+    fixture = _G1_FIXTURES / f"legacy_{writer}_child_unfinished_after"
+    provenance = json.loads((fixture / "PROVENANCE.json").read_text())
+    assert provenance["writer"]["commit"] == _G1_WRITERS[writer]["commit"]
+    assert provenance["head"]["cursor"] == {"node_id": "units_wait", "position": "after"}
+    assert provenance["head"]["node_status"] == "requires_user_input"
+    assert provenance["head"]["owner"] == provenance["child"]["wait_id"]  # CHILD-owned, not a fresh edge
+    assert provenance["units"] == {"phase": "interrupted", "accepted": ["0", "1"]}
+    root = tmp_path / "store"
+    shutil.copytree(fixture / "store", root)
+    assert {str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in sorted(root.rglob("*")) if path.is_file()} == provenance["files"]
+    legacy_waits = set(json.loads((root / "coordinator.json").read_text())["records"])
+    invoked = []
+    invoke = CapabilityRuntime.invoke
+
+    async def spied(runtime, name, payload, context, **kwargs):  # invocation witness (names only)
+        invoked.append(name)
+        return await invoke(runtime, name, payload, context, **kwargs)
+
+    monkeypatch.setattr(CapabilityRuntime, "invoke", spied)
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, door=True, state_bytes=8,
+                                      state_tail=_G1_WRITERS[writer]["tail"] or "")
+    request = dict(goal=case.goal, amendment=case.amendment)
+    assert case.amendment == provenance["amendment"]
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+    assert pair == {"source_revision": provenance["head"]["step_index"], "source_digest": provenance["head"]["content_sha256"]}
+    receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+    # Lost reply / lost SQL save: a COLD OS process (then a fresh engine here) retries with the
+    # ORIGINAL pair and receives the SAME engine-issued receipt; nothing runs.
+    case_options = {"door": True, "state_bytes": 8, "state_tail": _G1_WRITERS[writer]["tail"] or ""}
+    lost = subprocess.run(_time_recovery_child(root, options={"case": case_options, "operation": "adopt", "pair": pair}),
+                          capture_output=True, text=True, timeout=60)
+    assert lost.returncode == 0, lost.stdout[-4000:] + lost.stderr[-8000:]
+    retried = json.loads(lost.stdout.splitlines()[-1])
+    assert retried["receipt"] == receipt.model_dump(mode="json") and retried["pid"] != os.getpid(), retried
+    assert retried["invoked"] == [] and retried["calls"] == {}, retried
+    assert await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair) == receipt
+    assert receipt.command.source.entry.digest == provenance["entry"]["digest"]
+    assert receipt.command.source.wait_id == provenance["child"]["wait_id"] != receipt.target.wait_id
+    assert case.calls == Counter() and invoked == []
+
+    def native():  # native-record witness: the latest committed row and its sealed pause identity
+        latest, snapshot = CompiledProgressJournal(case.build().checkpoint_store).load_snapshot(receipt.target.run_id)
+        return {"step": latest.step_index, "cursor": latest.data["cursor"],
+                "owner": (latest.data.get("delivery") or {}).get("wait_id"),
+                "sealed": snapshot.durable_wait_id, "suspended": snapshot.suspended_node}
+
+    adopted = native()
+    assert adopted["sealed"] == receipt.target.wait_id, adopted
+    successor = await case.build().wait_coordinator.get(receipt.target.wait_id)
+    strict = await case.build(max_estimated_usd=1.0).continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert strict.refusal_reason == "accounting_unknown", strict
+    assert strict.attempt == provenance["child"]["resume_attempts"] == successor.resume_attempts
+    assert await case.build().wait_coordinator.get(receipt.target.wait_id) == successor
+    assert case.calls == Counter() and invoked == []
+    # The positive Continue and its duplicate each run in ONE cold OS process (fresh interpreter,
+    # nothing shared with this one but the store files); fixture-only exact consent.
+    cold = dict(options={"case": case_options, "build": {"max_estimated_usd": 1.0},
+                         "acknowledge": strict.accounting_uncertainty.model_dump(mode="json")})
+    run = subprocess.run(_time_recovery_child(root, **cold), capture_output=True, text=True, timeout=60)
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-8000:]
+    waiting = json.loads(run.stdout.splitlines()[-1])
+    asked = native()
+    assert waiting["kind"] == "executed" and waiting["status"] == "requires_user_input", (
+        waiting, {"adopted": adopted, "after_continue": asked})
+    door = WaitHandle.model_validate(waiting["wait_handle"])
+    assert door.suspended_node == "units_wait" and door.wait_id not in legacy_waits | {receipt.target.wait_id}, door
+    # The door asked again (its own capability ran once); no unit, gate or done ran.
+    assert waiting["invoked"] == ["units_pause"] and waiting["calls"] == {} and waiting["pid"] != os.getpid(), waiting
+    assert asked["cursor"] == {"node_id": "units_wait", "position": "after"}, asked
+    assert asked["sealed"] == door.wait_id and asked["owner"] == receipt.target.wait_id, asked
+    again_run = subprocess.run(_time_recovery_child(root, **cold), capture_output=True, text=True, timeout=60)
+    assert again_run.returncode == 0, again_run.stdout[-4000:] + again_run.stderr[-8000:]
+    repeated = json.loads(again_run.stdout.splitlines()[-1])
+    assert repeated["kind"] == "duplicate" and repeated["invoked"] == [] and repeated["calls"] == {}, repeated
+    assert repeated["result_sha"] == waiting["result_sha"] and native() == asked
+    command = TimeExhaustionAmendment.model_validate(case.amendment)
+    duplicate = await case.build().deliver_wait_event(
+        receipt.target, WaitEvent(kind="signal", event_id=command.event_id, payload=command.model_dump(mode="json")))
+    assert duplicate.kind == "duplicate", duplicate
+    assert invoked == [] and case.calls == Counter()
+
+    async def answer(handle, event_id):
+        """Fixture-only exact consent PER delivery: the strict refusal changes nothing (no attempt, no
+        work, no bytes), then THIS wait/event's fresh uncertainty is acknowledged, never an earlier one."""
+        event = WaitEvent(kind="signal", event_id=event_id, payload={"continue": True})
+        before = {name: (root / name).read_bytes() for name in ("coordinator.json", "progress.jsonl", "calls.jsonl")}
+        calls = Counter(case.calls)
+        refused = await case.build().deliver_wait_event(handle, event)
+        assert refused.kind == "rejected" and refused.refusal_reason == "accounting_unknown" and refused.retryable, refused
+        assert refused.attempt == 0 and case.calls == calls, refused
+        assert before == {name: (root / name).read_bytes() for name in before}
+        consent = refused.accounting_uncertainty
+        outcome = await case.build().deliver_wait_event(handle, event, acknowledge_uncertainty=consent)
+        assert outcome.kind == "executed", outcome
+        assert consent in outcome.run_result.usage.accounting_acknowledgements, outcome.run_result.usage
+        return outcome
+
+    case.technical.append("c")
+    retry = await answer(door, "real-continue-after-adoption")
+    assert retry.run_result.status == "requires_user_input", retry
+    again = retry.run_result.wait_handle
+    assert again.suspended_node == "units_wait" and again.wait_id not in legacy_waits | {receipt.target.wait_id, door.wait_id}
+    assert native()["sealed"] == again.wait_id
+    assert case.calls == Counter({"c": 1})  # only the unfinished unit; a and b stay accepted
+    finished = await answer(again, "real-continue-after-technical-failure")
+    assert finished.run_result.status == "completed", finished
+    assert case.calls == Counter({"c": 2, "done": 1})
+    assert Counter(row["stage"] for row in _calls(root)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 2, "done": 1})
+    assert finished.run_result.usage.terminal_uncertainties
 
 
 # G1 B4 (P2 B4; rules declared before any result): a two-point memory fit of adoption on each

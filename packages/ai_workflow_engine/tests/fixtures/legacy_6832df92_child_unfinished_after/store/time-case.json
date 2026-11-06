@@ -1,0 +1,1 @@
+{"amendment": {"event_id": "explicit-time-amendment", "source_wait_id": "wait-40c1f7fdd82668f402450f4f6ebaaf43", "source_event_id": "original-continue", "expected_timeout_s": 2.0, "new_total_timeout_s": 10.0, "reason": "Finish only the remaining unit"}}

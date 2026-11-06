@@ -1,0 +1,3 @@
+{"stage": "prepare", "pid": 9}
+{"stage": "a", "pid": 9, "work_id": "65edefe8e3d90692550a6f655cf4fbe650eafb298e28c256c7205ca41fba66a7", "run_id": "same-time-exhausted-run"}
+{"stage": "b", "pid": 9, "work_id": "a3ae37d37a32273a0b8ae8541511cf18ad2288584a82ca1e6fc4e8646247741e", "run_id": "same-time-exhausted-run"}

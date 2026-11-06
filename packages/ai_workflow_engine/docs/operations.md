@@ -298,7 +298,9 @@ qualification and limits:
 - **Scope.** Only those writers' closed shapes (snapshot `v0.11`, `compiled-progress-v2`) are
   converted; anything else, including an unfinished native plan round, refuses before any commit.
   Supported sources: a recovery child that committed progress; one that died before committing
-  progress (its unfinished node re-enters); a command whose source is itself a recovery child
+  progress (its unfinished node re-enters); one that committed its own pause but died before
+  registering it (that pause re-enters once and asks again under its own ordinary wait identity);
+  a command whose source is itself a recovery child
   (the entry resolves through the validated chain to the original registration); and human gates
   (the adopted command is control, never an answer: an unfinished gate asks again, a completed
   gate stays completed).

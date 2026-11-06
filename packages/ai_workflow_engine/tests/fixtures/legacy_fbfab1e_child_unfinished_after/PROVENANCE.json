@@ -1,0 +1,75 @@
+{
+  "amendment": {
+    "event_id": "explicit-time-amendment",
+    "expected_timeout_s": 2.0,
+    "new_total_timeout_s": 10.0,
+    "reason": "Finish only the remaining unit",
+    "source_event_id": "original-continue",
+    "source_wait_id": "wait-40c1f7fdd82668f402450f4f6ebaaf43"
+  },
+  "child": {
+    "resume_attempts": 1,
+    "status": "claimed",
+    "version": 2,
+    "wait_id": "wait-time-6a6d29d6f13cceef842c0132f0eb0550"
+  },
+  "entry": {
+    "digest": "4d5d78c17617fa0e738a6ba12896a9fe00185b351ceb46ce4944e01015c37528",
+    "registration_id": "reg-7c2a7f6570944c879a8452d753be0f5e",
+    "wait_id": "wait-40c1f7fdd82668f402450f4f6ebaaf43"
+  },
+  "files": {
+    "calls.jsonl": "3f37e96d86167335fc6c5a3616d537048a276233d7ea457592d0e4acd92a3f23",
+    "coordinator.json": "2905d81bd663885f8c482eb89c6ec01d722656adc514c10dd3df9e845051178e",
+    "coordinator.lock": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "now.txt": "f8fa7cd38a34e44743975383fd121749170cd712558c6152548c268f01865b6f",
+    "progress.jsonl": "f46e8b7870da32f4ad508efb5aaa4f363a6f702d430e87cadf6c970479d0e773",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/12adac54ac6f7140109391b670b3cbcd51f083d8f5ee62ce26857c794ed67d36": "12adac54ac6f7140109391b670b3cbcd51f083d8f5ee62ce26857c794ed67d36",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/24e71a7ee2c000d33147b0d73c36154b27be3c0e03c31ecbfd5a22c8dafb7275": "24e71a7ee2c000d33147b0d73c36154b27be3c0e03c31ecbfd5a22c8dafb7275",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/3851d008a9167c1bdfeea8cb2852510d6281bc58f9a3448bb51f072b536fdc3b": "3851d008a9167c1bdfeea8cb2852510d6281bc58f9a3448bb51f072b536fdc3b",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/491e7654bd996ec12d70b26b5c100c90556adca029b19854ac39cdc79c605557": "491e7654bd996ec12d70b26b5c100c90556adca029b19854ac39cdc79c605557",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/4fce1e8672bf2b74e3226fc1428b992e2a86151d0f46062c9cb9e3ad2d1fda52": "4fce1e8672bf2b74e3226fc1428b992e2a86151d0f46062c9cb9e3ad2d1fda52",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/58c99d68dae55624820e2b5e2a4d8dc1a7f619f42111a358e639f580d7f38c7b": "58c99d68dae55624820e2b5e2a4d8dc1a7f619f42111a358e639f580d7f38c7b",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/77ecc3404796c3710ef95e696d180d717ef4871f6adb551d4dfc6dbf514e4594": "77ecc3404796c3710ef95e696d180d717ef4871f6adb551d4dfc6dbf514e4594",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/91b5780f8fafd3ca6b09eb3fe38ba6ddc03c1af2bede19d7c9af58081e7e9368": "91b5780f8fafd3ca6b09eb3fe38ba6ddc03c1af2bede19d7c9af58081e7e9368",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/9d60baf77200689d9bfba97daf12c6fdba2e9cf293659e32e4b355052523a546": "9d60baf77200689d9bfba97daf12c6fdba2e9cf293659e32e4b355052523a546",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/ab8aeeaae8943838f61eccc0d00507a886ef3a052ef9796e2e3ff6c4e18bc3d8": "ab8aeeaae8943838f61eccc0d00507a886ef3a052ef9796e2e3ff6c4e18bc3d8",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/aca3a3e8fc48a5ef33c353cad0f5b8f9b8a0c178105ed97da49ea42e1f256ce1": "aca3a3e8fc48a5ef33c353cad0f5b8f9b8a0c178105ed97da49ea42e1f256ce1",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/aee3bd9f40e26cb5e22f995a132869c53243f2492c7d84df33259761958f148b": "aee3bd9f40e26cb5e22f995a132869c53243f2492c7d84df33259761958f148b",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/e615156bc26d6e258d3769caf3d42de15c57163519c92d7990f9e4d1c3b20a5b": "e615156bc26d6e258d3769caf3d42de15c57163519c92d7990f9e4d1c3b20a5b",
+    "progress.jsonl.values/e01a51b553a83a5fabd18722d1b7261ee4d08092edf54a9c8e03c1d86b72895b/fa1844c2988ad15ab7b49e0ece09684500fad94df916859fb9a43ff85f5bb477": "fa1844c2988ad15ab7b49e0ece09684500fad94df916859fb9a43ff85f5bb477",
+    "time-case.json": "b8f4b10b5c64d60901a4ef4c7dac339ba307c9530f7b4bd40bc9687ff51f7074",
+    "wait-values/b063575641afb324143382f7b2ba31944b04e00792c567747b7a39ce854f175e/414b99fdf5af731a379c8ced0b41aff671284fdf4791a5ec0956f1acb35ef036": "414b99fdf5af731a379c8ced0b41aff671284fdf4791a5ec0956f1acb35ef036",
+    "wait-values/f918d0b8c30698e2d0bc6191defeaa6d83bd80dbe19993c27f667b16d9c253b4/c94ab947908494f66812492e89e05e519111954e78daecfec6171b3d340fcf1f": "c94ab947908494f66812492e89e05e519111954e78daecfec6171b3d340fcf1f",
+    "wait-values/ffaeb121b7d02283f4b759e5206fb4721c99172caff94803cff1e1c1447b2f28/4d5d78c17617fa0e738a6ba12896a9fe00185b351ceb46ce4944e01015c37528": "4d5d78c17617fa0e738a6ba12896a9fe00185b351ceb46ce4944e01015c37528"
+  },
+  "head": {
+    "content_sha256": "b23fdd8e7442c5eb302f618289d350a6df90ee6f0c97db3097fd95d1b4524cdf",
+    "cursor": {
+      "node_id": "units_wait",
+      "position": "after"
+    },
+    "node_status": "requires_user_input",
+    "owner": "wait-time-6a6d29d6f13cceef842c0132f0eb0550",
+    "schema_version": "compiled-progress-v2",
+    "step_index": 28
+  },
+  "tail": "\"\\\u00e9\ud83d\ude00\u0001\n",
+  "units": {
+    "accepted": [
+      "0",
+      "1"
+    ],
+    "phase": "interrupted"
+  },
+  "writer": {
+    "commit": "fbfab1e048ce2eda55b6d2c392b477ca502aa53d",
+    "engine": "0.12.18",
+    "engine_init_sha256": "ae3357c369841a83c5d6199965e8af2ccdce59df4b41c07bfdee32ba607cb0d8",
+    "generator_sha256": "2ce00b96d06603b2263809bcfc44a93a46652dbb0974d6843cdbb12d9453eb99",
+    "pydantic": "2.13.4",
+    "python": "3.11.17",
+    "tests_sha256": "217711e4ab2d40db673311f14232b4fcf003d469d2e10c4c5385c11d4eb20eb1"
+  }
+}

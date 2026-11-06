@@ -703,7 +703,14 @@ def reentry(journal: Any, head: Any, link: Any, converted: _Converted) -> tuple:
     ``time_recovery.recovery_snapshot`` rule (head-is-the-link's-progress check, re-entry,
     amended total, merged terminal usage), the executor's re-entry (cursor ``before``, the node's
     native round reopened) and the link the child's first row would carry (returned for the
-    adoption row). A child-owned head already carries all of it and is kept verbatim (link None).
+    adoption row). A child-owned head already carries all of it and is kept verbatim (link None),
+    with ONE exception (D1730): the child committed its own pause (``after`` at the suspended node,
+    ``requires_user_input``) and died before registering it. Nothing ever exposed that pause, and
+    its snapshot is sealed to the ADOPTED identity, so the successor must not replay it as
+    committed. The adoption row persists ``before`` once instead: the successor's first delivery
+    re-executes the paused node exactly as an ordinary resume does (its halt verdict cleared), and
+    the pause it then commits carries its own ordinary identity. No time amendment or accounting is
+    reapplied. A later committed boundary of the successor's own rows recovers as usual.
     Any node kind: a completed-after boundary stays committed, and an unfinished human gate asks
     again because the resume boundary suppresses the adopted command's payload
     (``adopted_control``), exactly as for a validated time link."""
@@ -714,7 +721,10 @@ def reentry(journal: Any, head: Any, link: Any, converted: _Converted) -> tuple:
     position = head.data["cursor"]["position"]
     node = snapshot.suspended_node
     if (head.data.get("delivery") or {}).get("wait_id") != link.amendment.source_wait_id:
-        return snapshot, progress, position, None  # child-owned head: its own rows carry the edge
+        # child-owned head: its own rows carry the edge; only its never-registered pause re-enters
+        unexposed_pause = (head.data["cursor"] == {"node_id": node, "position": "after"}
+                           and snapshot.node_status.get(node) == "requires_user_input")
+        return snapshot, progress, "before" if unexposed_pause else position, None
     # Raises NativeProgressError(stale_claim) unless the head IS the link's bound parent progress.
     snapshot = recovery_snapshot(journal, head, snapshot, {"wait_id": snapshot.durable_wait_id}, link)
     if snapshot.reason == "time_exhaustion_reentry":  # executor.resume's re-entry, persisted once

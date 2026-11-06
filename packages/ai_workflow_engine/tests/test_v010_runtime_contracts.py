@@ -903,11 +903,11 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         correction advances companion identity only to 0.7.17; the S1 reference-backed
         result contract (read_output) advances it to 0.7.18; the S2 engine line (pin
         >=0.14.0,<0.15) advances it to 0.7.19; the G1+G2 engine line (pin >=0.15.0,<0.16) advances
-        it to 0.7.20."""
+        it to 0.7.20; the G1 paused-child adoption correction advances it to 0.7.21."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.20", (
+    assert ai_workflow_tools.__version__ == "0.7.21", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )
