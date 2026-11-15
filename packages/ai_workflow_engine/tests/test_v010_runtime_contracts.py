@@ -905,11 +905,13 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         >=0.14.0,<0.15) advances it to 0.7.19; the G1+G2 engine line (pin >=0.15.0,<0.16) advances
         it to 0.7.20; the G1 paused-child adoption correction advances it to 0.7.21,
         and the declared-loop step guard to 0.7.22; the engine-v0.15.2 tag was never built
-        (its annotation failed the release contract), so the fix-forward advances it to 0.7.23."""
+        (its annotation failed the release contract), so the fix-forward advanced it to 0.7.23;
+        the engine-v0.15.3 tagged suite failed two timing fixtures before publication, so the
+        next fix-forward advances it to 0.7.24."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.23", (
+    assert ai_workflow_tools.__version__ == "0.7.24", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )

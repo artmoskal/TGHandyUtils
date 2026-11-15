@@ -1,7 +1,7 @@
 # SlackAzzCovered Engine Adoption Guide
 
-Status: **`engine-v0.15.3` is the release candidate; `engine-v0.15.1` remains the published release.**
-**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; its tag was never built, so 0.15.3 carries it):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
+Status: **`engine-v0.15.4` is the release candidate; `engine-v0.15.1` remains the published release.**
+**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; neither 0.15.2 nor 0.15.3 shipped, so 0.15.4 carries it):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
 Native accepted-work continuation is opt-in; ordinary approvals remain simple. See
 the [explicit terminal-time recovery contract](operations.md#explicit-recovery-after-terminal-run-time-exhaustion)
 before using that separate door. A time amendment does not grant cost or answer an approval.
@@ -19,10 +19,10 @@ OpenAI-compatible provider and adds no compatibility path.
 `engine-v0.11.5` has a confirmed registration-exposure race. Do not start or update the Redis
 adapter against v0.11.5. Implement the v0.11.6 protocol and pass its conformance kit plus product
 transaction tests before enabling live effects.
-Start a new empty observation root when adopting v0.15.3; inspect bundle v3 with
+Start a new empty observation root when adopting v0.15.4; inspect bundle v3 with
 `engine-v0.11.19` and bundle v2 with `engine-v0.11.9`.
 
-`engine-v0.15.3` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.15.4` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's complete-child
 execution breaker when a
 SlackAzz workflow delegates bounded classification or drafting to a registered/declarative child;
@@ -57,14 +57,14 @@ client event
 
 | Package | SlackAzzCovered use |
 |---|---|
-| `ai-workflow-engine==0.15.3` | Workflow/wait runtime with bundle-v4 reading/writing and complete-child ceilings |
-| `ai-workflow-tools==0.7.23` | Companion for provider clients, CLI agents, or tool catalog |
-| `ai-workflow-viewer==0.4.23` | Bundle-v4 diagnostics companion |
+| `ai-workflow-engine==0.15.4` | Workflow/wait runtime with bundle-v4 reading/writing and complete-child ceilings |
+| `ai-workflow-tools==0.7.24` | Companion for provider clients, CLI agents, or tool catalog |
+| `ai-workflow-viewer==0.4.24` | Bundle-v4 diagnostics companion |
 
-> **Candidate matrix:** `engine-v0.15.3` + `ai-workflow-tools==0.7.23` +
-> `ai-workflow-viewer==0.4.23`.
+> **Candidate matrix:** `engine-v0.15.4` + `ai-workflow-tools==0.7.24` +
+> `ai-workflow-viewer==0.4.24`.
 >
-> Do not install this matrix until `engine-v0.15.3` is cut.
+> Do not install this matrix until `engine-v0.15.4` is cut.
 
 
 Verify the complete published directory for the immutable tag and record commit/hash. Never copy
@@ -305,7 +305,7 @@ Follow [`operations.md`](operations.md) for production recovery. File missing me
 
 ## v0.12 Release Contract
 
-`engine-v0.15.3` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.15.4` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.15`, progress `compiled-progress-v3`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` directory, then install the

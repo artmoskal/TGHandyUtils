@@ -1912,11 +1912,64 @@ async def test_agent_capability_truncates_on_step_limit_and_keeps_tool_history()
     assert "step limit exhausted" in result.error
 
 
-async def test_external_process_capability_salvages_timeout_output():
+class _ProcessTimeoutStartsAfterReady:
+    """R1115 test-only gate: stands in for ``external.py``'s ``asyncio`` name. The product's REAL
+    ``wait(timeout=...)`` starts once the fixture's ready event was set by the product's own stdout
+    observer (or the work ended, or a finite 30s test startup allowance passed). Every other
+    attribute is the real module. Without this gate a fixture's readiness raced the real short
+    window (a source-supported readiness race, not a measured stdout timeline)."""
+
+    def __init__(self, ready: asyncio.Event) -> None:
+        self._ready = ready
+
+    def __getattr__(self, name):
+        return getattr(asyncio, name)
+
+    async def wait(self, fs, **kwargs):
+        ready = asyncio.ensure_future(self._ready.wait())
+        try:
+            await asyncio.wait({ready, *fs}, timeout=30.0, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            ready.cancel()
+            await asyncio.gather(ready, return_exceptions=True)
+        return await asyncio.wait(fs, **kwargs)
+
+
+def _start_process_timeout_after(monkeypatch, ready: asyncio.Event) -> None:
+    """Install the readiness gate for one test; ``monkeypatch`` restores the real module."""
+
+    product_module = sys.modules[ExternalProcessCapability.__module__]
+    monkeypatch.setattr(product_module, "asyncio", _ProcessTimeoutStartsAfterReady(ready))
+
+
+async def test_external_process_capability_salvages_timeout_output(monkeypatch):
+    from dataclasses import replace
+
+    started = asyncio.Event()
+
+    class ObservedStartExternalProcess(ExternalProcessCapability):
+        """Attaches the readiness observer AFTER the public runtime observed the plain request
+        payload; the real ``__call__`` still owns spawn, the real 0.2s timer, terminate/grace/reap
+        and the readers."""
+
+        async def __call__(self, context, request):
+            if isinstance(request, dict):
+                request = ExternalProcessRequest(**request)
+            return await super().__call__(
+                context,
+                replace(
+                    request,
+                    stdout_observer=lambda chunk: started.set() if b"started" in chunk else None,
+                ),
+            )
+
+    # The real 0.2s window starts once 'started' was captured; ungated it raced interpreter
+    # startup (tagged 0.15.3 full: partial + timed out, but empty stdout).
+    _start_process_timeout_after(monkeypatch, started)
     registry = CapabilityRegistry()
     registry.register(
         CapabilitySpec(name="external_worker", kind="external"),
-        ExternalProcessCapability(),
+        ObservedStartExternalProcess(),
     )
     runtime = CapabilityRuntime(registry, InMemoryTraceSink())
     goal = WorkflowGoal(workflow_type="external", objective="run worker")
@@ -2020,28 +2073,8 @@ async def test_external_process_timeout_stops_the_owned_descendant_tree(tmp_path
         "print('spawned', flush=True); time.sleep(30)"
     )
     spawned = asyncio.Event()
-
-    class TimeoutStartsAfterSpawn:
-        """R1115: external.py's ``asyncio`` for this test only. The product's REAL
-        ``wait(timeout=0.1)`` starts once its own stdout observer saw the parent report the spawned
-        descendant (or the work ended, or a finite 30s test startup allowance passed). Every other
-        attribute is the real module. Without this gate the fixture's readiness raced the real 0.1s
-        window (a source-supported readiness race, not a measured stdout timeline)."""
-
-        def __getattr__(self, name):
-            return getattr(asyncio, name)
-
-        async def wait(self, fs, **kwargs):
-            ready = asyncio.ensure_future(spawned.wait())
-            try:
-                await asyncio.wait({ready, *fs}, timeout=30.0, return_when=asyncio.FIRST_COMPLETED)
-            finally:
-                ready.cancel()
-                await asyncio.gather(ready, return_exceptions=True)
-            return await asyncio.wait(fs, **kwargs)
-
-    product_module = sys.modules[ExternalProcessCapability.__module__]
-    monkeypatch.setattr(product_module, "asyncio", TimeoutStartsAfterSpawn())
+    # The real 0.1s window starts once the parent reported the spawned descendant.
+    _start_process_timeout_after(monkeypatch, spawned)
 
     result = await ExternalProcessCapability()(
         capability_context_for_goal(
@@ -4339,6 +4372,45 @@ def _child_window_events(result):
     return [e for e in result.trace if (e.decision or "").startswith("child_window:")]
 
 
+def _assert_ancestor_owned_stop(result):
+    """Exact branch truth for an ANCESTOR-owned timeout (the child owner stays out).
+
+    The nested capability's cooperative window is the run's soft remaining less its own reserve
+    (at most 50ms), so which clean ancestor timer settles the run is a scheduling race: PARTIAL
+    when the nested ancestor-window timeout propagated out first, FAILED when the runner's
+    run-level fail-safe fired first (it reports failed even on clean acknowledgement). Each
+    branch must carry its exact owner evidence; any other outcome fails."""
+
+    failsafe = [e for e in result.trace if e.phase == "run:failsafe"]
+    if result.status == "partial":
+        assert not failsafe, f"a partial run carries a run-level fail-safe event: {failsafe}"
+        nested = [
+            e
+            for e in result.trace
+            if e.decision == "partial"
+            and e.metadata.get("timeout_reason") == "execution_window_exceeded"
+        ]
+        assert nested, "a partial run without a nested execution-window timeout"
+        sources = nested[-1].metadata["execution_window"]["limiting_sources"]
+        assert sources and set(sources) <= {"run_limit", "parent_window"}, sources
+    elif result.status == "failed":
+        assert len(failsafe) == 1, f"a failed run must carry exactly one run fail-safe event: {failsafe}"
+        event = failsafe[0]
+        window = event.metadata["graph_failsafe"]
+        assert window["containment_failed"] is False, window
+        expected = (
+            "run exhausted its remaining execution window; graph work was cancelled after "
+            f"{window['work_timeout_s']:g}s and given {window['cancellation_grace_s']:g}s for "
+            "containment"
+        )
+        assert event.decision == "failed" and event.node_status == "failed", event
+        assert event.severity == "error", event
+        assert event.error == expected, event.error
+        assert result.error == expected, result.error
+    else:
+        raise AssertionError(f"an ancestor-owned stop must be partial or failed, got {result.status}")
+
+
 @pytest.mark.parametrize("door", ["capability", "subworkflow"])
 async def test_child_workflow_configured_timeout_bounds_the_child(door):
     """A child with a short configured timeout must be stopped well before an unbounded parent,
@@ -4364,9 +4436,11 @@ async def test_child_workflow_configured_timeout_bounds_the_child(door):
 @pytest.mark.parametrize("door", ["capability", "subworkflow"])
 async def test_child_no_limit_leaves_ownership_with_the_ancestor(door):
     """A child with NO configured timeout stays bounded by the ancestor window, and the child
-    owner does NOT act (canary #4 + Finding-2 differential): no child_window event is emitted, so
-    the door's pre-change status/attribution is preserved exactly. The subworkflow door is
-    unambiguous — before this change only the top-level runner owned the run deadline (failed)."""
+    owner does NOT act (canary #4 + Finding-2 differential): no child_window event is emitted.
+    Which clean ancestor timer settles the run (nested partial vs the runner's failed fail-safe)
+    is a scheduling race inside the 50ms cooperative reserve, so the outcome is asserted as exact
+    branch truth with its owner evidence (the 0.15.4 focused run observed failed on the
+    subworkflow door)."""
     engine = _child_window_engine(door=door, child_timeout_s=None, parent_timeout_s=0.3)
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -4376,22 +4450,23 @@ async def test_child_no_limit_leaves_ownership_with_the_ancestor(door):
     assert not _child_window_events(result), (
         f"[{door}] child-window owner stole ownership of an ancestor-owned timeout"
     )
-    # Measured baseline (verified, not inferred): with the owner staying out, both doors report
-    # the ancestor-owned outcome. The differential that proves this change did not touch the case
-    # is the ABSENCE of a child_window event; the observed status is partial on both doors.
-    assert result.status == "partial", f"[{door}] ancestor-owned outcome changed: {result.status}"
+    # The differential that proves the child owner did not touch the case is the ABSENCE of a
+    # child_window event; the ancestor-owned outcome is exact branch truth.
+    _assert_ancestor_owned_stop(result)
 
 
 async def test_tighter_ancestor_wins_and_child_owner_stays_out():
     """A large child timeout can never widen a tighter run remainder, and because the ancestor is
-    the limiting source the child owner does NOT add a second inner timer (Finding 2)."""
+    the limiting source the child owner does NOT add a second inner timer (Finding 2). The
+    ancestor-owned outcome is exact branch truth (the same 50ms settle race as the no-limit case)."""
     engine = _child_window_engine(door="subworkflow", child_timeout_s=10.0, parent_timeout_s=0.3)
     loop = asyncio.get_running_loop()
     start = loop.time()
     result = await engine.run("parent", {"sleep_s": 3.0})
     elapsed = loop.time() - start
     assert elapsed < 1.5, f"child ran ~{elapsed:.2f}s; a 10s child limit widened the 0.3s ancestor"
-    assert result.status == "partial", f"run-owned outcome changed: {result.status}"
+    assert not _child_window_events(result), "the child owner added a second inner timer"
+    _assert_ancestor_owned_stop(result)
 
 
 @pytest.mark.parametrize("door", ["capability", "subworkflow"])
@@ -4638,8 +4713,9 @@ async def test_child_window_spans_retries_and_is_not_reset_per_attempt():
         raise RuntimeError(f"attempt {calls['n']} rejected")
 
     # 20 x 0.3s = 6s of retry work under a 1s breaker: exhaustion CANNOT be what stops this
-    # run. The wider timing geometry also leaves meaningful separation between the nested
-    # shrinking-window timeout and the outer child deadline under loaded CI.
+    # run. Each nested attempt's window ends at most the 50ms cooperative reserve before the
+    # outer work deadline (~12ms on the final attempt here), so which clean timer settles the
+    # child is a scheduling race, not part of this no-reset contract.
     child = (
         WorkflowBuilder("retry_child")
         .step("flaky", retry=Retry(max_attempts=20))
@@ -4666,16 +4742,15 @@ async def test_child_window_spans_retries_and_is_not_reset_per_attempt():
     assert calls["n"] < 20, "retries exhausted; the breaker never fired, so nothing is proven"
     # The WINDOW stopped it, not retry exhaustion. Note the mechanism: because the child window is
     # PUBLISHED, each nested attempt is bounded by the SHRINKING remainder, so attempts consume one
-    # shared budget and stop early — the child graph then finishes just inside the window (a
-    # `child_window:completed` event with elapsed ~= the work budget). That is the shared-deadline
-    # contract; a per-attempt RESET would instead allow ~20 x 0.12s of work.
+    # shared budget and stop early. That is the shared-deadline contract; a per-attempt RESET
+    # would instead allow ~20 x 0.12s of work.
     assert result.status == "partial", f"the shared window must stop this run, got {result.status}"
-    # TWO-LAYER observation truth, locked exactly:
+    # TWO-LAYER observation truth:
     #  (inner) the nested capability records the real timeout as a PARTIAL node outcome, because
     #          the published window shrinks with each attempt;
-    #  (outer) the child graph then settles INSIDE its own breaker, so the owner records
-    #          child_window:completed — forcing the owner to "partial" would misstate which timer
-    #          fired.
+    #  (outer) the owner records exactly the clean timer that settled the child (branch truth
+    #          below). The deterministic inner-settles-inside proof is
+    #          test_child_window_records_completed_when_nested_timeout_settles_inside.
     inner = [
         e
         for e in result.trace
@@ -4690,17 +4765,78 @@ async def test_child_window_spans_retries_and_is_not_reset_per_attempt():
     events = _child_window_events(result)
     assert events, "the child window did not own this run"
     owner_event = events[-1]
-    assert owner_event.decision == "child_window:completed", (
-        "expected the child graph to settle inside its own breaker while nested work recorded the "
-        f"timeout; got {owner_event.decision}. (Observed once under heavy instrumentation load as "
-        "child_window:partial — if this fails on loaded CI it means the outer timer won the race, "
-        "not that the shared-window contract broke.)"
+    # Exact branch truth: completed when the child graph settled inside its breaker, partial when
+    # the outer timer fired first. A failed/containment or any other owner decision still fails.
+    assert owner_event.decision in ("child_window:completed", "child_window:partial"), (
+        f"the shared window must stop this run cleanly; got {owner_event.decision}"
     )
+    terminal = owner_event.decision.split(":", 1)[1]
+    assert owner_event.metadata["terminal_reason"] == terminal, owner_event.metadata
+    assert owner_event.severity == "info" and owner_event.error is None, owner_event
+    assert owner_event.metadata["graph_failsafe_containment_failed"] is False, owner_event.metadata
+    if terminal == "completed":
+        assert owner_event.metadata["message"] is None, owner_event.metadata
+    else:
+        assert owner_event.metadata["message"] == (
+            "child workflow 'retry_child' exhausted its execution window; work was cancelled "
+            "after 0.95s and given 0.05s for containment"
+        ), owner_event.metadata
     assert owner_event.metadata["limiting_source"] == ["capability_limit"]
     assert owner_event.metadata["elapsed_s"] <= owner_event.metadata["effective_hard_s"] + 0.25, (
         f"child ran past its own window: {owner_event.metadata}"
     )
     assert elapsed < 2.0, f"child ran ~{elapsed:.2f}s; retries appear to reset the window per attempt"
+
+
+async def test_child_window_records_completed_when_nested_timeout_settles_inside():
+    """Two-layer observation truth with real separation: the nested capability's OWN limit
+    expires (a PARTIAL node outcome) far inside the child window, the child graph then settles
+    normally, and the owner records ``child_window:completed``, never ``partial`` for a timer
+    that did not fire. The outer-expiry ``partial`` branch is owned by
+    ``test_child_workflow_configured_timeout_bounds_the_child``.
+    """
+
+    async def _slow(ctx, payload):
+        await asyncio.sleep(3.0)
+        return {"unreachable": True}
+
+    child = (
+        WorkflowBuilder("inner_timeout_child")
+        .step("slow")
+        .with_limits(RuntimeLimits(timeout_s=2.0))
+        .build()
+    )
+    engine = (
+        WorkflowEngineBuilder()
+        .register_capability("slow", _slow, kind="deterministic", timeout_s=0.1)
+        .register_workflow(child)
+        .build()
+    )
+    parent = WorkflowBuilder("parent").subworkflow("run_child", workflow=child).build()
+    engine.register_workflow(
+        parent, profile=WorkflowProfile(workflow_type="parent", safety=SafetyPolicy(allowed_side_effects=[]))
+    )
+    result = await engine.run("parent", {})
+
+    inner = [
+        e
+        for e in result.trace
+        if e.node == "slow"
+        and e.decision == "partial"
+        and e.metadata.get("timeout_reason") == "execution_window_exceeded"
+    ]
+    assert inner, "the nested capability recorded no timeout of its own limit"
+    assert inner[-1].metadata["execution_window"]["limiting_sources"] == ["capability_limit"]
+    events = _child_window_events(result)
+    assert events, "the child window did not own this run"
+    owner_event = events[-1]
+    assert owner_event.decision == "child_window:completed", owner_event.metadata
+    assert owner_event.metadata["terminal_reason"] == "completed"
+    assert owner_event.metadata["message"] is None
+    assert owner_event.metadata["configured_timeout_s"] == 2.0
+    assert owner_event.metadata["effective_hard_s"] == 2.0
+    assert owner_event.metadata["limiting_source"] == ["capability_limit"]
+    assert owner_event.metadata["graph_failsafe_containment_failed"] is False
 
 
 async def test_child_window_reaps_process_backed_descendant(tmp_path):
