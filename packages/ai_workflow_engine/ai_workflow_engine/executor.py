@@ -69,7 +69,7 @@ from ai_workflow_engine.run_values import (
 from ai_workflow_engine import run_state
 from ai_workflow_engine.suspension import SuspensionCoordinator
 from ai_workflow_engine.wait_contract import WaitHandle
-from ai_workflow_engine.workflow import WorkflowDefinition, WorkflowNode
+from ai_workflow_engine.workflow import WorkflowDefinition, WorkflowNode, declared_step_bound
 
 class WorkflowState(TypedDict, total=False):
     """LangGraph state schema. Every key is declared so LangGraph propagates it across nodes
@@ -971,6 +971,10 @@ class WorkflowExecutor:
 
     # ---------------------------------------------------------------- bounds
     def _recursion_limit(self, definition: WorkflowDefinition, context: CapabilityContext) -> int:
+        """ONE graph step guard for run, child and resume. The definition's own declared finite
+        budgets bound its steps; the shape-only value stays the floor, and stays alone while a
+        cycle no counter bounds remains, so a truly unbounded loop still trips this guard."""
         limits = context.limits
         loops = (limits.max_retries + limits.max_retrace + 1) if limits else 1
-        return 25 + len(definition.nodes) * (2 + loops)
+        shape = len(definition.nodes) * (2 + loops)
+        return 25 + max(shape, declared_step_bound(definition, limits) or 0)

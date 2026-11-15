@@ -47,6 +47,10 @@ from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
 pytestmark = pytest.mark.unit
 _NOW = datetime(2026, 10, 16, 12, tzinfo=timezone.utc)
+# R1115 D1642: finite allowance for ORDINARY fixture child processes (an operational margin of 4x the
+# old 30s bound, not a measured requirement or a product limit). Intentional short teardown/readiness
+# waits and explicit larger bounds keep their own values.
+_CHILD_TIMEOUT_S = 120.0
 
 
 @pytest.mark.asyncio
@@ -716,7 +720,8 @@ print('MEMORY=' + json.dumps(asyncio.run(fixture._memory_composed_cost(
 async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wait=False,
                                crash=None, observation=False, state_bytes=0, state_tail="",
                                timed_cost_fixture=False, amend_initial_policy=False, state_in="request",
-                               units=("a", "b", "c"), adapter="file", max_parallel=1, door=False):
+                               units=("a", "b", "c"), adapter="file", max_parallel=1, door=False, spin=0,
+                               slow_setup=False):
     """Real contained graph expiry, AFTER/rejected cursor, then only unfinished work.
 
     The injected session clock consumes the total after the second acceptance.
@@ -725,10 +730,23 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
     ``door`` declares the G1 ``child_unfinished_after`` generator's wait door (same nodes, same
     order): unaccepted work interrupts and routes to ONE wait whose answer loops back to ``units``;
     ``case.technical`` names units whose NEXT call fails output-free.
+    ``spin`` (R1114) declares, after the fanout, a bounded loop ``spin`` -> ``spin_gate``
+    {again: spin, finish: done} with ``spin`` gated traversals and a declared escape, so the
+    unfinished work a Continue runs can outgrow the old shape-only graph guard.
+    ``slow_setup`` (R1115) spends REAL time in the a/b handlers against this graph invocation's
+    observed real fuse deadline: a until one second before it, b across it, each call under its
+    own 1.5s capability window. It reproduces slow-host preparation racing the real graph fuse.
+    Every positive REAL graph work fuse below ``_SETUP_REAL_WORK_FLOOR_S`` is raised to it (R1115),
+    so preparation cannot preempt the injected exhaustion; logical time, cancellation grace and
+    None/exhausted/longer windows are unchanged, and ``fuses`` keeps each ORIGINAL window.
     """
+    assert not (door and spin), "door and spin are separate shapes"
+    from dataclasses import replace
+    from ai_workflow_engine.engine import runner as graph_runner
     from ai_workflow_engine.node_replay import NodeReplayRuntime
     from ai_workflow_engine.run_session import WorkflowRunSession
     from types import SimpleNamespace
+    import time
 
     # Cost fixtures must reach the same committed cursor before the real wall
     # failsafe fires. Large Unicode serialization can consume the ordinary 2s
@@ -761,6 +779,17 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
         return held
 
     monkeypatch.setattr(NodeReplayRuntime, "wrap", pause_after_committed_node)
+    derive_window = graph_runner.derive_graph_failsafe_window
+    fuses = []  # (monotonic at derivation, window) for every graph invocation this case runs
+
+    def observed_window(*args, **kwargs):
+        window = derive_window(*args, **kwargs)
+        fuses.append((time.monotonic(), window))
+        if window is not None and window.work_timeout_s is not None and 0 < window.work_timeout_s < _SETUP_REAL_WORK_FLOOR_S:
+            return replace(window, work_timeout_s=_SETUP_REAL_WORK_FLOOR_S)
+        return window
+
+    monkeypatch.setattr(graph_runner, "derive_graph_failsafe_window", observed_window)
 
     async def admission(context, payload):
         if (stopping[0] and stop_node[0] == "followup" and isinstance(payload, dict) and payload.get("complete")):
@@ -786,6 +815,11 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
             provider=context.model_profile.provider, model=context.model_profile.model, operation="chat", node="units",
             estimated_usd=0.01, event_id=f"usage-{payload}",
         ))
+        if slow_setup and stopping[0] and payload in (units[0], units[stop_index[0]]):
+            derived_at, window = fuses[-1]  # this graph invocation's real fuse
+            deadline = derived_at + window.work_timeout_s
+            target = deadline - 1.0 if payload == units[0] else deadline + 0.3
+            await asyncio.sleep(min(1.2, max(0.0, target - time.monotonic())))
         return {"id": payload, "run_id": context.run_context.workflow_id}
 
     async def accept(_context, payload):
@@ -820,6 +854,14 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
 
     async def units_pause(context, _payload):  # the door's own gate: a wait receives the LIST output
         return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={})
+
+    async def spin_step(_context, payload):  # async: a finite run window refuses sync handlers
+        calls["spin"] += 1
+        _log(tmp_path, "spin")
+        return payload
+
+    async def spin_gate(_context, _payload):
+        return "again"
 
     from ai_workflow_engine import InMemoryWaitCoordinator
 
@@ -865,6 +907,8 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
             builder.with_observation(ObservationConfig(enabled=True, bundle_dir=str(tmp_path / "observation")))
         deciders = ({"units_route": units_route, "units_continue": units_continue, "units_pause": units_pause}
                     if door else {})
+        if spin:
+            deciders = {"spin": spin_step, "spin_gate": spin_gate}
         for name, handler in {"admission": admission, "prepare": prepare, "collect": collect,
                               "accept": accept, "done": done, "finish": finish, "expired": expired, **deciders}.items():
             builder.register_capability_spec(CapabilitySpec(
@@ -881,6 +925,10 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
             workflow.wait("units_wait", capability="units_pause", wait_policy=DurableWaitPolicy(timeout_s=600),
                           timeout_to="expired")
             workflow.branch("units_continue", {"continue": "units"}, decider="units_continue", bounds={"continue": 3})
+        if spin:
+            workflow.step("spin")
+            workflow.branch("spin_gate", {"again": "spin", "finish": "done"}, decider="spin_gate",
+                            bounds={"again": spin}, exhausted={"again": "finish"})
         workflow.step("done", input_key="units")
         if later_wait:
             workflow.wait("followup", capability="admission", wait_policy=DurableWaitPolicy(timeout_s=600),
@@ -936,6 +984,24 @@ async def _time_exhausted_case(tmp_path, monkeypatch, *, prepared=True, later_wa
                            event=event, failed=failed, record_before=record_before, saved=saved, snapshot=snapshot)
 
 
+# R1115: the finite REAL graph-fuse floor of _time_exhausted_case — an agent-chosen fixture allowance,
+# not a product limit: 4x the old 1.5s work fuse and at least 3x the largest observed setup need.
+_SETUP_REAL_WORK_FLOOR_S = 6.0
+
+
+@pytest.mark.asyncio
+async def test_time_exhausted_setup_survives_slow_real_preparation(tmp_path, monkeypatch):
+    """R1115: slow real preparation must not let the real graph fuse preempt the injected
+    exhaustion. The helper's own oracle (three pre-calls, handler counts, contained failsafe,
+    accepted prefix and rejected cursor) must hold; the logical window stays 2.0s."""
+    case = await _time_exhausted_case(tmp_path, monkeypatch, slow_setup=True)
+    proof = next(item for item in case.failed.run_result.trace if item.phase == "run:failsafe")
+    failsafe = proof.metadata["graph_failsafe"]
+    assert failsafe["containment_failed"] is False
+    assert failsafe["work_timeout_s"] == 6.0 and failsafe["cancellation_grace_s"] == 0.5
+    assert case.snapshot.active_elapsed_s == case.snapshot.run_timeout_s == 2.0
+
+
 @pytest.mark.asyncio
 async def test_recovery_policy_time_child_inherits_effective_limit_with_own_history(tmp_path, monkeypatch):
     case = await _time_exhausted_case(tmp_path, monkeypatch, amend_initial_policy=True)
@@ -955,7 +1021,7 @@ async def test_recovery_policy_existing_time_child_without_any_exposed_handle(tm
     case = await _time_exhausted_case(tmp_path, monkeypatch)
     for attempt in (1, 2):
         lost = subprocess.run(_time_recovery_child(tmp_path, crash="claim"),
-                              capture_output=True, text=True, timeout=30)
+                              capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
         assert lost.returncode == 63, lost.stdout + lost.stderr
         (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=301 * attempt)).isoformat())
     # Application state contains only its exact time command, not an internal handle.
@@ -997,7 +1063,7 @@ async def test_recovery_policy_existing_time_child_without_any_exposed_handle(tm
 async def test_recovery_policy_time_target_refuses_without_creating_or_claiming(tmp_path, monkeypatch, fault):
     case = await _time_exhausted_case(tmp_path, monkeypatch)
     if fault != "missing-child":
-        lost = subprocess.run(_time_recovery_child(tmp_path, crash="claim"), capture_output=True, text=True, timeout=30)
+        lost = subprocess.run(_time_recovery_child(tmp_path, crash="claim"), capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
         assert lost.returncode == 63, lost.stdout + lost.stderr
         (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=301)).isoformat())
     before = {str(p.relative_to(tmp_path)): p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
@@ -1455,7 +1521,7 @@ async def main():
 asyncio.run(main())
 '''
     result = subprocess.run([sys.executable, "-c", script, str(wheel), str(Path(__file__).resolve()),
-        str(root), mode, __name__], capture_output=True, text=True, timeout=45)
+        str(root), mode, __name__], capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert result.returncode == 0, result.stdout + result.stderr
     return json.loads(next(line.removeprefix("DIFFERENTIAL=") for line in result.stdout.splitlines()
                            if line.startswith("DIFFERENTIAL=")))
@@ -1805,7 +1871,7 @@ async def main():
 asyncio.run(main())
 '''
     old = subprocess.run([sys.executable, "-c", script, str(wheel), str(tmp_path), finished.wait_id,
-                          neighbor.wait_handle.wait_id], capture_output=True, text=True, timeout=30)
+                          neighbor.wait_handle.wait_id], capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert old.returncode == 0, old.stdout + old.stderr
     assert "OLD_READER_REFUSED_SUCCESSOR_AND_NEIGHBOR" in old.stdout
     assert before == {name: (tmp_path / name).read_bytes() for name in before}
@@ -1821,18 +1887,160 @@ asyncio.run(main())
 @pytest.mark.parametrize("crash,expected", [("registration", 61), ("accepted-third", 62)])
 async def test_time_exhausted_public_command_recovers_real_process_loss(tmp_path, monkeypatch, crash, expected):
     await _time_exhausted_case(tmp_path, monkeypatch)
-    stopped = subprocess.run(_time_recovery_child(tmp_path, crash=crash), capture_output=True, text=True, timeout=30)
+    stopped = subprocess.run(_time_recovery_child(tmp_path, crash=crash), capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert stopped.returncode == expected, stopped.stdout + stopped.stderr
     (tmp_path / "now.txt").write_text((_NOW + timedelta(seconds=301)).isoformat())
-    recovered = subprocess.run(_time_recovery_child(tmp_path), capture_output=True, text=True, timeout=30)
+    recovered = subprocess.run(_time_recovery_child(tmp_path), capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     result = json.loads(recovered.stdout.splitlines()[-1])
     assert result["status"] == "completed" and result["output"]["complete"]
-    cold = subprocess.run(_time_recovery_child(tmp_path), capture_output=True, text=True, timeout=30)
+    cold = subprocess.run(_time_recovery_child(tmp_path), capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert cold.returncode == 0, cold.stdout + cold.stderr
     duplicate = json.loads(cold.stdout.splitlines()[-1])
     assert duplicate["kind"] == "duplicate" and duplicate["result_sha"] == result["result_sha"]
     assert Counter(row["stage"] for row in _calls(tmp_path)) == Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "done": 1})
+
+
+# ======================================================================================
+# R1114 T6: a declared bounded loop outgrows the old shape-only graph guard ACROSS a real
+# cold OS-process/store reopening, through both continuation doors (Continue, delivery).
+# ======================================================================================
+
+# Continue runs units + 41 spin + 41 spin_gate + done = 84 graph steps > 25 + 7 * 5 = 60 today.
+_SPIN = 40
+
+
+@pytest.mark.asyncio
+async def test_cold_continue_runs_a_declared_loop_past_the_old_guard_without_replay(tmp_path, monkeypatch):
+    """R1114 T6 (time-exhausted Continue): the paused run's unfinished work includes a declared
+    40-traversal loop. A cold OS process reopens the store and continues to the declared escape
+    without replaying accepted units; a second cold Continue is a pure duplicate."""
+    # The existing timed-cost window (30s, amended to 120s) keeps 84 checkpointed steps clear of
+    # the REAL wall failsafe on a slow host. It also makes the in-process preparation wait out
+    # that real ~30s window (about 28s observed) instead of ~1.5s with the default 2s window.
+    shape = {"spin": _SPIN, "timed_cost_fixture": True}
+    await _time_exhausted_case(tmp_path, monkeypatch, **shape)
+    command = _time_recovery_child(tmp_path, options={"case": shape})
+    cold = subprocess.run(command, capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
+    assert cold.returncode == 0, cold.stdout + cold.stderr
+    result = json.loads(cold.stdout.splitlines()[-1])
+    assert result["status"] == "completed", result
+    assert result["output"]["complete"] and result["pid"] != os.getpid()
+    expected = Counter({"prepare": 1, "a": 1, "b": 1, "c": 1, "spin": _SPIN + 1, "done": 1})
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == expected
+
+    again = subprocess.run(command, capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
+    assert again.returncode == 0, again.stdout + again.stderr
+    duplicate = json.loads(again.stdout.splitlines()[-1])
+    assert duplicate["kind"] == "duplicate" and duplicate["result_sha"] == result["result_sha"]
+    assert Counter(row["stage"] for row in _calls(tmp_path)) == expected
+
+
+# After the cold delivery: door + 56 draft + 56 gate + finish = 114 graph steps > 25 + 4 * 5 = 45.
+_LOOP_ROUNDS, _LOOP_PAUSE = 60, 5
+
+
+def _bounded_door_loop_process(root, phase):
+    """ONE cold OS process over the reopened file store (R1114 T6, durable delivery):
+    draft -> gate {again: draft (60, escape done), pause: door (1), done: finish}, and the
+    durable door's answer loops back to draft. The guard reads the persisted effect log, so
+    every process decides the same way: pause once after 5 gated rounds, otherwise again."""
+    program = r'''
+import asyncio, json, sys
+from datetime import datetime, timezone
+from pathlib import Path
+from pydantic import BaseModel
+from ai_workflow_engine import (
+    DurableWaitPolicy, FileWaitCoordinator, JsonlCheckpointStore, WaitEvent, WaitHandle,
+    WorkflowBuilder, WorkflowEngineBuilder, WorkflowGoal,
+)
+from ai_workflow_engine.workflow import Transition, WorkflowDefinition
+root, phase, rounds, pause_after = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+now = lambda: datetime(2026, 11, 14, 12, tzinfo=timezone.utc)
+coordinator = FileWaitCoordinator(root, clock=now)
+builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
+def effects():
+    path = root / "effects.jsonl"
+    return [json.loads(row) for row in path.read_text().splitlines()] if path.exists() else []
+def record(name):
+    with (root / "effects.jsonl").open("a") as output:
+        output.write(json.dumps(name) + "\n")
+class Gate(BaseModel):
+    status: str
+def draft(context, payload):
+    record("draft")
+    return {"draft": effects().count("draft")}
+def door(context, payload):
+    record("door")
+    return Gate(status="answered" if context.metadata.get("resume_event") else "pending")
+def gate(payload):
+    seen = effects()
+    return "pause" if seen.count("draft") == pause_after + 1 and "door" not in seen else "again"
+def finish(context, payload):
+    record("finish")
+    return {"finished": True}
+builder.register_capability("draft", draft, kind="deterministic")
+builder.register_capability("door", door, kind="human")
+builder.register_capability("finish", finish, kind="deterministic")
+builder.register_guard("gate", gate)
+built = (WorkflowBuilder("bounded-door-loop").step("draft")
+    .branch("gate", {"again": "draft", "pause": "door", "done": "finish"},
+            bounds={"again": rounds, "pause": 1}, exhausted={"again": "done"})
+    .wait("door", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="finish")
+    .step("finish").build())
+raw = built.model_dump()  # the builder cannot declare a back edge: the answer re-enters at draft
+raw["transitions"].append(Transition(source="door", target="draft").model_dump())
+definition = WorkflowDefinition.model_validate(raw)
+assert definition.validate_graph() == [], definition.validate_graph()
+builder.register_workflow(definition)
+engine = builder.build()
+async def main():
+    if phase in {"deliver", "duplicate"}:
+        handle = WaitHandle.model_validate_json((root / "handle.json").read_text())
+        outcome = await engine.deliver_wait_event(
+            handle, WaitEvent(kind="signal", event_id="door-answer", payload={"continue": True}))
+        data = json.loads(outcome.model_dump_json())
+        if getattr(outcome, "run_result", None) is not None:
+            data["run_result"] = outcome.run_result.export_full()
+        print(json.dumps(data))
+        return
+    result = await engine.run("bounded-door-loop", {"seed": 1}, goal=WorkflowGoal(
+        goal_id="bounded-door-loop", workflow_type="bounded-door-loop",
+        objective="pause once inside a declared bounded loop", metadata={"run_id": root.name}))
+    if result.wait_handle is not None:
+        (root / "handle.json").write_text(result.wait_handle.model_dump_json())
+    print(json.dumps({"status": result.status, "error": result.error}))
+asyncio.run(main())
+'''
+    return subprocess.run([sys.executable, "-c", program, str(root), phase, str(_LOOP_ROUNDS), str(_LOOP_PAUSE)],
+                          capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
+
+
+def test_cold_delivery_resumes_a_declared_loop_past_the_old_guard_with_consumed_counts(tmp_path):
+    """R1114 T6 (durable delivery): 5 gated rounds run, then the door pauses. A cold process
+    reopens the store and delivers: the restored count keeps the declared total at 60 (not
+    5 + 60) while the remaining work alone outgrows the old guard; a duplicate replays nothing."""
+    started = _bounded_door_loop_process(tmp_path, "run")
+    assert started.returncode == 0, started.stdout + started.stderr
+    assert json.loads(started.stdout.splitlines()[-1])["status"] == "requires_user_input"
+    handle = WaitHandle.model_validate_json((tmp_path / "handle.json").read_text())
+    journal = CompiledProgressJournal(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+    _saved, snapshot = journal.load_snapshot(handle.run_id)
+    assert snapshot.transition_counts == {"gate|again": _LOOP_PAUSE, "gate|pause": 1}
+
+    delivered = _bounded_door_loop_process(tmp_path, "deliver")
+    assert delivered.returncode == 0, delivered.stdout + delivered.stderr
+    outcome = json.loads(delivered.stdout.splitlines()[-1])
+    assert outcome["kind"] == "executed", outcome
+    assert outcome["run_result"]["status"] == "completed", outcome["run_result"].get("error")
+
+    duplicate = _bounded_door_loop_process(tmp_path, "duplicate")
+    assert duplicate.returncode == 0, duplicate.stdout + duplicate.stderr
+    assert json.loads(duplicate.stdout.splitlines()[-1])["kind"] in {"duplicate", "terminal"}
+    effects = [json.loads(row) for row in (tmp_path / "effects.jsonl").read_text().splitlines()]
+    # 1 + 5 gated rounds before the pause, 1 after the answer, then the remaining 55 of 60.
+    assert Counter(effects) == {"draft": _LOOP_ROUNDS + 2, "door": 2, "finish": 1}
 
 
 # ======================================================================================
@@ -2433,7 +2641,7 @@ async def test_g1_adopted_child_paused_door_asks_again_then_finishes_unfinished_
     # ORIGINAL pair and receives the SAME engine-issued receipt; nothing runs.
     case_options = {"door": True, "state_bytes": 8, "state_tail": _G1_WRITERS[writer]["tail"] or ""}
     lost = subprocess.run(_time_recovery_child(root, options={"case": case_options, "operation": "adopt", "pair": pair}),
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert lost.returncode == 0, lost.stdout[-4000:] + lost.stderr[-8000:]
     retried = json.loads(lost.stdout.splitlines()[-1])
     assert retried["receipt"] == receipt.model_dump(mode="json") and retried["pid"] != os.getpid(), retried
@@ -2461,7 +2669,7 @@ async def test_g1_adopted_child_paused_door_asks_again_then_finishes_unfinished_
     # nothing shared with this one but the store files); fixture-only exact consent.
     cold = dict(options={"case": case_options, "build": {"max_estimated_usd": 1.0},
                          "acknowledge": strict.accounting_uncertainty.model_dump(mode="json")})
-    run = subprocess.run(_time_recovery_child(root, **cold), capture_output=True, text=True, timeout=60)
+    run = subprocess.run(_time_recovery_child(root, **cold), capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-8000:]
     waiting = json.loads(run.stdout.splitlines()[-1])
     asked = native()
@@ -2473,7 +2681,7 @@ async def test_g1_adopted_child_paused_door_asks_again_then_finishes_unfinished_
     assert waiting["invoked"] == ["units_pause"] and waiting["calls"] == {} and waiting["pid"] != os.getpid(), waiting
     assert asked["cursor"] == {"node_id": "units_wait", "position": "after"}, asked
     assert asked["sealed"] == door.wait_id and asked["owner"] == receipt.target.wait_id, asked
-    again_run = subprocess.run(_time_recovery_child(root, **cold), capture_output=True, text=True, timeout=60)
+    again_run = subprocess.run(_time_recovery_child(root, **cold), capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert again_run.returncode == 0, again_run.stdout[-4000:] + again_run.stderr[-8000:]
     repeated = json.loads(again_run.stdout.splitlines()[-1])
     assert repeated["kind"] == "duplicate" and repeated["invoked"] == [] and repeated["calls"] == {}, repeated
@@ -3292,7 +3500,7 @@ async def test_time_exhausted_distinct_process_same_command_has_one_execution_wi
                 for _ in range(2)]
     results = []
     for child in children:
-        output, error = child.communicate(timeout=30)
+        output, error = child.communicate(timeout=_CHILD_TIMEOUT_S)
         assert child.returncode == 0, output + error
         results.append(json.loads(output.splitlines()[-1]))
     assert sum(item["kind"] == "executed" for item in results) == 1, results
@@ -4061,7 +4269,7 @@ async def _phase(root, phase, fanout, model="fixture-v1", effort="max", provider
         (root / "handle.json").write_text(result.wait_handle.model_dump_json())
 
 
-def _invoke_phase(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture", timeout=30):
+def _invoke_phase(root, phase, *, fanout=False, model="fixture-v1", effort="max", provider="deterministic-fixture", timeout=_CHILD_TIMEOUT_S):
     return subprocess.run(
         [sys.executable, str(Path(__file__).resolve()), str(root), phase, str(int(fanout)), model, effort, provider],
         capture_output=True, text=True, timeout=timeout,
@@ -4800,7 +5008,7 @@ def test_two_fresh_process_continue_deliveries_have_one_execution_owner(tmp_path
     ]
     processes = [subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for command in commands]
     for process in processes:
-        stdout, stderr = process.communicate(timeout=30)
+        stdout, stderr = process.communicate(timeout=_CHILD_TIMEOUT_S)
         assert process.returncode == 0, stdout + stderr
     results = [json.loads((tmp_path / (phase + ".json")).read_text()) for phase in ("continue-one", "continue-two")]
     assert sorted(result["status"] for result in results) == ["completed", "refused"]
@@ -5459,7 +5667,6 @@ def test_uncertainty_acknowledgement_does_not_authorize_future_loss_or_default_r
     ({"max_estimated_usd": 0.025}, {}),
     ({"max_text_calls": 3, "max_estimated_usd": 0.10}, {}),
     ({"max_worker_calls": 3, "max_estimated_usd": 0.10}, {"worker_kind": True}),
-    ({"timeout_s": 0.2}, {"scalar_delays": {"B": 0.4}}),
 ])
 def test_uncertainty_acknowledgement_keeps_original_known_ceilings(tmp_path, limits, options):
     uncertainty = _lost_capped_run(tmp_path, limits=limits,
@@ -5471,6 +5678,47 @@ def test_uncertainty_acknowledgement_keeps_original_known_ceilings(tmp_path, lim
         assert result["usage"]["worker_call_count"] == limits["max_worker_calls"]
     assert not (tmp_path / "publication.json").exists()
     assert Counter(v["stage"] for v in _calls(tmp_path))["A"] == 1
+
+
+@pytest.mark.parametrize("declared", [3.0, 100.0])
+def test_uncertainty_acknowledgement_keeps_original_known_time_ceiling(tmp_path, declared):
+    """R1114 (replaces the 0.2 s case, which a slow host could stop before the real crash): the
+    run declares its time ceiling, crashes for real at B, and an acknowledged continuation asks
+    for 100 s while B needs 6 s. Declared 3 s must stop on actual expiry evidence (B's invocation
+    window or the graph failsafe), contained, with A once and nothing published; the otherwise
+    identical declared-100 control must complete and publish, so the oracle tells the inherited
+    ceiling from a lifted one. Fixture values, not product caps; no clock is injected."""
+    (tmp_path / "scenario.json").write_text(json.dumps({
+        "admission": True, "usage": True, "limits": {"timeout_s": declared},
+        "scalar_delays": {"B": 6.0}, "phase_limits": {"continue-ack": {"timeout_s": 100}},
+    }))
+    _run_phase(tmp_path, "admit")
+    crashed = _invoke_phase(tmp_path, "crash")
+    crash_json = tmp_path / "crash.json"
+    assert crashed.returncode == 37, (crashed.returncode, crashed.stdout, crashed.stderr,
+                                      crash_json.read_text() if crash_json.exists() else None)
+    (tmp_path / "now.txt").write_text((_NOW + timedelta(hours=4)).isoformat())
+    uncertainty = _run_phase(tmp_path, "continue")["delivery"]["accounting_uncertainty"]
+    (tmp_path / "acknowledgement.json").write_text(json.dumps(uncertainty))
+    result = _run_phase(tmp_path, "continue-ack")
+    assert Counter(v["stage"] for v in _calls(tmp_path))["A"] == 1
+    if declared == 100.0:
+        assert result["status"] == "completed", result
+        assert result["output"] == json.loads((tmp_path / "publication.json").read_text())
+        return
+    assert result["status"] == "failed", result
+    trace = result["trace"]
+    invocation_expiry = [
+        event for event in trace
+        if (event.get("metadata") or {}).get("timeout_reason") == "execution_window_exceeded"
+        and "execution window" in (event.get("error") or "")
+    ]
+    graph_expiry = [event for event in trace if event.get("phase") == "run:failsafe"]
+    assert invocation_expiry or graph_expiry, result
+    assert not [event for event in trace
+                if (event.get("metadata") or {}).get("timeout_reason") == "cancellation_containment_failed"], result
+    assert all(event["metadata"]["graph_failsafe"]["containment_failed"] is False for event in graph_expiry), result
+    assert not (tmp_path / "publication.json").exists()
 
 
 def test_uncertainty_acknowledgement_does_not_cover_new_unknown_inside_current_execution(tmp_path):
@@ -5519,7 +5767,7 @@ def test_resume_configuration_cannot_raise_persisted_numeric_caps(tmp_path, limi
 
 def test_persisted_and_current_timeout_intersect_without_counting_suspended_hours(tmp_path):
     (tmp_path / "scenario.json").write_text(json.dumps({
-        "limits": {"timeout_s": 10.0}, "phase_limits": {"continue": {"timeout_s": 2.0}},
+        "limits": {"timeout_s": 10.0}, "phase_limits": {"continue": {"timeout_s": 8.0}},
     }))
     stopped = _run_phase(tmp_path, "start", fanout=True)
     assert stopped["status"] == "requires_user_input"
@@ -5529,7 +5777,7 @@ def test_persisted_and_current_timeout_intersect_without_counting_suspended_hour
     from ai_workflow_engine import MachineSnapshot
     latest = _progress(tmp_path, stopped["wait_handle"]["run_id"])
     snapshot = MachineSnapshot.model_validate_json(latest.data["snapshot_json"])
-    assert snapshot.run_timeout_s == 2.0 and snapshot.active_elapsed_s < 2.0
+    assert snapshot.run_timeout_s == 8.0 and snapshot.active_elapsed_s < 8.0
 
 
 async def test_file_coordinator_health_reports_corrupt_record_and_read_refuses_it(tmp_path):
@@ -5620,7 +5868,7 @@ asyncio.run(main())
     def phase(name, historical):
         adapter_path = historical_adapter if historical or version == "0.12.4" else Path(file_waits.__file__)
         run = subprocess.run([sys.executable, "-c", script, str(wheel) if historical else "",
-            str(adapter_path), str(tmp_path), name], capture_output=True, text=True, timeout=30)
+            str(adapter_path), str(tmp_path), name], capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
         assert run.returncode == 0, run.stdout + run.stderr
         return json.loads(run.stdout.splitlines()[-1])
 
@@ -5714,7 +5962,7 @@ asyncio.run(main())
 '''
     return subprocess.run(
         [sys.executable, "-c", program, str(root), phase, str(int(observation))],
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S,
     )
 
 
@@ -5920,7 +6168,7 @@ def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_pa
         return subprocess.run(
             [sys.executable, "-c", _DELIVERY_OUTCOME_LOSS_PROGRAM, str(tmp_path), name,
              str(int(chained)), str(int(native))],
-            capture_output=True, text=True, timeout=30,
+            capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S,
         )
 
     crashed = phase("crash")
@@ -5946,7 +6194,7 @@ def test_fresh_process_recovers_committed_delivery_after_caller_save_loss(tmp_pa
 def test_real_process_loss_on_each_side_of_atomic_outcome_commit(tmp_path, boundary, code, chained):
     def phase(name):
         return subprocess.run([sys.executable, "-c", _DELIVERY_OUTCOME_LOSS_PROGRAM,
-            str(tmp_path), name, str(int(chained)), "1"], capture_output=True, text=True, timeout=30)
+            str(tmp_path), name, str(int(chained)), "1"], capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
 
     crashed = phase(f"crash-{boundary}-terminal")
     assert crashed.returncode == code, crashed.stdout + crashed.stderr
@@ -5987,7 +6235,7 @@ def test_real_process_loss_on_each_side_of_atomic_outcome_commit(tmp_path, bound
 def test_public_recovery_of_missing_committed_body_refuses_without_effect_replay(tmp_path):
     def phase(name):
         return subprocess.run([sys.executable, "-c", _DELIVERY_OUTCOME_LOSS_PROGRAM,
-            str(tmp_path), name, "0", "1"], capture_output=True, text=True, timeout=30)
+            str(tmp_path), name, "0", "1"], capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
 
     assert phase("crash").returncode == 47
     control = tmp_path / "waits" / "coordinator.json"
@@ -6381,7 +6629,7 @@ async def main():
     print("cold written-byte digest exact")
 asyncio.run(main())
 ''', str(tmp_path / "waits"), _NOW.isoformat(), record.wait_id, receipt.registration_id,
-        event.model_dump_json(), expected], capture_output=True, text=True, timeout=30)
+        event.model_dump_json(), expected], capture_output=True, text=True, timeout=_CHILD_TIMEOUT_S)
     assert cold.returncode == 0, cold.stdout + cold.stderr
     assert cold.stdout.strip() == "cold written-byte digest exact"
 

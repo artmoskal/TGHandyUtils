@@ -1,6 +1,8 @@
 """State-machine round (spec §2e): pre-set loop gates, deterministic guards, durable
 suspend/resume with fast-forward replay, and machine-as-data round-trip."""
 
+from collections import Counter
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -13,8 +15,10 @@ from ai_workflow_engine import (
     AgentCapability,
     AgentRunRequest,
     CapabilityRegistry,
+    CapabilityResult,
     CapabilityRuntime,
     CapabilitySpec,
+    DurableWaitPolicy,
     EvidenceRef,
     FlowArtifact,
     FlowNodeSpec,
@@ -27,9 +31,11 @@ from ai_workflow_engine import (
     ToolSpec,
     WorkflowEngineBuilder,
 )
+from ai_workflow_engine.models import RuntimeLimits
 from ai_workflow_engine.workflow import (
     BranchDecision,
     Retrace,
+    Transition,
     WorkflowBuilder,
     WorkflowDefinition,
     WorkflowValidationError,
@@ -51,8 +57,9 @@ class AgentCaption(BaseModel):
 # ======================================================================================
 
 
-def _loop_engine(bounds, exhausted=None, labels=None):
-    """draft -> polish_gate {again: draft, done: finish} -> finish; guard scripted via labels."""
+def _loop_engine(bounds, exhausted=None, labels=None, *, child_door=False):
+    """draft -> polish_gate {again: draft, done: finish} -> finish; guard scripted via labels.
+    ``child_door`` also registers ``loop_parent``: ONE subworkflow node running the loop."""
 
     calls = {"draft": 0, "finish": 0}
     script = list(labels or [])
@@ -84,6 +91,8 @@ def _loop_engine(bounds, exhausted=None, labels=None):
         .build()
     )
     builder.register_workflow(workflow)
+    if child_door:
+        builder.register_workflow(WorkflowBuilder("loop_parent").subworkflow("loop", workflow="loop_machine").build())
     return builder.build(), calls
 
 
@@ -122,6 +131,228 @@ def test_unbounded_decision_cycle_rejected_at_build_time():
     message = str(exc.value)
     assert "unbounded cycle" in message
     assert "max_traversals" in message
+
+
+# ======================================================================================
+# R1114 — the graph step guard honours the definition's own declared finite budgets
+# ======================================================================================
+
+# The loop below declares 40 gated traversals: 2*40+3 node visits, beyond today's shape-only
+# guard for a 3-node plain run, 25 + 3 * (2 + max_retries + max_retrace + 1) with RuntimeLimits().
+_LONG = 40
+_OLD_3_NODE_GUARD = 25 + 3 * (2 + RuntimeLimits().max_retries + RuntimeLimits().max_retrace + 1)
+
+
+def _todays_guard(definition, limits):
+    """Today's shape-only default (executor ``_recursion_limit``); the correction keeps it as a floor."""
+    loops = (limits.max_retries + limits.max_retrace + 1) if limits else 1
+    return 25 + len(definition.nodes) * (2 + loops)
+
+
+def _escape_cycle_definition(again):
+    """Valid by the build-time law (both loop labels are bounded decisions), but once ``again``
+    is exhausted the branch takes ``loop`` WITHOUT counting it, so no counter bounds the cycle."""
+    return (
+        WorkflowBuilder("escape_cycle")
+        .step("draft")
+        .branch(
+            "gate",
+            {"again": "draft", "loop": "draft", "done": "finish"},
+            bounds={"again": again, "loop": 1},
+            exhausted={"again": "loop"},
+        )
+        .step("finish")
+        .build()
+    )
+
+
+async def test_declared_bounded_loop_longer_than_the_old_guard_reaches_its_exhausted_route():
+    """R1114 T1 (run door): the gate declares 40 traversals and an escape label, so the loop is
+    legitimate and must reach ``done``; today it dies on a guard sized below its own budget."""
+    assert 2 * _LONG + 3 > _OLD_3_NODE_GUARD
+    engine, calls = _loop_engine({"again": _LONG}, {"again": "done"})
+    result = await engine.run("loop_machine", "seed")
+
+    assert result.status == "completed", result.error
+    assert calls == {"draft": _LONG + 1, "finish": 1}
+    exhausted = [e for e in result.trace if e.decision == "transition:exhausted"]
+    assert [e.metadata["rerouted_to"] for e in exhausted] == ["done"]
+    assert exhausted[0].metadata["max_traversals"] == _LONG
+
+
+async def test_declared_bounded_loop_in_a_child_door_reaches_its_exhausted_route():
+    """R1114 T2 (child door): a child run sizes its guard from its OWN definition's budgets."""
+    engine, calls = _loop_engine({"again": _LONG}, {"again": "done"}, child_door=True)
+    result = await engine.run("loop_parent", "seed")
+
+    assert result.status == "completed", result.error
+    assert calls == {"draft": _LONG + 1, "finish": 1}
+
+
+@pytest.mark.parametrize("again", [2, _LONG])
+async def test_uncounted_escape_cycle_still_trips_todays_exact_guard_despite_finite_budgets(again):
+    """R1114 T3/T8 (truly unbounded at runtime): finite budgets declared in the same graph must
+    not raise the guard for a cycle no counter bounds; it still fails loudly at today's exact
+    limit. The build-time refusal control is test_unbounded_decision_cycle_rejected_at_build_time."""
+    from langgraph.errors import GraphRecursionError
+
+    calls = Counter()
+
+    def draft(_context, _payload):
+        calls["draft"] += 1
+        return calls["draft"]
+
+    builder = WorkflowEngineBuilder()
+    builder.register_capability("draft", draft, kind="deterministic")
+    builder.register_capability("finish", lambda _c, payload: payload, kind="deterministic")
+    builder.register_guard("gate", lambda _payload: "again")
+    builder.register_workflow(_escape_cycle_definition(again))
+
+    with pytest.raises(GraphRecursionError, match=f"Recursion limit of {_OLD_3_NODE_GUARD} reached"):
+        await builder.build().run("escape_cycle", "seed")
+    assert 0 < calls["draft"] <= _OLD_3_NODE_GUARD
+
+
+async def test_explicit_recursion_limit_still_replaces_the_default_both_ways():
+    """R1114 T4: the public run override keeps its exact meaning; a low value still fails loudly
+    and a high one is honoured (the fallback control is test_waits' S2 recursion fallback)."""
+    from langgraph.errors import GraphRecursionError
+
+    low, low_calls = _loop_engine({"again": _LONG}, {"again": "done"})
+    with pytest.raises(GraphRecursionError, match="Recursion limit of 10 reached"):
+        await low.run("loop_machine", "seed", recursion_limit=10)
+    assert low_calls["finish"] == 0
+
+    high, high_calls = _loop_engine({"again": _LONG}, {"again": "done"})
+    finished = await high.run("loop_machine", "seed", recursion_limit=1000)
+    assert finished.status == "completed" and high_calls == {"draft": _LONG + 1, "finish": 1}
+
+
+def _rejected_accept_route_definition():
+    """R1114 C1: a VALID raw definition whose ``on_reject`` edge carries the label ``accept``
+    back to draft. Appended after the materialized forward accept, it is the compiler's later
+    same-label entry, so it wins; the evaluator counts no accept, so no declared cap (here
+    Retrace max_retrace=40) bounds the loop an always-accepting evaluator makes."""
+    built = (
+        WorkflowBuilder("rejected_accept_route")
+        .step("draft")
+        .evaluate("qa", target="draft", evaluator="gate", on_reject=Retrace("draft", max_retrace=_LONG))
+        .step("fin")
+        .build()
+    )
+    raw = built.model_dump()
+    raw["transitions"].append(Transition(source="qa", target="draft", policy="on_reject", label="accept").model_dump())
+    return WorkflowDefinition.model_validate(raw)
+
+
+def _guard_shapes():
+    """No declared budget, or a cycle closed only by edges no counter bounds."""
+    accept = (
+        WorkflowBuilder("accept_back").step("draft").evaluate("qa", target="draft", evaluator="gate").step("fin").build()
+    )
+    raw = accept.model_dump()
+    raw["transitions"] = [
+        {**t, "target": "draft"} if (t["source"], t["policy"]) == ("qa", "on_accept") else t
+        for t in raw["transitions"]
+    ]
+    return {
+        "straight": WorkflowBuilder("straight").step("a").step("b").step("c").build(),
+        "escape": _escape_cycle_definition(_LONG),
+        "on_accept": WorkflowDefinition.model_validate(raw),
+        "on_reject_accept": _rejected_accept_route_definition(),
+        "on_timeout": (
+            WorkflowBuilder("timeout_back")
+            .step("draft")
+            .wait("door", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="draft")
+            .step("fin")
+            .build()
+        ),
+    }
+
+
+@pytest.mark.parametrize("limits", [None, RuntimeLimits(max_retries=2, max_retrace=1)], ids=["no-limits", "limits"])
+@pytest.mark.parametrize("shape", ["straight", "escape", "on_accept", "on_reject_accept", "on_timeout"])
+def test_guard_keeps_todays_default_without_budgets_or_with_an_unbudgeted_cycle(shape, limits):
+    """R1114 T5+T9 (direct): with no declared budget, or with ANY valid cycle that no counter
+    bounds (a backward on_accept or on_timeout, an on_reject edge on the uncounted accept route,
+    an uncounted escape label), the default guard stays exactly today's value, so the backstop
+    is neither lowered nor inflated."""
+    definition = _guard_shapes()[shape]
+    assert definition.validate_graph() == []
+    if shape == "on_accept":
+        assert any(
+            (t.source, t.target, t.policy) == ("qa", "draft", "on_accept") for t in definition.transitions
+        )
+    executor = WorkflowEngineBuilder().build().executor
+    context = SimpleNamespace(limits=limits)
+    assert executor._recursion_limit(definition, context) == _todays_guard(definition, limits)
+
+
+async def test_rejected_accept_route_cycle_still_trips_todays_exact_guard():
+    """R1114 C1 (public run): the validated raw shape above with an always-accepting evaluator.
+    No counter moves on accept, so the run must still fail loudly at today's exact guard instead
+    of running to a limit derived from the node's unrelated retrace cap. The high-retrace
+    success stays the control (test_declared_retrace_cap_above_the_old_guard_exhausts...)."""
+    from langgraph.errors import GraphRecursionError
+
+    definition = _rejected_accept_route_definition()
+    assert definition.validate_graph() == []
+    runs = Counter()
+
+    def draft(_context, _payload):
+        runs["draft"] += 1
+        return {"attempt": runs["draft"]}
+
+    def gate(_context, _payload):
+        runs["gate"] += 1
+        return CapabilityResult(status="accepted")
+
+    engine = (
+        WorkflowEngineBuilder()
+        .register_capability("draft", draft, kind="deterministic")
+        .register_capability("gate", gate, kind="llm")
+        .register_capability("fin", lambda _c, _p: "fin", kind="deterministic")
+        .register_workflow(definition)
+        .build()
+    )
+    with pytest.raises(GraphRecursionError, match=f"Recursion limit of {_OLD_3_NODE_GUARD} reached"):
+        await engine.run("rejected_accept_route", {"seed": 1})
+    assert runs["gate"] > 1 and runs["draft"] - runs["gate"] in (0, 1)  # it looped on accept, uncounted
+
+
+async def test_declared_retrace_cap_above_the_old_guard_exhausts_by_policy_not_by_the_guard():
+    """R1114 T7: an evaluator's declared cap (Retrace max_retrace=40) is a finite budget the guard
+    must cover: exactly 41 draft and 41 evaluator runs, then the policy's own exhaustion."""
+    runs = Counter()
+
+    def draft(_context, _payload):
+        runs["draft"] += 1
+        return {"attempt": runs["draft"]}
+
+    def gate(_context, _payload):
+        runs["gate"] += 1
+        return CapabilityResult(status="rejected", error="never good enough")
+
+    engine = (
+        WorkflowEngineBuilder()
+        .register_capability("draft", draft, kind="deterministic")
+        .register_capability("gate", gate, kind="llm")
+        .register_capability("fin", lambda _c, _p: "fin", kind="deterministic")
+        .register_workflow(
+            WorkflowBuilder("long_retrace")
+            .step("draft")
+            .evaluate("qa", target="draft", evaluator="gate", on_reject=Retrace("draft", max_retrace=_LONG))
+            .step("fin")
+            .build()
+        )
+        .build()
+    )
+    assert 2 * (_LONG + 1) > _OLD_3_NODE_GUARD
+    result = await engine.run("long_retrace", {"seed": 1})
+
+    assert result.status == "failed"
+    assert "evaluation policy exhausted" in (result.error or ""), result.error
+    assert runs == {"draft": _LONG + 1, "gate": _LONG + 1}
 
 
 async def test_guard_routes_deterministically_with_zero_llm_usage():

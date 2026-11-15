@@ -143,7 +143,7 @@ async def _apply_eval(
     state: Dict[str, Any],
     selected: Any,
 ) -> Dict[str, Any]:
-    from ai_workflow_engine.workflow import Replan, Retrace, Retry
+    from ai_workflow_engine.workflow import Replan, Retrace, evaluator_round_bounds
 
     limits = context.limits
     passthrough = selected.ref  # the evaluated input, exactly as accepted
@@ -162,17 +162,16 @@ async def _apply_eval(
         return services.compose_slot(state, slot, ref, definition=definition, before=visit)
     action = decision.action
 
-    # Bound retry/retrace; exhaustion downgrades to fallback (if any) else fail — never loops.
+    # Bound retry/retrace/replan by the ONE declared rule the graph step guard also budgets
+    # (workflow.evaluator_round_bounds); exhaustion downgrades to fallback (if any) else fail.
+    max_retry, max_retrace, max_replans = evaluator_round_bounds(node.on_reject, limits)
     if action in ("retry_capability", "repair"):
-        max_retry = node.on_reject.max_attempts if isinstance(node.on_reject, Retry) else ((limits.max_retries + 1) if limits else 2)
         if counters["retry"] + 1 > max_retry:
             action = "exhausted"
     elif action == "retrace_to":
-        max_retrace = node.on_reject.max_retrace if isinstance(node.on_reject, Retrace) else (limits.max_retrace if limits else 1)
         if counters["retrace"] + 1 > max_retrace:
             action = "exhausted"
     elif action == "replan":
-        max_replans = node.on_reject.max_replans if isinstance(node.on_reject, Replan) else 1
         if counters["replan"] + 1 > max_replans:
             action = "exhausted"
 

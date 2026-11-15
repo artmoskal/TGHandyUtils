@@ -107,6 +107,21 @@ class Fallback(BaseModel):
 ControlDirective = Union[Retry, Retrace, Replan, Fallback]
 
 
+def evaluator_round_bounds(
+    directive: Optional[ControlDirective], limits: Optional[RuntimeLimits]
+) -> tuple[int, int, int]:
+    """The (retry, retrace, replan) caps an evaluate node enforces with its run counters.
+
+    The node's declared directive wins; otherwise retry is ``max_retries + 1`` and retrace is
+    ``max_retrace`` from the run limits (2 and 1 with no limits); replan is the declared
+    ``max_replans``, else 1. One rule for the evaluator and for the graph step guard.
+    """
+    retry = directive.max_attempts if isinstance(directive, Retry) else ((limits.max_retries + 1) if limits else 2)
+    retrace = directive.max_retrace if isinstance(directive, Retrace) else (limits.max_retrace if limits else 1)
+    replan = directive.max_replans if isinstance(directive, Replan) else 1
+    return retry, retrace, replan
+
+
 class BranchDecision(BaseModel):
     """Decision returned by a branch decider capability and recorded in trace.
 
@@ -762,6 +777,62 @@ def _visit_unbounded_cycle(
                 return offender
     color[node_id] = 2
     return None
+
+
+# The only evaluate routes on which ``nodes/evaluate.py`` moves a run counter. The compiler wires
+# an evaluate edge by its LABEL for either on_accept or on_reject, so the label decides.
+_COUNTED_EVALUATOR_ROUTES = ("retry", "retrace", "replan")
+
+
+def declared_step_bound(definition: "WorkflowDefinition", limits: Optional[RuntimeLimits]) -> Optional[int]:
+    """The most graph steps ONE invocation can take under the definition's own finite budgets.
+
+    Budgeted traversals are bounded decision labels (``transition_counts``) and the evaluate
+    edges whose route moves a counter: an on_accept/on_reject edge labelled retry, retrace or
+    replan (``eval_counters``, capped by ``evaluator_round_bounds``). Both counters are per
+    run, never reset and restored on resume, so B, their declared total, bounds every
+    invocation including a resumed one. Every other edge is unbudgeted: always, unbounded
+    decision, on_timeout, an evaluate edge on the accept or halt route (no counter moves, even
+    when declared on_reject), and any label a gate takes as its exhaustion escape (taken
+    WITHOUT counting). When the unbudgeted edges are acyclic, a walk between two budgeted
+    traversals visits at most L nodes (their longest path), so an invocation makes at most
+    L * (1 + B) node visits, one graph step each. Returns None when they contain a cycle:
+    nothing declared bounds it, and the caller keeps its own backstop.
+    """
+    known = {node.id for node in definition.nodes}
+    evaluators = {node.id for node in definition.nodes if node.kind == "evaluate"}
+    escapes = {
+        (t.source, t.on_exhausted)
+        for t in definition.transitions
+        if t.policy == "decision" and t.max_traversals is not None and t.on_exhausted != "fail"
+    }
+    budget = sum(
+        sum(evaluator_round_bounds(node.on_reject, limits)) for node in definition.nodes if node.kind == "evaluate"
+    )
+    free: Dict[str, set[str]] = {node_id: set() for node_id in known}
+    for t in definition.transitions:
+        if t.source in evaluators and t.policy in ("on_accept", "on_reject") and t.label in _COUNTED_EVALUATOR_ROUTES:
+            continue  # budgeted by that evaluator's own cap above
+        if t.policy == "decision" and t.max_traversals is not None and (t.source, t.label) not in escapes:
+            budget += t.max_traversals
+        elif t.source in known and t.target in known:
+            free[t.source].add(t.target)
+    indegree = dict.fromkeys(known, 0)
+    for targets in free.values():
+        for target in targets:
+            indegree[target] += 1
+    order = [node_id for node_id, count in indegree.items() if count == 0]
+    for node_id in order:  # Kahn's topological order; ``order`` grows while it is walked
+        for target in free[node_id]:
+            indegree[target] -= 1
+            if indegree[target] == 0:
+                order.append(target)
+    if len(order) != len(known):
+        return None
+    longest: Dict[str, int] = {}
+    for node_id in reversed(order):
+        longest[node_id] = 1 + max((longest[target] for target in free[node_id]), default=0)
+    return max(longest.values(), default=0) * (1 + budget)
 
 
 # --------------------------------------------------------------------------------------

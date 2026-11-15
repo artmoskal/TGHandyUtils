@@ -2008,7 +2008,7 @@ async def test_external_process_capability_terminates_then_grace_kills_stubborn_
 
 
 @pytest.mark.skipif(os.name != "posix", reason="process-group ownership is POSIX-specific")
-async def test_external_process_timeout_stops_the_owned_descendant_tree(tmp_path):
+async def test_external_process_timeout_stops_the_owned_descendant_tree(tmp_path, monkeypatch):
     marker = tmp_path / "descendant-survived.txt"
     child = (
         "import sys,time; from pathlib import Path; "
@@ -2019,6 +2019,29 @@ async def test_external_process_timeout_stops_the_owned_descendant_tree(tmp_path
         "subprocess.Popen([sys.executable, '-c', sys.argv[1], sys.argv[2]]); "
         "print('spawned', flush=True); time.sleep(30)"
     )
+    spawned = asyncio.Event()
+
+    class TimeoutStartsAfterSpawn:
+        """R1115: external.py's ``asyncio`` for this test only. The product's REAL
+        ``wait(timeout=0.1)`` starts once its own stdout observer saw the parent report the spawned
+        descendant (or the work ended, or a finite 30s test startup allowance passed). Every other
+        attribute is the real module. Without this gate the fixture's readiness raced the real 0.1s
+        window (a source-supported readiness race, not a measured stdout timeline)."""
+
+        def __getattr__(self, name):
+            return getattr(asyncio, name)
+
+        async def wait(self, fs, **kwargs):
+            ready = asyncio.ensure_future(spawned.wait())
+            try:
+                await asyncio.wait({ready, *fs}, timeout=30.0, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                ready.cancel()
+                await asyncio.gather(ready, return_exceptions=True)
+            return await asyncio.wait(fs, **kwargs)
+
+    product_module = sys.modules[ExternalProcessCapability.__module__]
+    monkeypatch.setattr(product_module, "asyncio", TimeoutStartsAfterSpawn())
 
     result = await ExternalProcessCapability()(
         capability_context_for_goal(
@@ -2028,11 +2051,13 @@ async def test_external_process_timeout_stops_the_owned_descendant_tree(tmp_path
             command=[sys.executable, "-c", parent, child, str(marker)],
             timeout_s=0.1,
             kill_grace_s=0.05,
+            stdout_observer=lambda chunk: spawned.set() if b"spawned" in chunk else None,
         ),
     )
     await asyncio.sleep(0.6)
 
     assert result.status == "partial"
+    assert "timed out" in result.error
     assert "spawned" in result.output["stdout"]
     assert not marker.exists(), "a descendant escaped the process-backed execution window"
 
