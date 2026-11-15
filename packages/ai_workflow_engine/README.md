@@ -5,7 +5,7 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.2` is the release candidate.**
+> **`engine-v0.15.3` is the release candidate.**
 > `engine-v0.15.1` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
@@ -13,6 +13,12 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.3 release delta.** This fix-forward release replaces `engine-v0.15.2`. That tag's
+> annotation failed the release contract before any wheel was built, so no 0.15.2 artifact exists;
+> never pin that tag. Runtime code is the 0.15.2 source apart from the version strings, so 0.15.3
+> is the first release that carries the declared-loop step guard below. Engine `0.15.3`, tools
+> `0.7.23`, and viewer `0.4.23` provide unique artifact identities.
 >
 > **v0.15.2 declared-loop step guard (R1114).** The graph step guard now covers a workflow's own
 > declared loop budgets: bounded decision gates and evaluator retry/retrace/replan caps. A bounded
@@ -189,7 +195,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.2`, tools `0.7.22`, viewer `0.4.22`; companion changes are release
+> Candidate matrix: engine `0.15.3`, tools `0.7.23`, viewer `0.4.23`; companion changes are release
 > identity only, and both companions require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
