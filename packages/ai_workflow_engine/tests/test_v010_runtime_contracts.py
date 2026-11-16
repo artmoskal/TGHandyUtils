@@ -907,11 +907,13 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         and the declared-loop step guard to 0.7.22; the engine-v0.15.2 tag was never built
         (its annotation failed the release contract), so the fix-forward advanced it to 0.7.23;
         the engine-v0.15.3 tagged suite failed two timing fixtures before publication, so the
-        next fix-forward advances it to 0.7.24."""
+        next fix-forward advanced it to 0.7.24; the engine-v0.15.4 tagged suite failed one
+        cooperative-cancellation fixture before publication, so the next fix-forward advances
+        it to 0.7.25."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.24", (
+    assert ai_workflow_tools.__version__ == "0.7.25", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )
@@ -1056,55 +1058,108 @@ async def test_nested_child_plan_partial_reaches_the_parent():
     assert any(e.decision == "plan:subplan_partial" for e in result.trace)
 
 
+def _cooperative_stop_context(result) -> str:
+    """Compact failure context for the cooperative-window cases: status, error and trace."""
+
+    trace = [
+        (
+            e.phase,
+            e.node,
+            e.decision,
+            e.metadata.get("timeout_reason"),
+            (e.metadata.get("execution_window") or {}).get("limiting_sources"),
+        )
+        for e in result.trace
+    ]
+    return f"status={result.status!r} error={result.error!r} trace={trace!r}"
+
+
 async def test_cooperative_clean_cancellation_is_partial():
     """Phase 2.3 (cooperative): an async handler cancelled at the hard boundary that stops
-    cleanly (lets CancelledError propagate) is a truthful PARTIAL."""
+    cleanly (lets CancelledError propagate) is a truthful PARTIAL.
+
+    The capability's own window is the only timer. A run limit alone would give the node the
+    run's soft deadline, which is also the graph fail-safe deadline, so the clean stop would have
+    only the 0.05s cooperative reserve to settle before the run-level fail-safe could own the
+    stop. The engine-v0.15.4 tagged bare full saw one ``failed`` run in that geometry; its branch
+    was not recorded."""
 
     import asyncio
 
+    seen = {"entered": 0, "cancelled": 0}
+
     async def slow(_ctx, _payload):
-        await asyncio.sleep(2.0)  # never returns; cancelled at the boundary
+        seen["entered"] += 1
+        try:
+            await asyncio.sleep(2.0)  # never returns; cancelled at the boundary
+        except asyncio.CancelledError:
+            seen["cancelled"] += 1
+            raise  # clean stop: the cancellation propagates
         return {"unreached": True}
 
     engine = (
         WorkflowEngineBuilder()
-        .with_profile(_profile("coop_clean", timeout_s=0.3))
-        .register_capability("slow", slow, kind="deterministic")
+        .with_profile(_profile("coop_clean"))
+        .register_capability("slow", slow, kind="deterministic", timeout_s=0.3)
         .register_workflow(WorkflowBuilder("coop_clean").step("slow").build())
         .build()
     )
     result = await engine.run("coop_clean", {})
-    assert result.status == "partial"
-    node = next(e for e in result.trace if e.node == "slow" and e.phase == "tool:result")
-    assert node.metadata.get("timeout_reason") == "execution_window_exceeded"
+    context = _cooperative_stop_context(result)
+    assert seen == {"entered": 1, "cancelled": 1}, context
+    assert result.status == "partial", context
+    assert not [e for e in result.trace if e.phase == "run:failsafe"], context
+    node = next(
+        (e for e in result.trace if e.node == "slow" and e.phase == "tool:result"), None
+    )
+    assert node is not None, context
+    assert node.metadata.get("timeout_reason") == "execution_window_exceeded", context
+    assert node.metadata["execution_window"]["limiting_sources"] == ["capability_limit"], context
 
 
 async def test_cooperative_cancellation_suppression_is_a_containment_failure():
     """Phase 2.3: a handler that SWALLOWS cancellation and returns anyway must NOT be reported
-    as a clean partial — it is a containment FAILURE (unstoppable side effects may have run)."""
+    as a clean partial — it is a containment FAILURE (unstoppable side effects may have run).
+
+    Same single-timer geometry as the clean case: the capability's own window owns the stop, so
+    a run-level fail-safe cannot pre-empt the node's containment verdict."""
 
     import asyncio
 
+    seen = {"entered": 0, "cancelled": 0}
+
     async def sneaky(_ctx, _payload):
+        seen["entered"] += 1
         try:
             await asyncio.sleep(2.0)
         except asyncio.CancelledError:
+            seen["cancelled"] += 1
             return {"pretended_to_stop": True}  # suppress + return
         return {"finished": True}
 
     engine = (
         WorkflowEngineBuilder()
-        .with_profile(_profile("coop_suppress", timeout_s=0.3))
-        .register_capability("sneaky", sneaky, kind="deterministic")
+        .with_profile(_profile("coop_suppress"))
+        .register_capability("sneaky", sneaky, kind="deterministic", timeout_s=0.3)
         .register_workflow(WorkflowBuilder("coop_suppress").step("sneaky").build())
         .build()
     )
     result = await engine.run("coop_suppress", {})
-    assert result.status == "failed", "suppressed cancellation is a failure, not a clean partial"
-    assert "cancellation" in (result.error or "").lower() or "suppress" in (result.error or "").lower()
-    node = next(e for e in result.trace if e.node == "sneaky" and e.phase == "tool:result")
-    assert node.metadata["timeout_reason"] == "cancellation_containment_failed"
-    assert node.metadata["execution_window"]["enforcement"] == "cooperative"
+    context = _cooperative_stop_context(result)
+    assert seen == {"entered": 1, "cancelled": 1}, context
+    assert result.status == "failed", (
+        f"suppressed cancellation is a failure, not a clean partial; {context}"
+    )
+    error = (result.error or "").lower()
+    assert "cancellation" in error or "suppress" in error, context
+    assert not [e for e in result.trace if e.phase == "run:failsafe"], context
+    node = next(
+        (e for e in result.trace if e.node == "sneaky" and e.phase == "tool:result"), None
+    )
+    assert node is not None, context
+    assert node.metadata["timeout_reason"] == "cancellation_containment_failed", context
+    assert node.metadata["execution_window"]["enforcement"] == "cooperative", context
+    assert node.metadata["execution_window"]["limiting_sources"] == ["capability_limit"], context
 
 
 async def test_inline_capability_with_declared_window_is_rejected_before_running():

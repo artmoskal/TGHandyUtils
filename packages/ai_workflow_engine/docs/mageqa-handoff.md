@@ -1,10 +1,10 @@
 # MageQA Engine Adoption Guide
 
-Status: **`engine-v0.15.4` is the release candidate; MageQA's pin file owns deployed identity.**
+Status: **`engine-v0.15.5` is the release candidate; MageQA's pin file owns deployed identity.**
 Published `engine-v0.12.18` removes avoidable memory overlap in native entry, durable registration and result assembly. Registered text stays exact; complete results, independent mutable values, accepted history, accounting and claim/revision checks remain. The full wire and its assembly buffers still have a size-dependent cost. Qualify recovery to a new pause, the complete result/SQL save, cold readback and next Continue on a fresh authentic COPY before risking an original claim. Source acceptance is not an audit memory-fit guarantee.
 The existing `continue_time_exhausted` door still requires the original immutable request and a stable finite TOTAL-time amendment; see the [admission/accounting/rollout contract](operations.md#explicit-recovery-after-terminal-run-time-exhaustion). Neutral `usage.terminal_uncertainties` remain unknown facts, not invented calls or certified cost. Activation requires informed consent, admission and product fit. [Explicit recovery policy](operations.md#explicit-recovery-attempt-policy) supports `None` and authenticated existing-wait amendment without resetting counts: an unexposed time child uses the exact original time command plus workflow ID, with CAS scalars from public `stalled()`; exposed waits use their real full handle. Refresh accounting consent after amendment and upgrade all profile readers before changing the COPY.
 The published `0.12.4` tools diagnostic (`failure_kind=cap`, `reset_at=None`) remains unchanged; products must not classify raw provider prose or infer reset eligibility.
-Repin only `0.15.4 / 0.7.24 / 0.4.24` after publication, immutable verification, MageQA's own S1+S2+G2 adoption change and its complete installed-wheel audit/report qualification. **0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; neither 0.15.2 nor 0.15.3 shipped, so 0.15.4 carries it):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with MageQA's own migration and canaries. Adopt a saved v0.12.16/.18 time-recovery run only within the [closed G1 qualification and limits](operations.md#saved-run-adoption-g1): measure MageQA's own baseline, largest decoded value and whole-host fit, then prove adoption, Continue and readback on an authentic COPY; synthetic measurements admit nothing.
+Repin only `0.15.5 / 0.7.25 / 0.4.25` after publication, immutable verification, MageQA's own S1+S2+G2 adoption change and its complete installed-wheel audit/report qualification. **0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with MageQA's own migration and canaries. Adopt a saved v0.12.16/.18 time-recovery run only within the [closed G1 qualification and limits](operations.md#saved-run-adoption-g1): measure MageQA's own baseline, largest decoded value and whole-host fit, then prove adoption, Continue and readback on an authentic COPY; synthetic measurements admit nothing.
 Companion changes are release identity only and both companions require engine `>=0.15.0,<0.16`; declared-node timing is retained. Keep the existing pin. The published producer pin tag `engine-v0.15.1` remains available; do not repin to the candidate or downgrade the product's authoritative pin file.
 Full ordered results, strict JSON refusal, claim binding and cold duplicate recovery are unchanged. Projections, defensive copies and giant strings still have costs; synthetic gains do not prove retained C completion, remaining-tail cost or whole-audit fit. Qualify the actual return and report/publication on installed wheels; MageQA payload/orchestration/schema/spend contracts are unchanged.
 Use [native continuation operations](operations.md#native-accepted-work-continuation-source-candidate) for storage, claims, top-level sub-units and upgrade effects.
@@ -52,18 +52,18 @@ a defect.
 
 | Package | MageQA use |
 |---|---|
-| `ai-workflow-engine==0.15.4` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
-| `ai-workflow-tools==0.7.24` | Generic provider/CLI/tool companion with bounded failure diagnostics |
-| `ai-workflow-viewer==0.4.24` | Bundle-v4 investigation companion with whole-node timing |
+| `ai-workflow-engine==0.15.5` | Orchestration/runtime with bounded cancellation and immutable bundle-v4 sealing |
+| `ai-workflow-tools==0.7.25` | Generic provider/CLI/tool companion with bounded failure diagnostics |
+| `ai-workflow-viewer==0.4.25` | Bundle-v4 investigation companion with whole-node timing |
 
-> **Candidate matrix:** `engine-v0.15.4` + `ai-workflow-tools==0.7.24` +
-> `ai-workflow-viewer==0.4.24`.
+> **Candidate matrix:** `engine-v0.15.5` + `ai-workflow-tools==0.7.25` +
+> `ai-workflow-viewer==0.4.25`.
 >
-> Do not install this matrix until `engine-v0.15.4` is cut.
+> Do not install this matrix until `engine-v0.15.5` is cut.
 
 ### Immutable release evidence
 
-- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.15.4/`; retrieve the complete directory through the existing Mini SSH identity or matching read-only executor mount, not an Internet/MacBook-local URL. No public GitHub upload is authorized.
+- Private Mini-local prefix after publication: `file:///Volumes/DockerData/TGHandyUtils-release-gates/published/engine-v0.15.5/`; retrieve the complete directory through the existing Mini SSH identity or matching read-only executor mount, not an Internet/MacBook-local URL. No public GitHub upload is authorized.
 - Verify `SHA256SUMS`, then run the bundled `release_artifacts.py verify-bundle` before installing.
 - Read the source commit, annotated tag object, package hashes, and producer gate evidence from the
   verified `release-manifest.json`; record those consumed values in MageQA's own adoption record.
@@ -309,11 +309,11 @@ with a scenario and acceptance proof. Upgrade via [`operations.md`](operations.m
 
 ## v0.12 Release Contract
 
-`engine-v0.15.4` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.15.5` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.15`, progress `compiled-progress-v3`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` bundle, then install engine
-`0.15.4`, tools `0.7.24`, and viewer `0.4.24`) and re-run canaries before changing any deployed pin.
+`0.15.5`, tools `0.7.25`, and viewer `0.4.25`) and re-run canaries before changing any deployed pin.
 `wait-v1` records written by v0.11.5 are non-current: settle or discard them under v0.11.5 and
 start a new coordinator namespace before v0.11.6 writes `wait-v2`.
 
