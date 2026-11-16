@@ -1,6 +1,6 @@
 """Standalone consumers for ai_workflow_engine observability records."""
 
-__version__ = "0.4.25"
+__version__ = "0.4.26"
 
 from ai_workflow_viewer.event_source import (
     EventSource,

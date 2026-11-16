@@ -6666,5 +6666,392 @@ async def test_outcome_storage_owns_input_before_publication(tmp_path, monkeypat
     assert json.dumps(duplicate.committed_outcome.result, separators=(",", ":")) == expected
 
 
+@pytest.mark.asyncio
+async def test_d0510_composed_history_body_cost_witness(tmp_path, monkeypatch, record_property):
+    """D0510 diagnostic witness: where composed progress/capture work scales, never a speed gate.
+
+    Three cells on the real composed path: a claim-fenced Jsonl journal behind a
+    FileWaitCoordinator, full observation capture, and admitted immutable values. A = 16 prior
+    rounds with 16 KiB bodies; B = 64 prior rounds with the same bodies; C = 16 prior rounds with
+    256 KiB bodies. Both sizes sit above the 4 KiB inline observation threshold. Each cell first
+    parks at one real durable admission wait, then runs its loop under the public claimed
+    delivery. Every carry round admits a new value of the cell's size, one 64-byte file artifact
+    and one known usage event. The measured window is the same W rounds in every cell: it starts
+    after the H-th carry commit and ends at the (H+W)-th; the finish/result/envelope tail is
+    reported separately. Wrappers only time or count and always delegate unchanged; phase stacks
+    are context-local, and exclusive time subtracts measured children rather than summing
+    overlaps. Byte counts come from lengths of bytes or strings the engine already produced
+    (json.dumps uses ensure_ascii and the fixture is ASCII, so str length equals UTF-8 bytes).
+    Assertions cover semantics and cold integrity only; timings and bytes go to the
+    ``d0510_witness`` JUnit property and are never asserted. Tiny fixtures show sensitivity, not
+    a real audit's magnitude.
+    """
+    import contextvars
+    import functools
+    import time
+
+    import ai_workflow_engine.node_services as node_services
+    from ai_workflow_engine import ObservationConfig, ObservationReader
+    from ai_workflow_engine import (
+        observability_capture, observation_contract, observation_finalization, observation_values, run_values,
+    )
+    from ai_workflow_engine.engine import checkpoints
+    from ai_workflow_engine.engine.capability_observation import CapabilityObservationProjector
+    from ai_workflow_engine.executor import WorkflowExecutor
+    from ai_workflow_engine.file_waits import _ClaimFencedCheckpointStore
+    from ai_workflow_engine.models import WorkflowArtifact
+    from ai_workflow_engine.suspension import SuspensionCoordinator
+
+    window, small, large = 8, 16 * 1024, 256 * 1024
+    phase_keys = ("calls", "wall_s", "cpu_s", "thread_cpu_s", "excl_wall_s", "excl_cpu_s", "excl_thread_cpu_s")
+
+    class Meter:
+        def __init__(self):
+            self.stack = contextvars.ContextVar("d0510_phase_stack", default=())
+            self.reset(0)
+
+        def reset(self, history):
+            self.history, self.bucket, self.carry_commits = history, None, 0
+            self.at_window, self.window_inputs = None, []
+            self.data = {name: {"phases": {}, "bytes": Counter(), "calls": Counter(),
+                                "executions": Counter(), "rows": []} for name in ("window", "tail")}
+
+        def count(self, site, size=0, *, call=True):
+            if self.bucket is not None:
+                self.data[self.bucket]["bytes"][site] += size
+                self.data[self.bucket]["calls"][site] += int(call)
+
+        def run(self, name, original, args, kwargs):
+            bucket = self.bucket
+            if bucket is None:
+                return original(*args, **kwargs)
+            frame = [0.0, 0.0, 0.0, name]  # child wall, process CPU, thread CPU; phase name
+            parent = self.stack.get()
+            token = self.stack.set(parent + (frame,))
+            wall, cpu, thread = time.perf_counter(), time.process_time(), time.thread_time()
+            try:
+                return original(*args, **kwargs)
+            finally:
+                spent = (time.perf_counter() - wall, time.process_time() - cpu, time.thread_time() - thread)
+                self.stack.reset(token)
+                entry = self.data[bucket]["phases"].setdefault(name, dict.fromkeys(phase_keys, 0))
+                entry["calls"] += 1
+                for key, value, child in zip(("wall_s", "cpu_s", "thread_cpu_s"), spent, frame):
+                    entry[key] += value
+                    entry["excl_" + key] += value - child
+                if parent:
+                    for index, value in enumerate(spent):
+                        parent[-1][index] += value
+
+        def timed(self, name, original):
+            @functools.wraps(original)
+            def wrapper(*args, **kwargs):
+                return self.run(name, original, args, kwargs)
+            return wrapper
+
+        def parent_phase(self):
+            parent = self.stack.get()
+            return parent[-1][3] if parent else "outside"
+
+        def sized(self, site, original):
+            @functools.wraps(original)
+            def wrapper(*args, **kwargs):
+                produced = original(*args, **kwargs)
+                self.count(site, len(produced))
+                return produced
+            return wrapper
+
+        def chunked(self, site, original):
+            @functools.wraps(original)
+            def wrapper(*args, **kwargs):
+                first = True
+                for chunk in original(*args, **kwargs):
+                    self.count(site, len(chunk), call=first)
+                    first = False
+                    yield chunk
+            return wrapper
+
+        def counted(self, site, original):
+            @functools.wraps(original)
+            def wrapper(*args, **kwargs):
+                self.count(site)
+                return original(*args, **kwargs)
+            return wrapper
+
+    meter = Meter()
+
+    class JsonProxy:
+        """checkpoints.json: counts json.dumps output length (ASCII str), delegates everything."""
+
+        def dumps(self, *args, **kwargs):
+            text = json.dumps(*args, **kwargs)
+            site = "checkpoints.json.dumps[sort_keys]" if kwargs.get("sort_keys") else "checkpoints.json.dumps[unsorted]"
+            meter.count(site, len(text))
+            return text
+
+        def __getattr__(self, name):
+            return getattr(json, name)
+
+    class HashlibProxy:
+        """node_services.hashlib: counts initial sha256 data bytes, delegates everything."""
+
+        def sha256(self, data=b"", **kwargs):
+            meter.count("node_services.hashlib.sha256[data]", len(data))
+            return hashlib.sha256(data, **kwargs)
+
+        def __getattr__(self, name):
+            return getattr(hashlib, name)
+
+    timed_progress = meter.timed("progress", WorkflowExecutor._record_progress)
+
+    def record_progress(self, definition, node, state, *, position="after", usage_only=False):
+        bucket = meter.bucket
+        timed_progress(self, definition, node, state, position=position, usage_only=usage_only)
+        if bucket is not None and position == "after" and not usage_only:
+            meter.data[bucket]["executions"][node.id] += 1
+        if node.id == "carry" and position == "after" and not usage_only:
+            meter.carry_commits += 1
+            if meter.carry_commits == meter.history:
+                usage = state.get("usage_summary")
+                meter.at_window = {"node_results": len(state.get("node_results") or []),
+                                   "artifacts": len(state.get("artifacts") or []),
+                                   "usage_events": len(usage.events) if usage is not None else None}
+                meter.bucket = "window"
+            elif meter.carry_commits == meter.history + window:
+                meter.bucket = "tail"
+
+    timed_store = meter.timed("store", checkpoints.JsonlCheckpointStore.save)
+
+    def store_save(self, checkpoint):
+        if meter.bucket is not None:
+            meter.data[meter.bucket]["rows"].append((checkpoint.workflow_id, checkpoint.step_index))
+        return timed_store(self, checkpoint)
+
+    def patch_preserving(owner, name, make):
+        """Wrap one attribute WITHOUT changing its descriptor kind: a staticmethod or classmethod
+        is re-wrapped around its own function, never rebound as an instance method."""
+        raw = inspect.getattr_static(owner, name)
+        descriptor = type(raw) if isinstance(raw, (staticmethod, classmethod)) else None
+        monkeypatch.setattr(owner, name, descriptor(make(raw.__func__)) if descriptor else make(raw))
+        assert type(inspect.getattr_static(owner, name)) is type(raw), (owner, name, type(raw))
+
+    # Every engine is built AFTER these patches, so bound progress recorders see them. The two
+    # custom wrappers replace plain instance methods only; that is asserted, not assumed.
+    for owner, name, replacement in ((WorkflowExecutor, "_record_progress", record_progress),
+                                     (checkpoints.JsonlCheckpointStore, "save", store_save)):
+        assert inspect.isfunction(inspect.getattr_static(owner, name)), (owner, name)
+        monkeypatch.setattr(owner, name, replacement)
+    for owner, name, phase in (
+        (SuspensionCoordinator, "build_snapshot", "snapshot"),
+        (CompiledProgressJournal, "record", "journal_record"),
+        (CompiledProgressJournal, "record_usage", "journal_record_usage"),
+        (CompiledProgressJournal, "_pack_snapshot", "pack"),
+        (CompiledProgressJournal, "_save", "journal_save"),
+        (_ClaimFencedCheckpointStore, "save", "fence"),
+        (CapabilityObservationProjector, "start", "capture_start"),
+        (CapabilityObservationProjector, "terminal", "capture_terminal"),
+        (observability_capture, "record_observation_detail", "capture_detail"),
+        (observation_finalization, "persist_observation_body", "capture_persist"),
+    ):
+        patch_preserving(owner, name, functools.partial(meter.timed, phase))
+    monkeypatch.setattr(checkpoints, "json", JsonProxy())
+    monkeypatch.setattr(node_services, "hashlib", HashlibProxy())
+    monkeypatch.setattr(run_values, "_value_json", meter.sized("run_values._value_json", run_values._value_json))
+    for module in (observation_contract, observation_values):
+        monkeypatch.setattr(module, "canonical_json_bytes",
+                            meter.sized("canonical_json_bytes", module.canonical_json_bytes))
+    monkeypatch.setattr(observation_values, "canonical_body_chunks",
+                        meter.chunked("observation_values.canonical_body_chunks", observation_values.canonical_body_chunks))
+    for owner, name, site in (
+        (checkpoints._ImmutableValues, "get", "body_load:immutable_values.get"),
+        (run_values.RunValues, "resolve", "body_load:run_values.resolve"),
+        (observation_values.RunValueStore, "_validate_object", "body_load:observation_existing_object_validate"),
+        (observation_values.RunValueStore, "publish", "observation_values.RunValueStore.publish"),
+    ):
+        patch_preserving(owner, name, functools.partial(meter.counted, site))
+
+    # D0606 split: the shared byte-safety walk, timed under the phase that called it (record :844,
+    # the store's payload check, usage, or "outside" for invocation input). Both module aliases of
+    # the one function are wrapped; a call already inside byte validation is never timed twice.
+    from ai_workflow_engine import byte_safety
+
+    inside_byte_validation = contextvars.ContextVar("d0606_inside_byte_validation", default=False)
+
+    def byte_validation(original):
+        @functools.wraps(original)
+        def wrapper(*args, **kwargs):
+            if meter.bucket is None or inside_byte_validation.get():
+                return original(*args, **kwargs)
+            token = inside_byte_validation.set(True)
+            try:
+                return meter.run("byte_validation@" + meter.parent_phase(), original, args, kwargs)
+            finally:
+                inside_byte_validation.reset(token)
+        return wrapper
+
+    for module in (byte_safety, checkpoints):
+        patch_preserving(module, "assert_byte_safe", byte_validation)
+
+    def rounded(bucket):
+        return {
+            "phases": {name: {key: (round(value, 6) if isinstance(value, float) else value) for key, value in entry.items()}
+                       for name, entry in sorted(bucket["phases"].items())},
+            "bytes": dict(sorted(bucket["bytes"].items())), "calls": dict(sorted(bucket["calls"].items())),
+            "executions": dict(sorted(bucket["executions"].items())),
+        }
+
+    async def run_cell(cell, history, body_bytes):
+        meter.reset(history)
+        total = history + window
+        root = tmp_path / cell
+        files = root / "artifacts"
+        files.mkdir(parents=True)
+        # Punctuation-bearing ASCII prose in a nonbinary field: the capture's base64/binary
+        # fingerprint rule (observability_capture.py:372-385) must not shrink the measured body.
+        blob = ("d0510 witness: ordinary body text. " * (body_bytes // 35 + 1))[:body_bytes]
+        rounds = []
+
+        def expected(index):
+            return {"round": index, "blob": blob}
+
+        def carry(_context, payload):
+            index = len(rounds)
+            rounds.append(index)
+            if meter.bucket == "window":
+                meter.window_inputs.append((index, payload))
+            record_usage_event(WorkflowUsageEvent(
+                provider="fixture", model="fixture", operation="tool", node="carry",
+                event_id=f"d0510-{cell}-usage-{index:03d}", input_tokens=3, output_tokens=2, total_tokens=5))
+            path = files / f"round-{index:03d}.txt"
+            path.write_text(f"{index:03d}".ljust(64, "a"), encoding="ascii")
+            return CapabilityResult(output=expected(index), artifacts=[WorkflowArtifact(
+                path=str(path), kind="file", source="d0510", owner_node="carry", metadata={"round": index})])
+
+        coordinator = FileWaitCoordinator(root / "native", clock=lambda: _NOW)
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: _NOW)
+        builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "native" / "journal.jsonl")))
+        builder.with_observation(ObservationConfig(
+            enabled=True, bundle_dir=str(root / "obs"), capture="full", artifacts="copy"))
+        for name, handler in {
+            "admission": lambda c, p: _Gate(status="answered" if c.metadata.get("resume_event") else "pending", data={}),
+            "carry": carry,
+            "again": lambda _c, _p: "more" if len(rounds) < total else "done",
+            "finish": lambda _c, p: p, "expired": lambda _c, p: p,
+        }.items():
+            builder.register_capability_spec(CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+        engine = builder.register_workflow(WorkflowBuilder("d0510-witness")
+            .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+            .step("carry")
+            .branch("again", {"more": "carry", "done": "finish"}, decider="again",
+                    bounds={"more": total}, exhausted={"more": "done"})
+            .step("finish").step("expired").build()).build()
+        initial = await engine.run("d0510-witness", {"cell": cell}, goal=WorkflowGoal(
+            goal_id=f"d0510-{cell}", workflow_type="d0510-witness", objective="composed cost witness",
+            metadata={"run_id": f"d0510-{cell}"}))
+        assert initial.status == "requires_user_input" and rounds == [], initial
+        assert meter.bucket is None
+        outcome = await engine.deliver_wait_event(initial.wait_handle, WaitEvent(
+            kind="signal", event_id=f"d0510-{cell}-admission", payload={"start": True}))
+        assert meter.bucket == "tail", meter.bucket
+        meter.bucket = None  # disarm: everything below is cold verification, never measured
+        run_id = initial.wait_handle.run_id
+
+        assert outcome.kind == "executed" and outcome.run_result.status == "completed", outcome
+        assert rounds == list(range(total))
+        assert outcome.run_result.read_output() == expected(total - 1)
+        journal = root / "native" / "journal.jsonl"
+        fresh = JsonlCheckpointStore(journal)
+        rows = fresh.list(run_id)
+        assert [row.step_index for row in rows] == list(range(len(rows)))
+        predecessor = None
+        for row in rows:
+            assert row.data["schema_version"] == CompiledProgressJournal.schema
+            assert row.metadata["content_sha256"] == CompiledProgressJournal._digest(row.data)
+            assert row.metadata["previous_content_sha256"] == predecessor
+            predecessor = row.metadata["content_sha256"]
+        machine = rows[-1].data["machine"]
+        carry_rows = [row for row in machine["node_results"] if row["node_id"] == "carry"]
+        assert len(carry_rows) == total and len(machine["artifacts"]) == total
+        events = [fresh.load_value(run_id, digest) for digest in machine["usage"]["event_refs"]]
+        ours = [event for event in events if event["event_id"].startswith(f"d0510-{cell}-usage-")]
+        assert [event["event_id"] for event in ours] == [f"d0510-{cell}-usage-{index:03d}" for index in range(total)]
+        assert sum(event["total_tokens"] for event in ours) == 5 * total
+        assert all(event["success"] and event["usage_error"] is None
+                   and not event["metadata"].get("usage_unknown") for event in events)
+        assert not machine["usage"].get("terminal_uncertainties")
+        value_bytes = set()
+        for index in range(history, total):
+            reference = carry_rows[index]["output_ref"]
+            assert fresh.load_value(run_id, reference["digest"]) == expected(index)
+            value_bytes.add(reference["size"])
+        assert len(value_bytes) == 1 and value_bytes.pop() > observation_values.INLINE_BODY_MAX_BYTES
+        payload_bodies, result_bodies, usage_seen = [], [], 0
+        for segment in sorted(path for path in (root / "obs" / run_id / "segments").iterdir() if path.is_dir()):
+            reader = ObservationReader(segment)
+            for item in reader.iter_detail_bodies(kinds={"tool_payload", "tool_result"}, max_body_bytes=4 * body_bytes):
+                body = json.loads(item.body_bytes)
+                if body.get("capability") == "carry":
+                    (payload_bodies if item.envelope.kind == "tool_payload" else result_bodies).append(
+                        (body, len(item.body_bytes)))
+            usage_seen += sum(1 for _ in reader.iter_usage_events())
+        assert len(payload_bodies) == len(result_bodies) == total and usage_seen == len(events)
+        assert [index for index, _ in meter.window_inputs] == list(range(history, total))
+        for index, received in meter.window_inputs:
+            (payload_body, payload_length), (result_body, result_length) = payload_bodies[index], result_bodies[index]
+            assert payload_body["payload"] == received and payload_length > observation_values.INLINE_BODY_MAX_BYTES
+            assert result_body["output"] == expected(index) and len(result_body["output"]["blob"]) == body_bytes
+            assert result_length > observation_values.INLINE_BODY_MAX_BYTES and len(result_body["artifact_refs"]) == 1
+        lengths = {}
+        with journal.open("rb") as source:
+            for line in source:
+                if line.strip():
+                    row = json.loads(line)
+                    lengths[(row["workflow_id"], row["step_index"])] = len(line.rstrip(b"\n"))
+        entry = {"cell": cell, "history_rounds": history, "window_rounds": window, "body_param_bytes": body_bytes,
+                 "window_value_bytes": carry_rows[history]["output_ref"]["size"], "history_at_window": meter.at_window,
+                 "journal_rows": len(rows), "journal_bytes": journal.stat().st_size, "usage_events_total": len(events)}
+        for name in ("window", "tail"):
+            entry[name] = rounded(meter.data[name])
+            entry[name]["journal_rows"] = len(meter.data[name]["rows"])
+            entry[name]["journal_row_bytes"] = sum(lengths[key] for key in meter.data[name]["rows"])
+        return entry
+
+    cells = [await run_cell("A", 16, small), await run_cell("B", 64, small), await run_cell("C", 16, large)]
+    assert cells[0]["window"]["executions"]["carry"] == window
+    assert len({json.dumps(cell["window"]["executions"], sort_keys=True) for cell in cells}) == 1
+    assert len({cell["window"]["phases"]["progress"]["calls"] for cell in cells}) == 1
+    record_property("d0510_witness", json.dumps({
+        "schema": "d0510-witness-v2",
+        "cells": cells,
+        "nesting": {
+            "progress": ["snapshot", "journal_record", "journal_record_usage"],
+            "journal_record": ["pack", "journal_save"], "journal_record_usage": ["journal_save"],
+            "journal_save": ["fence"], "fence": ["store"],
+            "capture_start": ["capture_detail"], "capture_terminal": ["capture_detail"],
+            "capture_detail": ["capture_persist only if the detail sink persists at record time"],
+            "byte_validation@<phase>": "the shared byte-safety walk, attributed to the timed phase that called it; never nested in itself; it is a child of that phase, so do not add it to the parent's own total",
+        },
+        "coverage": {
+            "counted": [
+                "checkpoints.json.dumps[sort_keys]: CompiledProgressJournal._digest (manifest hash, fence predecessor re-hash)",
+                "checkpoints.json.dumps[unsorted]: checkpoints._value_json (_put value hashing, immutable value writes)",
+                "run_values._value_json: run value admission and read verification encodings",
+                "canonical_json_bytes: observation_contract and observation_values attributes",
+                "observation_values.canonical_body_chunks: body measure, publish and body_sha256 passes",
+                "node_services.hashlib.sha256[data]: initial data of sha256 calls in node_services (invocation input digest)",
+                "journal_row_bytes: cold JSONL line lengths of rows saved inside each bucket",
+            ],
+            "not_counted": [
+                "gzip-compressed object bytes", "pydantic dump/validate traversals and model_dump_json",
+                "byte-safety walk bytes (walk time is the byte_validation@<phase> phases; calls through module-level imports in builder, flow_authoring, memory and planner are not timed)",
+                "sha256 update() bytes beyond the counted encoders",
+                "fence latest-row reverse read (its row length is in journal_row_bytes of the prior row)",
+            ],
+            "ascii": "json.dumps uses ensure_ascii=True and the fixture is ASCII: str length equals UTF-8 bytes",
+            "cpu": "cpu_s is process_time (all threads); thread_cpu_s is the calling thread only",
+        },
+    }, sort_keys=True))
+
+
 if __name__ == "__main__":
     asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))

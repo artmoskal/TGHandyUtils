@@ -236,3 +236,111 @@ def test_transport_data_uri_redaction_preserves_tool_arg_shape_without_raw_paylo
     assert "abcdef" not in str(redacted)
     assert not is_transport_data_uri(redacted["image_url"])
     assert_byte_safe(redacted, mode="prompt")
+
+
+def test_byte_safety_exact_builtin_containers_skip_impossible_inspection_and_eager_paths(monkeypatch):
+    """D0606: valid exact dict/list/tuple data formats no error path and runs no image or
+    instance-attribute probe that can never match those exact builtin types. A subclass keeps
+    the full inspection. Counts come from the walker's own module-level helpers."""
+    from collections import Counter
+
+    from ai_workflow_engine import byte_safety
+
+    calls = Counter()
+    for name in ("_key_label", "_iter_instance_attributes", "_is_image_input"):
+        original = getattr(byte_safety, name)
+
+        def counted(*args, _name=name, _original=original, **kwargs):
+            calls[_name] += 1
+            return _original(*args, **kwargs)
+
+        monkeypatch.setattr(byte_safety, name, counted)
+    rows = [{"node_id": f"n{index}", "status": "completed", "attempts": 1, "artifact_ids": [f"a{index}"],
+             "output_ref": {"digest": "0" * 64, "size": index}, "pair": (index, None)} for index in range(50)]
+    history = {"node_results": rows, "usage": {"events": [{"total_tokens": index} for index in range(20)]},
+               7: "non-str key", None: [1.5, True]}
+    for mode in ("persist", "prompt"):
+        assert_byte_safe(history, mode=mode, path="native_progress.snapshot")
+    assert calls == Counter(), calls
+
+    class Tagged(dict):
+        pass
+
+    assert_byte_safe({"wrapped": Tagged(ok=True)}, mode="persist")
+    assert calls["_iter_instance_attributes"] >= 1 and calls["_is_image_input"] >= 1, calls
+
+
+def test_byte_safety_refusals_and_valid_controls_keep_exact_messages():
+    """D0606 equivalence table: exact exception text (not a regex) for nested refusals, and valid
+    controls for non-str keys, cycles and repeated aliases, which the API does not refuse."""
+
+    class TaggedList(list):
+        pass
+
+    class SlottedDict(dict):
+        __slots__ = ("hidden",)
+
+    class BytesField(BaseModel):
+        raw: bytes = b"raw"
+
+    class ComputedBytes(BaseModel):
+        x: int = 1
+
+        @computed_field
+        @property
+        def raw(self) -> bytes:
+            return b"raw"
+
+    class PrivateBytes(BaseModel):
+        x: int = 1
+        _raw: bytes = PrivateAttr(default=b"raw")
+
+    tagged = TaggedList([1])
+    tagged.hidden = b"raw"
+    slotted = SlottedDict(a=1)
+    slotted.hidden = b"raw"
+    shared = [1, 2]
+    bad_alias = [b"raw"]
+    loop: list = []
+    loop.append(loop)
+    loop.append({"self": loop})
+    uri = "data:image/png;base64,aGk="
+    unsupported = ("state[0].o is unsupported prompt/checkpoint state type object; "
+                   "emit JSON-like scalars, containers, or EvidenceRefs instead")
+    refusals = [
+        ({"a": [1, {"b": b"raw"}]}, "persist", "state", "state.a[1].b contains raw bytes"),
+        ({"outer": {b"k": 1}}, "persist", "state", "state.outer.<key 0> contains raw bytes"),
+        ([(1, bytearray(b"raw"))], "persist", "state", "state[0][1] contains raw bytes"),
+        ({"m": memoryview(b"raw")}, "persist", "state", "state.m contains raw bytes"),
+        ({1: b"raw"}, "persist", "state", "state.<value 0> contains raw bytes"),
+        ({"a": 1, 2: [b"raw"]}, "persist", "state", "state.<value 1>[0] contains raw bytes"),
+        ({"": b"raw"}, "persist", "state", "state.<value 0> contains raw bytes"),
+        ({"k" * 100: b"raw"}, "persist", "state", "state." + "k" * 80 + " contains raw bytes"),
+        ({"a": shared, "b": shared, "c": b"raw"}, "persist", "state", "state.c contains raw bytes"),
+        ({"a": bad_alias, "b": bad_alias}, "persist", "state", "state.a[0] contains raw bytes"),
+        ({"t": tagged}, "persist", "state", "state.t.hidden contains raw bytes"),
+        ({"s": slotted}, "persist", "state", "state.s.hidden contains raw bytes"),
+        ({"m": BytesField()}, "persist", "state", "state.m.raw contains raw bytes"),
+        ([ComputedBytes()], "persist", "state", "state[0].raw contains raw bytes"),
+        ({"p": PrivateBytes()}, "persist", "state", "state.p._raw contains raw bytes"),
+        ({"it": iter([1])}, "persist", "state", "state.it is a non-replayable iterator/generator"),
+        ([{"o": object()}], "persist", "state", unsupported),
+        ({"img": [_image()]}, "persist", "state", "state.img[0] contains ImageInput transport payload"),
+        ({"msgs": [{"text": uri}]}, "prompt", "state", "state.msgs[0].text contains data URI base64 media"),
+        ({"a": [b"raw"]}, "persist", "native_progress.snapshot", "native_progress.snapshot.a[0] contains raw bytes"),
+    ]
+    for value, mode, root, expected in refusals:
+        with pytest.raises(ValueError) as caught:
+            assert_byte_safe(value, mode=mode, path=root)
+        assert type(caught.value) is ValueError and str(caught.value) == expected, (expected, str(caught.value))
+
+    valid = [
+        ({1: "ok", None: [1, 2], (1, 2): {"x": 1}}, "prompt"),
+        ({1: "ok", None: [1, 2], (1, 2): {"x": 1}}, "persist"),
+        (loop, "persist"),
+        (loop, "prompt"),
+        ({"a": shared, "b": shared}, "persist"),
+        ({"msgs": [{"text": uri}]}, "persist"),
+    ]
+    for value, mode in valid:
+        assert_byte_safe(value, mode=mode)

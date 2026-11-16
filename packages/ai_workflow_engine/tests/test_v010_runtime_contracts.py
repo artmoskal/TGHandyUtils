@@ -908,12 +908,13 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         (its annotation failed the release contract), so the fix-forward advanced it to 0.7.23;
         the engine-v0.15.3 tagged suite failed two timing fixtures before publication, so the
         next fix-forward advanced it to 0.7.24; the engine-v0.15.4 tagged suite failed one
-        cooperative-cancellation fixture before publication, so the next fix-forward advances
-        it to 0.7.25."""
+        cooperative-cancellation fixture before publication, so the next fix-forward advanced
+        it to 0.7.25. The engine-v0.15.6 byte-safety walk correction rebuilds every companion
+        from a new source epoch, so it advances to 0.7.26."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.25", (
+    assert ai_workflow_tools.__version__ == "0.7.26", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )

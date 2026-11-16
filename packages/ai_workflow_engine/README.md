@@ -5,14 +5,22 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.5` is the release candidate.**
-> `engine-v0.15.1` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.15.6` is the release candidate.**
+> `engine-v0.15.5` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.6 release delta.** Every persisted progress revision, usage revision and checkpoint save
+> runs the shared byte-safety check. It now walks exact builtin dicts, lists and tuples without the
+> image, iterator and instance-attribute probes those exact types can never match, and it formats
+> the error path of a container's keys and items only when one is refused (custom-type, model and
+> attribute paths may still be formatted as before). Accepted and refused values and every error
+> message are unchanged; subclasses and other types keep the full inspection. Engine `0.15.6`,
+> tools `0.7.26`, and viewer `0.4.26` provide unique artifact identities.
 >
 > **v0.15.5 release delta.** This fix-forward release replaces `engine-v0.15.2`, `engine-v0.15.3`
 > and `engine-v0.15.4`; none of them shipped, so never pin any of those tags. The 0.15.2 tag's
@@ -200,7 +208,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.5`, tools `0.7.25`, viewer `0.4.25`; companion changes are release
+> Candidate matrix: engine `0.15.6`, tools `0.7.26`, viewer `0.4.26`; companion changes are release
 > identity only, and both companions require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.

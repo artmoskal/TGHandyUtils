@@ -34,6 +34,39 @@ _ALLOWED_VALUE_LEAVES = (
     IPv4Address,
     IPv6Address,
 )
+_ITEM, _KEY, _VALUE = 0, 1, 2
+
+
+class _ChildPath:
+    """One container child's error path, rendered only when a refusal message is built.
+
+    It renders byte-identically to the eager ``f"{path}[{i}]"``, ``f"{path}.<key {i}>"`` and
+    ``f"{path}.{_key_label(key, i)}"`` it replaces. Rendering walks the parent chain in a loop
+    (never recursion) and calls only the pure ``_key_label``, never a custom key ``str``/``repr``.
+    Instances live for one assertion call; nothing is cached.
+    """
+
+    __slots__ = ("parent", "kind", "key", "index")
+
+    def __init__(self, parent: str | _ChildPath, kind: int, key: Any, index: int) -> None:
+        self.parent, self.kind, self.key, self.index = parent, kind, key, index
+
+    def __str__(self) -> str:
+        segments: list[str] = []
+        node: str | _ChildPath = self
+        while type(node) is _ChildPath:
+            if node.kind == _ITEM:
+                segments.append(f"[{node.index}]")
+            elif node.kind == _KEY:
+                segments.append(f".<key {node.index}>")
+            else:
+                segments.append(f".{_key_label(node.key, node.index)}")
+            node = node.parent
+        segments.append(f"{node}")
+        return "".join(reversed(segments))
+
+    def __format__(self, spec: str) -> str:
+        return format(str(self), spec)
 
 
 def _iter_strict_json_chunks(value: Any) -> Iterator[str]:
@@ -110,13 +143,27 @@ def _assert_byte_safe(
     value: Any,
     *,
     mode: ByteSafetyMode,
-    path: str,
+    path: str | _ChildPath,
     seen: set[int],
 ) -> None:
     value_type = type(value)
     if value_type in _EXACT_PRIMITIVES:
         if value_type is str and mode == "prompt":
             assert_prompt_text_safe(value, path=path)
+        return
+    if value_type is dict or value_type is list or value_type is tuple:
+        # An EXACT dict/list/tuple (identity, never metaclass equality) is never bytes, an
+        # ImageInput or an iterator, and carries no instance __dict__ or slots, so those probes are
+        # skipped. Subclasses and look-alike types fall through to the full inspection below. The
+        # alias/cycle guard and every key and item are still checked.
+        object_id = id(value)
+        if object_id in seen:
+            return
+        seen.add(object_id)
+        if value_type is dict:
+            _walk_mapping(value, mode=mode, path=path, seen=seen)
+        else:
+            _walk_iterable(value, mode=mode, path=path, seen=seen)
         return
     if isinstance(value, (bytes, bytearray, memoryview)):
         raise ValueError(f"{path} contains raw bytes")
@@ -150,6 +197,7 @@ def _assert_byte_safe(
         return
     if isinstance(value, Mapping):
         _walk_mapping(value, mode=mode, path=path, seen=seen)
+        _walk_instance_attributes(value, mode=mode, path=path, seen=seen)
         return
     if isinstance(value, (set, frozenset)):
         _walk_iterable(value, mode=mode, path=path, seen=seen)
@@ -182,25 +230,24 @@ def _walk_mapping(
     value: Mapping[Any, Any],
     *,
     mode: ByteSafetyMode,
-    path: str,
+    path: str | _ChildPath,
     seen: set[int],
 ) -> None:
+    """Every key, then its value, in item order. Instance attributes are the caller's step."""
     for index, (key, item) in enumerate(value.items()):
-        key_path = f"{path}.<key {index}>"
-        _assert_byte_safe(key, mode=mode, path=key_path, seen=seen)
-        _assert_byte_safe(item, mode=mode, path=f"{path}.{_key_label(key, index)}", seen=seen)
-    _walk_instance_attributes(value, mode=mode, path=path, seen=seen)
+        _assert_byte_safe(key, mode=mode, path=_ChildPath(path, _KEY, None, index), seen=seen)
+        _assert_byte_safe(item, mode=mode, path=_ChildPath(path, _VALUE, key, index), seen=seen)
 
 
 def _walk_iterable(
     value: Any,
     *,
     mode: ByteSafetyMode,
-    path: str,
+    path: str | _ChildPath,
     seen: set[int],
 ) -> None:
     for index, item in enumerate(value):
-        _assert_byte_safe(item, mode=mode, path=f"{path}[{index}]", seen=seen)
+        _assert_byte_safe(item, mode=mode, path=_ChildPath(path, _ITEM, None, index), seen=seen)
 
 
 def _walk_pydantic_model(
