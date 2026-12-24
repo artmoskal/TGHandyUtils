@@ -1184,3 +1184,12 @@ async def test_repair_prompt_lands_after_the_state_block_deterministically():
     repair_messages = client.requests[1].messages
     assert "WORKING STATE" in (repair_messages[-2].content or "")
     assert "invalid" in (repair_messages[-1].content or "").lower()
+
+
+async def test_a_finish_cut_at_the_length_limit_is_not_the_final_answer():
+    cut = LLMResponse(text='{"caption": "half", "confidence": 0.5}', stop_reason="length")
+    client = ScriptedLLM(cut, cut)
+    planner = _planner(client, max_repair_rounds=1)
+    decision = await planner.next_step(_context(), AgentRunRequest(prompt="Describe it"), [])
+    assert decision.action == "fail"
+    assert "cut off" in decision.rationale

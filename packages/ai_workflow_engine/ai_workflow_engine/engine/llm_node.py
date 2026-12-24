@@ -20,7 +20,10 @@ from ai_workflow_engine.observability_capture import (
     llm_request_payload,
     llm_response_payload,
 )
-from ai_workflow_engine.parsing import STRUCTURED_REPAIR_PROMPT
+from ai_workflow_engine.parsing import (
+    STRUCTURED_REPAIR_PROMPT,
+    reject_cut_answer,
+)
 from ai_workflow_engine.budget import WorkflowBudgetExceeded
 from ai_workflow_engine.usage import invoke_metered_chat
 
@@ -480,6 +483,7 @@ class StructuredLLMNode:
                     invocation_id=invocation_id,
                 )
                 validating_response = True
+                reject_cut_answer(response)
                 parsed = self.parser.parse(self._apply_pre_parse(response.text, attempt, content_hash))
                 if self.validator:
                     self.validator(parsed)
@@ -597,6 +601,7 @@ class StructuredLLMNode:
                     invocation_id=invocation_id,
                 )
                 validating_response = True
+                reject_cut_answer(output)
                 parsed = self.parser.parse(self._apply_pre_parse(raw_text, attempt, content_hash))
                 if self.validator:
                     self.validator(parsed)

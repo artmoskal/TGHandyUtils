@@ -184,3 +184,48 @@ async def test_blocking_provider_failure_does_not_spend_semantic_repair(error):
     # not Python object identity across the bridge.
     assert str(raised.value) == str(error)
     assert client.calls == 1
+
+
+# ---------------------------------------------------------------- fences and cut answers
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '{"value": "run ```python\\nprint(1)\\n``` now"}',
+        '```json\n{"value": "run ```python\\nprint(1)\\n``` now"}\n```',
+        'Sure! {"value": "run ```python\\nprint(1)\\n``` now"} Done.',
+    ],
+)
+def test_a_fence_inside_a_json_string_does_not_cut_the_answer(text):
+    assert Answer.model_validate_json(WEAK_MODEL_CLEANER(text)).value == "run ```python\nprint(1)\n``` now"
+
+
+def test_a_think_tag_inside_a_json_string_stays():
+    text = '{"value": "the <think>tag</think> is data"}'
+    assert WEAK_MODEL_CLEANER(text) == text
+
+
+class CutLLM(CountingFakeLLM):
+    def invoke(self, messages):
+        message = super().invoke(messages)
+        cut = self.calls == 1
+        message.response_metadata = {"finish_reason": "length" if cut else "stop"}
+        return message
+
+
+async def test_an_answer_cut_at_the_length_limit_is_repaired_not_accepted():
+    # The cleaner finds a complete inner object, so the cut answer would parse.
+    llm = CutLLM(['{"items": [{"value": "first of many"}, {"val', '{"value": "whole"}'])
+    result = await _node(llm, pre_parse=WEAK_MODEL_CLEANER).run({"topic": "x"})
+    assert result.value == "whole"
+    assert llm.calls == 2
+
+
+async def test_a_plain_client_answer_cut_at_the_length_limit_is_an_error():
+    from ai_workflow_engine import LLMResponse
+
+    async def client(_request):
+        return LLMResponse(text='{"value": "looks complete"}', stop_reason="max_tokens")
+
+    with pytest.raises(StructuredOutputError, match="cut off"):
+        await _node(client).run({"topic": "x"})

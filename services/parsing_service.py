@@ -13,6 +13,7 @@ from core.interfaces import IParsingService, IConfig, IUserPreferencesRepository
 from core.exceptions import ParsingError
 from core.logging import get_logger
 from services.llm_factory import create_anki_chat_model, llm_cost_class, llm_provider_label
+from ai_workflow_engine.parsing import reject_cut_answer
 from ai_workflow_engine.prompt_loader import load_prompt_template
 from ai_workflow_engine.usage import invoke_metered_chat
 
@@ -358,6 +359,7 @@ class ParsingService(IParsingService):
                            f"Total: {usage.get('total_tokens', 0)}")
             
             # Parse the output
+            reject_cut_answer(output)
             parsed_task = self.parser.parse(output.content)
             logger.debug(f"Parsed task: {parsed_task}")
             

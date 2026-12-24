@@ -12,8 +12,9 @@ parse/repair path still applies.
 
 from __future__ import annotations
 
+import json
 import re
-from typing import Callable
+from typing import Any, Callable
 
 TextCleaner = Callable[[str], str]
 
@@ -24,9 +25,19 @@ _OPEN_THINK_RE = re.compile(r"<think(?:ing)?>", re.IGNORECASE)
 _FENCE_RE = re.compile(r"```(?:json|JSON)?\s*\n?(.*?)```", re.DOTALL)
 
 
+def _is_json(text: str) -> bool:
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        return False
+    return True
+
+
 def strip_think_tags(text: str) -> str:
     """Remove ``<think>…</think>`` / ``<thinking>…</thinking>`` reasoning blocks."""
 
+    if _is_json(text):
+        return text  # a tag in valid JSON is part of a string value
     cleaned = _THINK_TAG_RE.sub("", text)
     # Handle a dangling, never-closed think tag: keep whatever precedes it.
     match = _OPEN_THINK_RE.search(cleaned)
@@ -38,11 +49,25 @@ def strip_think_tags(text: str) -> str:
 
 
 def extract_fenced_json(text: str) -> str:
-    """Return the body of the first \\```json …\\``` (or plain \\```) fence, if any."""
+    """Return the body of the first \\```json …\\``` (or plain \\```) fence, if any.
+
+    Only a fence AROUND the answer counts. A fence inside a JSON string is part of the answer:
+    it neither starts the body nor ends it.
+    """
 
     match = _FENCE_RE.search(text)
-    if not match:
+    if not match or _is_json(text):
         return text
+    payload = extract_first_json_object(text)
+    if payload != text and text.find(payload) < match.start() and _is_json(payload):
+        return text  # the JSON starts before the fence, so the fence is inside or after it
+    # The first closing fence that leaves valid JSON is the real one.
+    end = text.find("```", match.start(1))
+    while end != -1:
+        body = text[match.start(1) : end].strip()
+        if body and _is_json(body):
+            return body
+        end = text.find("```", end + 3)
     body = match.group(1).strip()
     return body if body else text
 
@@ -116,3 +141,33 @@ Return a corrected JSON object only. Do not include prose or Markdown fences.
 
 Original request:
 {original_prompt}"""
+
+
+_LENGTH_STOP_REASONS = {"length", "max_tokens", "max_output_tokens", "model_length"}
+
+
+def reject_cut_answer(response: Any) -> None:
+    """Raise ``ValueError`` when the provider says it stopped at its output length limit.
+
+    A cut answer can still parse (a cleaner may find a complete inner object), so the stop
+    reason is checked before parsing. Reads ``LLMResponse.stop_reason`` or a LangChain message's
+    ``response_metadata``; a client that reports no reason is not judged.
+    """
+
+    reason: Any = getattr(response, "stop_reason", None)
+    if not isinstance(reason, str):
+        metadata = getattr(response, "response_metadata", None)
+        metadata = metadata if isinstance(metadata, dict) else {}
+        reason = next(
+            (
+                metadata[key]
+                for key in ("finish_reason", "stop_reason", "done_reason")
+                if isinstance(metadata.get(key), str)
+            ),
+            None,
+        )
+    if reason is not None and reason.strip().lower() in _LENGTH_STOP_REASONS:
+        raise ValueError(
+            f"the answer was cut off at the model's output length limit (stop reason: {reason}); "
+            "return a complete, shorter answer"
+        )

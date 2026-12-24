@@ -37,6 +37,18 @@ class TestParsingServiceFallback:
         service.llm = Mock()
         return service
     
+    def test_an_answer_cut_at_the_length_limit_is_not_used(self, parsing_service):
+        """A cut answer goes to the static fallback, even when it happens to parse."""
+        answer = Mock(
+            content='{"title": "Half a", "description": "x", "due_time": "2035-01-01T09:00:00"}',
+            response_metadata={"finish_reason": "length"},
+        )
+        with patch('services.parsing_service.invoke_metered_chat', return_value=answer):
+            result = parsing_service.parse_content_to_task(
+                content_message="remind me tomorrow 3pm", owner_name="Test User", location="UTC"
+            )
+        assert result["title"] == "remind me tomorrow 3pm"
+
     def test_llm_failure_fallback_to_static_patterns(self, parsing_service):
         """Test that static patterns work when LLM fails."""
         # Mock LLM to fail

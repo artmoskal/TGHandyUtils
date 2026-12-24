@@ -14,7 +14,10 @@ from pydantic import BaseModel, ValidationError
 
 from ai_workflow_engine.engine.agent import AgentCapability
 from ai_workflow_engine._runtime_state import current_observation_capture
-from ai_workflow_engine.parsing import STRUCTURED_REPAIR_PROMPT
+from ai_workflow_engine.parsing import (
+    STRUCTURED_REPAIR_PROMPT,
+    reject_cut_answer,
+)
 from ai_workflow_engine.engine.capabilities import CapabilityRegistry, CapabilityRuntime
 from ai_workflow_engine.llm_protocol import ChatMessage, LLMCallable, LLMRequest, ToolSpec
 from ai_workflow_engine.llm_protocol import (
@@ -174,6 +177,7 @@ class LLMAgentPlanner:
 
             last_text = response.text
             try:
+                reject_cut_answer(response)
                 output = self._finish_output(response.text)
                 return AgentStepDecision(action="finish", output=output)
             except Exception as exc:
