@@ -273,3 +273,22 @@ async def test_parallel_items_that_report_usage_from_threads_share_one_journal_s
     assert result.status == "completed", result.error
     saved = store.latest("threads")
     assert len(saved.data["machine"]["usage"]["event_refs"]) == 8
+
+
+async def test_a_parallel_item_that_raises_stops_the_others():
+    from ai_workflow_engine.engine.capabilities import CapabilityCall, gather_capability_calls
+
+    finished = []
+
+    async def invoke(call, index):
+        if index == 0:
+            await asyncio.sleep(0)
+            raise RuntimeError("the journal refused")
+        await asyncio.sleep(0.05)
+        finished.append(index)
+
+    with pytest.raises(RuntimeError, match="the journal refused"):
+        await gather_capability_calls(
+            [CapabilityCall(name="c", payload=i) for i in range(4)], max_parallel=2, invoke_call=invoke)
+    await asyncio.sleep(0.2)
+    assert finished == []

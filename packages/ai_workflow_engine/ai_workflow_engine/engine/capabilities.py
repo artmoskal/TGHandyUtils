@@ -575,7 +575,15 @@ async def gather_capability_calls(
                 result = await invoke_call(call, index)
             return result if retain is None else retain(index, result)
 
-        return await asyncio.gather(*(invoke(call, index) for index, call in enumerate(calls)))
+        tasks = [asyncio.ensure_future(invoke(call, index)) for index, call in enumerate(calls)]
+        try:
+            return await asyncio.gather(*tasks)
+        except Exception:
+            # The run has already failed: siblings must not go on working and spending.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
 
     items = list(calls)
     results = dict(cached_results or {})
