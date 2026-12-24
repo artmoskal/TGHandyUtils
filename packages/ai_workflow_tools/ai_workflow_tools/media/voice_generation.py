@@ -10,6 +10,7 @@ from typing import Any, Optional
 
 from ai_workflow_engine.models import WorkflowUsageEvent
 from ai_workflow_engine.usage_events import record_usage_event
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class VoiceGenerationError(RuntimeError):
@@ -29,8 +30,9 @@ class VoiceGenerationRequest:
     metadata: dict[str, Any] = field(default_factory=dict)
 
 
-@dataclass(frozen=True)
-class GeneratedVoiceAudio:
+class GeneratedVoiceAudio(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
     path: str
     basename: str
     provider: str
@@ -39,7 +41,7 @@ class GeneratedVoiceAudio:
     output_format: str
     request_id: Optional[str] = None
     character_count: int = 0
-    usage_metadata: dict[str, Any] = field(default_factory=dict)
+    usage_metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 def create_voice_generator(config: Any):

@@ -120,3 +120,28 @@ def test_register_from_catalog_rejects_client_entries_with_guidance():
 def test_unknown_tool_name_fails_loudly_listing_the_catalog():
     with pytest.raises(ValueError, match="cli_agent"):
         tool_entry("definitely_not_a_tool")
+
+
+async def test_the_catalogued_voice_tool_returns_its_audio(tmp_path):
+    from ai_workflow_engine.models import SafetyPolicy, WorkflowProfile
+    from ai_workflow_tools.media.voice_generation import GeneratedVoiceAudio
+
+    class FakeVoiceGenerator:
+        async def generate(self, request):
+            return GeneratedVoiceAudio(
+                path=f"{request.output_dir}/{request.output_basename}", basename=request.output_basename,
+                provider="fake", model=request.model, voice_id="v", output_format=request.output_format,
+            )
+
+    voice = tool_entry("voice_generation").builder(generator=FakeVoiceGenerator())
+    engine = WorkflowEngine()
+    engine.register_capability_spec(voice.spec, voice)
+    engine.register_workflow(
+        WorkflowBuilder("speak").step("voice_generation").build(),
+        profile=WorkflowProfile(workflow_type="speak", safety=SafetyPolicy(allowed_side_effects=["external_call"])),
+    )
+
+    result = await engine.run("speak", {"text": "hi", "output_dir": str(tmp_path), "output_basename": "a.mp3"})
+
+    assert result.status == "completed", result.error
+    assert result.read_output()["basename"] == "a.mp3"
