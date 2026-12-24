@@ -71,8 +71,8 @@ Do not concatenate files or sum `meta.json` totals manually.
 - `CapabilityRuntime` records tool request/result and artifacts.
 - `StructuredLLMNode` records rendered prompt and model response at the call site.
 - `LLMAgentPlanner` records memory projection, prompt, response, and tool episode events.
-- External/BYO clients may use `PromptCapturingLLMClient`; clients already called by engine workers
-  must not be wrapped again.
+- External/BYO clients may use `PromptCapturingLLMClient`, which also records the usage of each call,
+  so it counts in the run's budget. Clients already called by engine workers must not be wrapped again.
 - The run session enriches identity once before sinks/usage aggregation so result, snapshot, and bundle
   see the same records.
 

@@ -600,6 +600,7 @@ def test_a_later_step_that_receives_the_call_id_in_its_input_is_not_a_second_req
 async def test_an_untyped_step_after_a_provider_call_does_not_lose_the_run(tmp_path):
     from ai_workflow_engine import ObservationConfig, WorkflowEngineBuilder
     from ai_workflow_engine.observability_capture import ObservationCapture
+    from ai_workflow_viewer import FileEventSource
 
     engine = WorkflowEngineBuilder().with_observation(
         ObservationConfig(enabled=True, bundle_dir=str(tmp_path))).build()
@@ -618,6 +619,8 @@ async def test_an_untyped_step_after_a_provider_call_does_not_lose_the_run(tmp_p
 
     result = await engine.run("two", {})
     assert result.status == "completed" and result.read_output() == {"used": "done"}
+    run = FileEventSource(result.observation_bundle_path).read()
+    assert [event.invocation_id for event in run.usage_events] == ["inv-1"]
 
 
 async def test_a_broken_character_in_tool_arguments_does_not_lose_the_run(tmp_path):
