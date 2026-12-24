@@ -368,6 +368,62 @@ def test_test_wrapper_help_still_succeeds(tmp_path: Path):
     assert "Usage: ./test.sh" in completed.stdout
 
 
+def _write_sandbox_suite(tmp_path: Path, files: dict[str, str]) -> None:
+    source_root = Path(__file__).resolve().parents[2]
+    sandbox = tmp_path / "repo"
+    for directory in (
+        "tests",
+        "packages/ai_workflow_engine/tests",
+        "packages/ai_workflow_tools/tests",
+        "packages/ai_workflow_viewer/tests",
+    ):
+        (sandbox / directory).mkdir(parents=True)
+    # The real pytest.ini matters: its own ``-q`` is what hid the collected test ids.
+    (sandbox / "pytest.ini").write_bytes((source_root / "pytest.ini").read_bytes())
+    for name, body in files.items():
+        (sandbox / name).write_text(body, encoding="utf-8")
+
+
+def test_test_wrapper_batches_the_collected_files_of_one_tier(tmp_path: Path):
+    unit = "import pytest\n\n@pytest.mark.unit\ndef test_{0}():\n    pass\n"
+    _write_sandbox_suite(
+        tmp_path,
+        {
+            "tests/test_a.py": unit.format("a"),
+            "tests/test_b.py": unit.format("b"),
+            "tests/test_c.py": unit.format("c"),
+            "tests/test_paid.py": unit.format("paid").replace("unit", "integration"),
+        },
+    )
+
+    completed, trace = _invoke_copied_test_wrapper(tmp_path, "unit", "--batch", "2")
+
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert "Found 3 test files" in completed.stdout
+    calls = trace.with_name(trace.name + ".calls").read_text(encoding="utf-8")
+    assert "targets=tests/test_a.py tests/test_b.py\n" in calls
+    assert "test_paid.py" not in calls
+    # One batch cannot reach the whole suite's coverage floor, so it must not be held to it.
+    assert "--cov-fail-under=0" in calls
+
+
+def test_test_wrapper_shows_why_batch_collection_failed(tmp_path: Path):
+    _write_sandbox_suite(tmp_path, {"tests/test_broken.py": "import no_such_module_here\n"})
+
+    completed, _trace = _invoke_copied_test_wrapper(tmp_path, "unit", "--batch", "2")
+
+    assert completed.returncode != 0
+    assert "no_such_module_here" in completed.stdout + completed.stderr
+
+
+def test_test_wrapper_never_collects_a_batch_by_running_it():
+    """``all --batch`` once left out --collect-only and so ran every paid suite silently."""
+
+    text = (Path(__file__).resolve().parents[2] / "test.sh").read_text(encoding="utf-8")
+
+    assert "python -m pytest -o addopts= --collect-only " in text
+
+
 @pytest.mark.unit
 def test_engine_runtime_limits_is_the_one_app_budget_boundary():
     """R1: the application normalizes its ceilings ONCE into typed RuntimeLimits.

@@ -68,8 +68,8 @@ Test Types:
   all           Run all tests (blocked unless ALLOW_PAID_TESTS=1)
 
 Options:
-  --batch SIZE       Run tests in batches of SIZE (default: all at once)
-  --start INDEX      Start from test INDEX (default: 0, use with --batch)
+  --batch SIZE       Run test files in batches of SIZE (default: all at once)
+  --start INDEX      Start from test file INDEX (default: 0, use with --batch)
   --help, -h         Show this help message
   --                 Everything after -- is passed to pytest
 
@@ -203,11 +203,14 @@ run_tests() {
     local test_files="$1"
     local batch_label="$2"
     
+    local extra_args=("${PYTEST_EXTRA_ARGS[@]}")
     local coverage_suffix=""
     local coverage_html_dir="htmlcov"
     if [ -n "$batch_label" ]; then
         coverage_suffix="-$batch_label"
         coverage_html_dir="htmlcov-$batch_label"
+        # The coverage floor is for the whole suite; one batch cannot reach it.
+        extra_args=(--cov-fail-under=0 "${extra_args[@]}")
     fi
     
     TEST_TARGETS="$test_files" docker-compose -f docker-compose.test.yml run --rm \
@@ -243,7 +246,7 @@ run_tests() {
             shift 3
             args+=("$@")
             "${args[@]}"
-        ' bash "$TEST_TYPE" "$coverage_html_dir" "$coverage_suffix" "${PYTEST_EXTRA_ARGS[@]}"
+        ' bash "$TEST_TYPE" "$coverage_html_dir" "$coverage_suffix" "${extra_args[@]}"
 }
 
 # Run tests with or without batching
@@ -253,13 +256,16 @@ if [ -n "$BATCH_SIZE" ]; then
     # Collect test files based on marker
     MARKER_FILTER=""
     if [ "$TEST_TYPE" != "all" ]; then
-        MARKER_FILTER="--collect-only -m $TEST_TYPE"
+        MARKER_FILTER="-m $TEST_TYPE"
     fi
     
-    TEST_FILES=$(docker-compose -f docker-compose.test.yml run --rm -e RUNNING_IN_DOCKER=1 bot-test bash -c "
-        cd /app && \
-        python -m pytest tests packages/ai_workflow_engine/tests packages/ai_workflow_tools/tests packages/ai_workflow_viewer/tests $MARKER_FILTER -q | grep '::' | cut -d':' -f1 | sort -u
-    " 2>/dev/null | grep -v "^$")
+    # addopts is cleared because its own -q, on top of this one, replaces test ids with counts.
+    if ! COLLECTED=$(docker-compose -f docker-compose.test.yml run --rm -T -e RUNNING_IN_DOCKER=1 bot-test bash -c "python -m pytest -o addopts= --collect-only -q $MARKER_FILTER tests packages/ai_workflow_engine/tests packages/ai_workflow_tools/tests packages/ai_workflow_viewer/tests"); then
+        printf '%s\n' "$COLLECTED" | grep -v '::' | tail -40 >&2 || true
+        echo -e "${RED}❌ Could not collect the tests; nothing was run.${NC}" >&2
+        exit 1
+    fi
+    TEST_FILES=$(printf '%s\n' "$COLLECTED" | tr -d '\r' | sed -n 's/^\([^ :]*\.py\)::.*/\1/p' | sort -u)
     
     # Convert to array
     IFS=$'\n' read -rd '' -a TEST_ARRAY <<<"$TEST_FILES" || true
