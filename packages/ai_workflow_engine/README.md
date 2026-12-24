@@ -23,8 +23,9 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >
 > *Runs that now fail instead of going on:*
 >
-> - A `.human()` or `.wait()` capability that returns `rejected` or `partial` fails its node. Return
->   `accepted` for a real answer, or `provisional` to go on with a guess.
+> - A `.human()` or `.wait()` capability that returns `rejected`, `failed` or `partial` fails its node.
+>   `rejected` and `failed` win over a `pending` or `provisional` status inside the answer. Return
+>   `accepted` for a real answer, with a `provisional` answer inside to go on with a guess.
 > - An evaluator's fallback counts only when it returns `accepted`.
 > - An evaluator that returns its own retry, retrace or replan decision needs that route declared:
 >   `.evaluate(..., on_reject=Retry(...) / Retrace(...) / Replan(...))`.
@@ -51,9 +52,11 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >
 > *Waits, recovery and saved runs:*
 >
-> - **`with_wait_coordinator(..., lease_seconds=...)` sets how long a delivery owns its wait.** The
->   default stays 300 seconds and is not renewed. If you redeliver `stalled()` waits, set it above your
->   longest continuation. A crashed run becomes recoverable only after that time.
+> - **Not fixed by default, an option exists: a slow continuation can run twice.** A delivery owns its
+>   wait for 300 seconds, and this is not renewed. You are exposed when your driver redelivers
+>   `stalled()` waits and a continuation takes longer, if the run has no checkpoint store or the step is
+>   marked safe to retry. Then set `with_wait_coordinator(..., lease_seconds=...)` above your longest
+>   continuation. A crashed run becomes recoverable only after that time.
 > - `continue_time_exhausted` accepts a run that was cut shortly before its limit, which is how ordinary
 >   time-outs end, and the continued step gets its own input again.
 > - A local pause after a finished durable wait can be resumed, a run that paused on a durable wait can
@@ -90,12 +93,13 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   [its guide](../ai_workflow_tools/README.md#locked-subscription-run). Know its limits:
 >   - Two points are unproven. `isUsingOverage: true` was never seen, so it is an assumption that a paid
 >     call reports it; and the check comes after the model has worked, so it detects a paid call and does
->     not prevent it.
+>     not prevent it. A run gives one report and is not checked again after it.
 >   - A search that contains "@" is not stopped. Your code sees it in `tool_uses`, after it was sent.
 >   - "Finished questions are not asked again" holds when you continue the paused run. A new
 >     `engine.run()` asks everything again.
->   - One real call with this command worked, started from a shell. The Python code itself was tested
->     with a stand-in program.
+>   - Two real calls worked, one of them through the Python code (Claude Code 2.1.358 on a Mac).
+> - `claude_p` reports thinking tokens as `reasoning_output_tokens`; before, it was always 0. Output
+>   totals and cost figures do not change.
 > - The `claude_p` MCP config file has its own name per run and is deleted afterwards. `codex_exec` gets
 >   MCP `env` values through the child's environment. Code that calls `build_cli_agent_invocation` itself
 >   must add `invocation.env` to that environment and delete `invocation.mcp_config_path` after the run.
@@ -105,6 +109,9 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   dropped. A tool result is sent to the model once, not twice.
 > - `GeneratedVoiceAudio` is a frozen Pydantic model: build it with keyword arguments.
 > - A Codex run that times out in a reused folder no longer returns the previous run's answer.
+>
+> *Model answers:* a code fence or a `<think>` tag inside a JSON string no longer cuts the answer, also
+> when the JSON has a fence or text around it.
 >
 > *Carried from 0.15.6:* the byte-safety check that runs on every persisted progress revision, usage
 > revision and checkpoint save walks exact builtin dicts, lists and tuples without probes they can never
