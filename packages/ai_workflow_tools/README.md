@@ -241,7 +241,9 @@ node = StructuredLLMNode(
 verdict = await node.run({"summary": "all scenarios passed"})
 ```
 
-`ConsoleLLMClient` refuses images and tool-calling turns before spawning a process. Use
+`ConsoleLLMClient` accepts images: it writes them as files into a temporary working folder
+that the agent reads and that is deleted when the call ends. It refuses tool-calling turns and
+tool-result images before spawning a process. Use
 `CliAgentCapability` when the episode needs tools, MCP, staged assets, or workspace artifacts.
 
 ## OpenAI-Compatible Provider
