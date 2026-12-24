@@ -216,27 +216,30 @@ async def test_latest_partial_attempt_remains_terminal_truth():
     assert result.error == "final timeout"
 
 
-async def test_an_expired_child_returns_no_output_instead_of_its_input(monkeypatch):
-    from ai_workflow_engine import child_window
-    from ai_workflow_engine.engine.runner import _GraphFailsafeExpired
+async def test_an_expired_child_returns_no_output_instead_of_its_input():
+    from ai_workflow_engine.models import SchedulingPolicy
 
-    async def expire(invocation, window):
-        # The child's own fail-safe fired: its work was slow to stop at the soft limit.
-        invocation.close()
-        raise _GraphFailsafeExpired(window, containment_failed=False)
-
-    monkeypatch.setattr(child_window, "_invoke_graph_with_failsafe", expire)
+    lane = SchedulingPolicy(mode="queue", backend_key="gpu")
+    started, release = asyncio.Event(), asyncio.Event()
     received = []
     pages = [{"page": 1}]
 
-    child = WorkflowBuilder("child").step("slow").with_limits(RuntimeLimits(timeout_s=30)).build()
+    async def work(_ctx, _payload):
+        started.set()
+        await release.wait()
+        return {"done": True}
+
+    child = (
+        WorkflowBuilder("child").step("work", scheduling=lane).with_limits(RuntimeLimits(timeout_s=1.0)).build()
+    )
     engine = (
         WorkflowEngineBuilder()
         .with_profile(_profile("parent"))
-        .register_capability("slow", lambda _c, _p: {}, kind="deterministic")
+        .register_capability("work", work, kind="deterministic")
         .register_capability("list", lambda _c, _p: pages, kind="deterministic")
         .register_capability("after", lambda _c, p: received.append(p) or {"ok": True}, kind="deterministic")
         .register_workflow(child)
+        .register_workflow(WorkflowBuilder("holder").step("work", scheduling=lane).build())
         .register_workflow(WorkflowBuilder("parent").subworkflow("sub", workflow="child").step("after").build())
         .register_workflow(
             WorkflowBuilder("fan").step("list").fanout("all", capability="child_cap", items_key="list").build()
@@ -244,10 +247,18 @@ async def test_an_expired_child_returns_no_output_instead_of_its_input(monkeypat
         .build()
     )
     engine.register_workflow_capability("child_cap", "child")
-    result = await engine.run("parent", {"request": "secret input"})
-    assert result.node("sub").status == "partial"
-    assert received == [None]
+    # Another run holds the lane, so the child spends its whole time limit in the queue.
+    holder = asyncio.create_task(engine.run("holder", {}))
+    await started.wait()
+    try:
+        result = await engine.run("parent", {"request": "secret input"})
+        fanned = await engine.run("fan", {})
+    finally:
+        release.set()
+    assert (await holder).status == "completed"
 
-    fanned = await engine.run("fan", {})
+    assert result.node("sub").status == "partial", result.error
+    assert "exhausted its execution window" in result.node("sub").error
+    assert received == [None]
     assert fanned.node("all") is not None, fanned.error
     assert pages[0] not in (fanned.read_output() or [])
