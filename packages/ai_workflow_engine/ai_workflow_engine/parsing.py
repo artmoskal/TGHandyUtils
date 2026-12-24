@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 TextCleaner = Callable[[str], str]
 
@@ -171,3 +171,56 @@ def reject_cut_answer(response: Any) -> None:
             f"the answer was cut off at the model's output length limit (stop reason: {reason}); "
             "return a complete, shorter answer"
         )
+
+
+def answer_error_text(exc: Exception, output_model: Optional[type] = None) -> str:
+    """Describe a parse or schema failure without quoting the model's answer.
+
+    LangChain and Pydantic put the answer into ``str(exc)``. That text belongs in the repair
+    request, where the model corrects it, and not in logs or in an error a consumer may show.
+    """
+
+    from pydantic import ValidationError
+
+    quotes_answer = hasattr(exc, "llm_output")  # LangChain's OutputParserException
+    if not quotes_answer and not isinstance(exc, (ValidationError, json.JSONDecodeError)):
+        return str(exc)  # a validator's own message, or the length-limit message above
+    cause: Optional[BaseException] = exc
+    while cause is not None:
+        if isinstance(cause, ValidationError):
+            names = _declared_names(output_model)
+            return "; ".join(
+                f"{_error_path(error['loc'], names)}: {error['type']}"
+                for error in cause.errors(include_input=False, include_url=False, include_context=False)
+            )
+        if isinstance(cause, json.JSONDecodeError):
+            return f"invalid JSON: {cause}"
+        cause = cause.__cause__ or cause.__context__
+    return "the answer could not be parsed"
+
+
+def _declared_names(output_model: Optional[type]) -> set[str]:
+    """Every field name the output schema declares, at any depth."""
+
+    names: set[str] = set()
+
+    def walk(value: Any) -> None:
+        if isinstance(value, dict):
+            properties = value.get("properties")
+            if isinstance(properties, dict):
+                names.update(properties)
+            for item in value.values():
+                walk(item)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item)
+
+    if output_model is not None:
+        walk(output_model.model_json_schema())
+    return names
+
+
+def _error_path(loc: tuple[Any, ...], names: set[str]) -> str:
+    # A path part that is neither an index nor a declared field is a key the model wrote.
+    parts = [str(part) if isinstance(part, int) or part in names else "*" for part in loc]
+    return ".".join(parts) or "answer"

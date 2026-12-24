@@ -229,3 +229,60 @@ async def test_a_plain_client_answer_cut_at_the_length_limit_is_an_error():
 
     with pytest.raises(StructuredOutputError, match="cut off"):
         await _node(client).run({"topic": "x"})
+
+
+# ---------------------------------------------------------------- errors do not quote the answer
+
+class Counted(BaseModel):
+    n: int
+    note: str = ""
+    extra: dict[str, int] = {}
+
+
+@pytest.mark.parametrize("transport", ["langchain", "callable"])
+@pytest.mark.parametrize(
+    "answer, expected",
+    [
+        ('{"n": "MARKER7", "note": "MARKER7"}', "n: int_parsing"),
+        ('{"n": 1, "extra": {"MARKER7": "x"}}', "extra.*: int_parsing"),
+        ('{"n": 1, "note": "MARKER7", oops}', "line 1 column"),
+    ],
+)
+async def test_invalid_answers_are_reported_without_their_text(caplog, transport, answer, expected):
+    from ai_workflow_engine import LLMResponse
+
+    prompts = []
+
+    class LangChainShaped:
+        def invoke(self, messages):
+            prompts.append(str(messages))
+            return SimpleNamespace(content=answer)
+
+    async def client(request):
+        prompts.append(request.user)
+        return LLMResponse(text=answer)
+
+    node = StructuredLLMNode(
+        name="counted", config=object(), output_model=Counted, prompt_template="Count {topic}.",
+        input_variables=["topic"], llm=LangChainShaped() if transport == "langchain" else client,
+    )
+    with caplog.at_level("INFO"), pytest.raises(StructuredOutputError) as failure:
+        await node.run({"topic": "x"})
+
+    warnings = [r.getMessage() for r in caplog.records if "structured_llm_node_failed" in r.getMessage()]
+    assert len(warnings) == 2
+    assert "MARKER7" not in caplog.text
+    assert "MARKER7" not in str(failure.value)
+    assert expected in str(failure.value) and all(expected in line for line in warnings)
+    assert failure.value.__cause__ is None and failure.value.__context__ is None
+    # The model still sees its own answer, because that is what it corrects.
+    assert "MARKER7" in prompts[1]
+
+
+async def test_a_validator_message_is_reported_as_written():
+    def refuse(_parsed):
+        raise ValueError("the total must match the rows")
+
+    llm = CountingFakeLLM(['{"value": "a"}', '{"value": "b"}'])
+    with pytest.raises(StructuredOutputError, match="the total must match the rows"):
+        await _node(llm, validator=refuse).run({"topic": "x"})

@@ -16,6 +16,7 @@ from ai_workflow_engine.engine.agent import AgentCapability
 from ai_workflow_engine._runtime_state import current_observation_capture
 from ai_workflow_engine.parsing import (
     STRUCTURED_REPAIR_PROMPT,
+    answer_error_text,
     reject_cut_answer,
 )
 from ai_workflow_engine.engine.capabilities import CapabilityRegistry, CapabilityRuntime
@@ -89,7 +90,8 @@ class LLMAgentPlanner:
     ) -> AgentStepDecision:
         base_messages = self._messages_from_history(request, history, context)
         active_tools = [self.tool_specs[name] for name in request.allowed_tools if name in self.tool_specs]
-        last_error = ""
+        last_error = ""  # quotes the answer: for the repair request only
+        public_error = ""
         last_text = ""
 
         for repair_round in range(self.max_repair_rounds + 1):
@@ -182,11 +184,12 @@ class LLMAgentPlanner:
                 return AgentStepDecision(action="finish", output=output)
             except Exception as exc:
                 last_error = str(exc)
+                public_error = answer_error_text(exc, self.output_model)
 
         return AgentStepDecision(
             action="fail",
             output=last_text,
-            rationale=f"{self.node_name} finish parsing failed: {last_error}",
+            rationale=f"{self.node_name} finish parsing failed: {public_error}",
         )
 
     def _messages_from_history(

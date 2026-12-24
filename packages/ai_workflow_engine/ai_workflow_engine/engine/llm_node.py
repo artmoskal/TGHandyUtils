@@ -22,6 +22,7 @@ from ai_workflow_engine.observability_capture import (
 )
 from ai_workflow_engine.parsing import (
     STRUCTURED_REPAIR_PROMPT,
+    answer_error_text,
     reject_cut_answer,
 )
 from ai_workflow_engine.budget import WorkflowBudgetExceeded
@@ -383,7 +384,8 @@ class StructuredLLMNode:
         # attributed — calling self.llm here would silently run the DEFAULT-model client
         # (or a LangChain client, crashing) whenever a profile routed elsewhere.
         client = self._llm_for_profile(profile)
-        last_error = ""
+        last_error = ""  # quotes the answer: for the repair request only
+        public_error = ""
         for attempt in range(1, 2 + self.max_repair_rounds):
             invocation_id = new_provider_invocation_id()
             validating_response = False
@@ -510,6 +512,7 @@ class StructuredLLMNode:
                     # retain their identity and must not spend a semantic-repair attempt.
                     raise
                 last_error = str(exc)
+                public_error = answer_error_text(exc, self.output_model)
                 logger.warning(
                     "structured_llm_node_failed %s",
                     json.dumps(
@@ -517,13 +520,13 @@ class StructuredLLMNode:
                             "node": self.name,
                             "attempt": attempt,
                             "content_hash": content_hash,
-                            "error": last_error[:500],
+                            "error": public_error[:500],
                             "client": "plain_callable",
                         },
                         sort_keys=True,
                     ),
                 )
-        raise StructuredOutputError(f"{self.name} returned invalid structured output: {last_error}")
+        raise StructuredOutputError(f"{self.name} returned invalid structured output: {public_error}")
 
     def _invoke_with_retry(
         self,
@@ -537,7 +540,8 @@ class StructuredLLMNode:
         from ai_workflow_engine.token_estimation import estimate_text_tokens
         from ai_workflow_engine.usage_contract import new_provider_invocation_id
 
-        last_error = ""
+        last_error = ""  # quotes the answer: for the repair request only
+        public_error = ""
         for attempt in range(1, 2 + self.max_repair_rounds):
             invocation_id = new_provider_invocation_id()
             validating_response = False
@@ -625,6 +629,7 @@ class StructuredLLMNode:
                 if not validating_response:
                     raise
                 last_error = str(exc)
+                public_error = answer_error_text(exc, self.output_model)
                 logger.warning(
                     "structured_llm_node_failed %s",
                     json.dumps(
@@ -632,12 +637,12 @@ class StructuredLLMNode:
                             "node": self.name,
                             "attempt": attempt,
                             "content_hash": content_hash,
-                            "error": last_error[:500],
+                            "error": public_error[:500],
                         },
                         sort_keys=True,
                     ),
                 )
-        raise StructuredOutputError(f"{self.name} returned invalid structured output: {last_error}")
+        raise StructuredOutputError(f"{self.name} returned invalid structured output: {public_error}")
 
     def _format_prompt(self, values: dict[str, Any]) -> PromptBundle:
         if self.prompt_renderer is not None and (self._prompt_ref or self._static_prompt_ref):
