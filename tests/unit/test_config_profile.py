@@ -556,6 +556,21 @@ def test_engine_runtime_limits_is_mock_safe_and_never_invents_caps():
     assert engine_runtime_limits(None).max_text_calls is None
 
 
+def test_dollar_settings_accept_decimal_amounts():
+    root = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHON_DOTENV_DISABLED": "1", "PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])}
+    env.update({"WORKFLOW_MAX_ESTIMATED_USD_PER_RUN": "0.50", "ANKI_ELEVENLABS_USD_PER_1K_CHARS": "0.20"})
+    script = (
+        "import json; from config import Config; "
+        "print(json.dumps([Config.WORKFLOW_MAX_ESTIMATED_USD_PER_RUN, Config.ANKI_ELEVENLABS_USD_PER_1K_CHARS]))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [0.5, 0.2]
+
+
 @pytest.mark.unit
 def test_reminder_profile_restores_run_ceilings_from_the_app_boundary():
     """R1 regression (the review's #1 finding): the reminder graph lost its per-run

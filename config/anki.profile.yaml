@@ -107,4 +107,4 @@ settings:
   anki_elevenlabs_voice_id: bBNhdwrIjl4fcVYiRbT2
   anki_elevenlabs_output_format: mp3_44100_128
   anki_elevenlabs_timeout_seconds: 60
-  anki_elevenlabs_usd_per_1k_chars: 0
+  anki_elevenlabs_usd_per_1k_chars: 0.0  # written as a decimal, so an override may be one too

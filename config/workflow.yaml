@@ -34,7 +34,7 @@ settings:
   workflow_max_text_calls_per_run: 16
   workflow_max_image_calls_per_run: 1
   workflow_max_voice_calls_per_run: 1
-  workflow_max_estimated_usd_per_run: 0
+  workflow_max_estimated_usd_per_run: 0.0  # written as a decimal, so an override may be one too
   database_timeout: 30
   default_task_platform: todoist
   scheduler_interval: 20
