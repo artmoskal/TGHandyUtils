@@ -120,6 +120,8 @@ class NodeSchedulingServices(Protocol):
 
     def complete(self, *, key: str, run_id: str) -> None: ...
 
+    async def wait_for_turn(self, key: str, run_id: str) -> bool: ...
+
     def active_run_id(self, key: str) -> Optional[str]: ...
 
     def register_task(self, key: str, run_id: str, task: "asyncio.Task[Any]") -> None: ...
@@ -285,12 +287,52 @@ class NodeSchedulingRuntime:
         self.scheduler = scheduler or WorkflowScheduler()
         self._tasks: Dict[str, tuple[str, asyncio.Task[Any]]] = {}
         self._cancellations: Dict[tuple[str, str], str] = {}
+        # One future per run waiting in a queue: True = its turn, False = replaced by newer work.
+        self._turns: Dict[tuple[str, str], "asyncio.Future[bool]"] = {}
 
     def submit(self, *, key: str, run_id: str, payload: Any, policy: Any) -> Any:
-        return self.scheduler.submit(key=key, run_id=run_id, payload=payload, policy=policy)
+        decision = self.scheduler.submit(key=key, run_id=run_id, payload=payload, policy=policy)
+        # A "latest only" submit replaces what was queued: tell the replaced runs.
+        queued = set(self.scheduler.queued_run_ids(key))
+        for lane, waiting in list(self._turns):
+            if lane == key and waiting not in queued and waiting != self.scheduler.active_run_id(key):
+                self._settle_turn(key, waiting, False)
+        return decision
 
     def complete(self, *, key: str, run_id: str) -> None:
-        self.scheduler.complete(key=key, run_id=run_id)
+        promoted = self.scheduler.complete(key=key, run_id=run_id)
+        if promoted is not None:
+            self._settle_turn(key, promoted.run_id, True)
+
+    async def wait_for_turn(self, key: str, run_id: str) -> bool:
+        """Wait until a queued run may start; False when newer work replaced it.
+
+        The caller owns the slot after True and must ``complete`` it. When the wait itself is
+        cancelled (run limit, caller), the run leaves the queue or gives its slot on.
+        """
+
+        if self.scheduler.active_run_id(key) != run_id:
+            promoted = self.scheduler.promote_if_idle(key)
+            if promoted is not None and promoted.run_id != run_id:
+                self._settle_turn(key, promoted.run_id, True)
+        if self.scheduler.active_run_id(key) == run_id:
+            return True
+        if run_id not in self.scheduler.queued_run_ids(key):
+            return False
+        turn = self._turns[(key, run_id)] = asyncio.get_running_loop().create_future()
+        try:
+            return await turn
+        except asyncio.CancelledError:
+            self.scheduler.withdraw(key=key, run_id=run_id)
+            self.complete(key=key, run_id=run_id)
+            raise
+        finally:
+            self._turns.pop((key, run_id), None)
+
+    def _settle_turn(self, key: str, run_id: str, value: bool) -> None:
+        turn = self._turns.get((key, run_id))
+        if turn is not None and not turn.done():
+            turn.set_result(value)
 
     def active_run_id(self, key: str) -> Optional[str]:
         return self.scheduler.active_run_id(key)

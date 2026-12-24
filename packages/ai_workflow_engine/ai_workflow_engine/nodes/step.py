@@ -57,7 +57,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                     metadata={k: v for k, v in schedule_metadata.items() if v is not None},
                 )
             )
-            if decision.action in ("drop", "coalesce"):
+            if decision.action == "drop":
                 denied = CapabilityResult(
                     status="rejected",
                     error=f"scheduling {decision.action}: {decision.reason}",
@@ -66,6 +66,24 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                 return services.record(
                     state, node, denied, attempts=1, input_ref=selected.ref,
                     force_status="failed", error=denied.error,
+                )
+            if decision.action in ("queue", "queue_latest", "coalesce"):
+                if not await services.scheduling.wait_for_turn(lane, run_id):
+                    replaced = CapabilityResult(
+                        status="rejected",
+                        error=f"scheduling superseded: queued run {run_id} was replaced by newer work",
+                        metadata={"scheduling": "superseded", "lane": lane, "run_id": run_id},
+                    )
+                    return services.record(
+                        state, node, replaced, attempts=1, input_ref=selected.ref,
+                        force_status="failed", error=replaced.error,
+                    )
+                services.runtime.trace_sink.record(
+                    WorkflowTraceEvent(
+                        node=node.id,
+                        decision="schedule:promote",
+                        metadata={"lane": lane, "run_id": run_id},
+                    )
                 )
             if decision.action == "cancel_previous":
                 cancel_error = await _cancel_previous_scheduled_run(services, 
@@ -84,7 +102,7 @@ def build_step_node(services, definition: WorkflowDefinition, node: WorkflowNode
                         state, node, denied, attempts=1, input_ref=selected.ref,
                         force_status="failed", error=cancel_error,
                     )
-                if services.scheduling.active_run_id(lane) != run_id:
+                if not await services.scheduling.wait_for_turn(lane, run_id):
                     superseded = CapabilityResult(
                         status="failed",
                         error=f"scheduling superseded: run {run_id} was not promoted",

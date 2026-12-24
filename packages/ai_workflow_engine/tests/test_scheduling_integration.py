@@ -340,3 +340,118 @@ def test_executor_rebinds_after_closed_loop_for_sequential_asyncio_run():
     assert first.read_output() == "first-loop"
     assert second.status == "completed"
     assert second.read_output() == "second-loop"
+
+
+def _lane_engine(work, mode, **policy):
+    lane = SchedulingPolicy(mode=mode, backend_key="gpu", **policy)
+    return (
+        WorkflowEngineBuilder()
+        .register_capability("work", work, kind="llm")
+        .register_workflow(WorkflowBuilder("flow").step("work", scheduling=lane).build())
+        .build()
+    )
+
+
+async def _settle():
+    for _ in range(50):
+        await asyncio.sleep(0)
+
+
+def _gated_work():
+    gates, order, running = {}, [], []
+
+    async def work(_ctx, payload):
+        order.append(payload)
+        running.append(payload)
+        assert len(running) == 1, "two runs on one lane"
+        try:
+            await gates.setdefault(payload, asyncio.Event()).wait()
+        finally:
+            running.remove(payload)
+        return payload
+
+    return work, gates, order
+
+
+async def _start(engine, order, payload):
+    task = asyncio.create_task(engine.run("flow", payload))
+    for _ in range(500):
+        await asyncio.sleep(0.001)
+        if payload in order or any(
+            (e.decision or "").startswith("schedule:") and e.decision != "schedule:promote"
+            for e in engine.trace_sink.events[_start.seen:]
+        ):
+            break
+    _start.seen = len(engine.trace_sink.events)
+    await _settle()
+    return task
+
+
+_start.seen = 0
+
+
+@pytest.mark.parametrize("mode", ["queue", "replay_process_all"])
+async def test_queued_steps_run_one_after_another(mode):
+    work, gates, order = _gated_work()
+    engine = _lane_engine(work, mode, max_queue_size=2)
+    _start.seen = 0
+    tasks = [await _start(engine, order, name) for name in ("a", "b", "c")]
+    assert order == ["a"]
+    for name in ("a", "b", "c"):
+        gates.setdefault(name, asyncio.Event()).set()
+    results = await asyncio.wait_for(asyncio.gather(*tasks), 5)
+    assert [r.read_output() for r in results] == ["a", "b", "c"]
+    assert order == ["a", "b", "c"]
+    # The lane is free again.
+    assert (await asyncio.wait_for(engine.run("flow", "a"), 5)).status == "completed"
+
+
+@pytest.mark.parametrize("mode", ["run_latest", "live_latest_only", "coalesce"])
+async def test_newer_queued_work_replaces_older_queued_work(mode):
+    work, gates, order = _gated_work()
+    engine = _lane_engine(work, mode)
+    _start.seen = 0
+    first, old, new = [await _start(engine, order, name) for name in ("a", "old", "new")]
+    replaced = await asyncio.wait_for(old, 5)
+    assert replaced.status == "failed" and "superseded" in replaced.error
+    for name in ("a", "new"):
+        gates.setdefault(name, asyncio.Event()).set()
+    results = await asyncio.wait_for(asyncio.gather(first, new), 5)
+    assert [r.read_output() for r in results] == ["a", "new"]
+    assert order == ["a", "new"]
+
+
+async def test_a_cancelled_waiting_run_leaves_the_queue():
+    work, gates, order = _gated_work()
+    engine = _lane_engine(work, "queue", max_queue_size=2)
+    _start.seen = 0
+    first, gone, last = [await _start(engine, order, name) for name in ("a", "gone", "last")]
+    gone.cancel()
+    await asyncio.gather(gone, return_exceptions=True)
+    for name in ("a", "last"):
+        gates.setdefault(name, asyncio.Event()).set()
+    results = await asyncio.wait_for(asyncio.gather(first, last), 5)
+    assert [r.status for r in results] == ["completed", "completed"]
+    assert order == ["a", "last"]
+
+
+def test_the_backend_slot_is_tracked_for_promoted_and_overlapping_runs():
+    from ai_workflow_engine import WorkflowScheduler
+
+    capped = SchedulingPolicy(mode="run_immediately", backend_key="gpu", max_backend_concurrency=2)
+    scheduler = WorkflowScheduler()
+    for run_id in ("a", "b"):
+        assert scheduler.submit(key="gpu", run_id=run_id, payload=None, policy=capped).action == "accept"
+    scheduler.complete(key="gpu", run_id="a")
+    scheduler.complete(key="gpu", run_id="b")
+    assert scheduler.submit(key="gpu", run_id="c", payload=None, policy=capped).action == "accept"
+    assert scheduler.submit(key="gpu", run_id="d", payload=None, policy=capped).action == "accept"
+
+    queued = SchedulingPolicy(mode="queue", backend_key="gpu", max_backend_concurrency=1)
+    one = SchedulingPolicy(mode="run_immediately", backend_key="gpu", max_backend_concurrency=1)
+    scheduler = WorkflowScheduler()
+    scheduler.submit(key="lane", run_id="a", payload=None, policy=one)
+    scheduler.submit(key="lane", run_id="b", payload=None, policy=queued)
+    scheduler.complete(key="lane", run_id="a")
+    assert scheduler.active_run_id("lane") == "b"
+    assert scheduler.submit(key="other", run_id="c", payload=None, policy=one).action == "drop"

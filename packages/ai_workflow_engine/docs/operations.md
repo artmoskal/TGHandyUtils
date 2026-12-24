@@ -655,7 +655,10 @@ consent around the engine:
   `single_flight_cancel`, `live_latest_only`, `run_latest`, `drop_stale`, `drop_not_queue`,
   `coalesce`, `fan_out_gather`, `replay_process_all`. When `backend_key` is set the engine serialises
   that lane (`max_backend_concurrency` bounds it) and **holds the backend slot until the worker
-  actually completes** — the correct tool for a single-flight local GPU/VLM lane. Do not build a
+  actually completes** — the correct tool for a single-flight local GPU/VLM lane. A queued run
+  waits for its turn inside its own run time limit; when `run_latest`, `live_latest_only` or
+  `coalesce` replaces it with newer work, it fails as superseded. A queued step must not start, from
+  inside its own handler, another queued step on the same lane: that one would wait for it. Do not build a
   second scheduler in product code around the engine.
 - **Raw-media export double consent** — exporting raw media requires BOTH the profile/ceiling
   permission AND the per-node opt-in `WorkflowNode.allow_raw_media_export=True`. Neither alone exports
