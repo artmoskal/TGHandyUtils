@@ -158,12 +158,25 @@ async def test_run_timeout_actually_bounds_slow_async_work(caplog):
     assert '"outcome": "partial"' in caplog.text
 
 
-async def test_remaining_finite_run_refuses_uninterruptible_downstream_work_as_typed_partial():
+async def test_remaining_finite_run_refuses_uninterruptible_downstream_work_as_typed_partial(
+    monkeypatch,
+):
+    from ai_workflow_engine.run_session import WorkflowRunSession
+
+    # The run spends its budget on this clock, not on the wall clock, so a slow machine cannot
+    # push the engine past its own fail-safe between the two steps.
+    clock_now = [0.0]
+    start_window = WorkflowRunSession.start_execution_window
+    monkeypatch.setattr(
+        WorkflowRunSession,
+        "start_execution_window",
+        lambda session, **kwargs: start_window(session, **{**kwargs, "clock": lambda: clock_now[0]}),
+    )
     calls = {"after": 0}
 
     async def consume(_ctx, _payload):
-        await asyncio.sleep(1.0)
-        return {"unreachable": True}
+        clock_now[0] = 57.95  # 0.05 s left of 60, after the run's own 2 s cleanup reserve
+        return {"spent": "almost the whole run"}
 
     def after(_ctx, _payload):
         calls["after"] += 1
@@ -171,7 +184,7 @@ async def test_remaining_finite_run_refuses_uninterruptible_downstream_work_as_t
 
     engine = (
         WorkflowEngineBuilder()
-        .with_profile(_profile("exhausted", timeout_s=0.2))
+        .with_profile(_profile("exhausted", timeout_s=60.0))
         .register_capability("consume", consume, kind="deterministic")
         .register_capability("after", after, kind="deterministic")
         .register_workflow(WorkflowBuilder("exhausted").step("consume").step("after").build())
@@ -191,7 +204,7 @@ async def test_remaining_finite_run_refuses_uninterruptible_downstream_work_as_t
     )
     assert terminal.metadata["timeout_reason"] == "execution_window_exceeded"
     remaining_hard = terminal.metadata["execution_window"]["hard_timeout_s"]
-    assert 0 <= remaining_hard < 0.06
+    assert 0 < remaining_hard < 0.06
     assert "run_limit" in terminal.metadata["execution_window"]["limiting_sources"]
 
 
