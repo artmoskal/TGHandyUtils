@@ -604,6 +604,28 @@ def test_reminder_profile_restores_run_ceilings_from_the_app_boundary():
     assert budget_from_limits(registered.limits).max_text_calls == 16
 
 
+def test_every_per_run_limit_can_be_set():
+    root = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHON_DOTENV_DISABLED": "1", "PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])}
+    env.update({
+        "WORKFLOW_MAX_WORKER_CALLS_PER_RUN": "1",
+        "WORKFLOW_MAX_INPUT_TOKENS_PER_CALL": "2",
+        "WORKFLOW_MAX_OUTPUT_TOKENS_PER_CALL": "3",
+        "WORKFLOW_MAX_IMAGES_PER_CALL": "4",
+        "WORKFLOW_MAX_ESTIMATED_USD_PER_CALL": "0.5",
+    })
+    script = (
+        "import json; from config import Config, engine_runtime_limits; l = engine_runtime_limits(Config); "
+        "print(json.dumps([l.max_worker_calls, l.max_input_tokens_per_call, l.max_output_tokens_per_call, "
+        "l.max_images_per_call, l.max_estimated_usd_per_call]))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout) == [1, 2, 3, 4, 0.5]
+
+
 @pytest.mark.unit
 def test_engine_runtime_limits_rejects_malformed_budget_settings_loudly():
     """R13 (recheck finding #5): a typo'd ceiling must never silently mean 'no cap'.

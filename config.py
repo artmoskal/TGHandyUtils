@@ -61,6 +61,11 @@ WORKFLOW_OVERRIDE_MAP = {
     "ELEVENLABS_USD_PER_1K_CHARS": ("settings", "anki_elevenlabs_usd_per_1k_chars"),
     "USAGE_TRACKING_ENABLED": ("settings", "workflow_usage_tracking_enabled"),
     "SHOW_USAGE_IN_REPLY": ("settings", "workflow_show_usage_in_reply"),
+    "MAX_WORKER_CALLS_PER_RUN": ("settings", "workflow_max_worker_calls_per_run"),
+    "MAX_INPUT_TOKENS_PER_CALL": ("settings", "workflow_max_input_tokens_per_call"),
+    "MAX_OUTPUT_TOKENS_PER_CALL": ("settings", "workflow_max_output_tokens_per_call"),
+    "MAX_IMAGES_PER_CALL": ("settings", "workflow_max_images_per_call"),
+    "MAX_ESTIMATED_USD_PER_CALL": ("settings", "workflow_max_estimated_usd_per_call"),
     "MAX_TEXT_CALLS_PER_RUN": ("settings", "workflow_max_text_calls_per_run"),
     "MAX_IMAGE_CALLS_PER_RUN": ("settings", "workflow_max_image_calls_per_run"),
     "MAX_VOICE_CALLS_PER_RUN": ("settings", "workflow_max_voice_calls_per_run"),
@@ -334,6 +339,12 @@ class Config(IConfig):
     # Optional because ElevenLabs pricing depends on account/plan. Example: 0.20 means $0.20 / 1k chars.
     ANKI_ELEVENLABS_USD_PER_1K_CHARS: float = _float_setting('anki_elevenlabs_usd_per_1k_chars', 0)
     WORKFLOW_ELEVENLABS_USD_PER_1K_CHARS: float = ANKI_ELEVENLABS_USD_PER_1K_CHARS
+    # Off (0) unless set.
+    WORKFLOW_MAX_WORKER_CALLS_PER_RUN: int = _int_setting('workflow_max_worker_calls_per_run', 0)
+    WORKFLOW_MAX_INPUT_TOKENS_PER_CALL: int = _int_setting('workflow_max_input_tokens_per_call', 0)
+    WORKFLOW_MAX_OUTPUT_TOKENS_PER_CALL: int = _int_setting('workflow_max_output_tokens_per_call', 0)
+    WORKFLOW_MAX_IMAGES_PER_CALL: int = _int_setting('workflow_max_images_per_call', 0)
+    WORKFLOW_MAX_ESTIMATED_USD_PER_CALL: float = _float_setting('workflow_max_estimated_usd_per_call', 0)
     WORKFLOW_MAX_VOICE_CALLS_PER_RUN: int = _int_setting('workflow_max_voice_calls_per_run', 1)
     WORKFLOW_USAGE_TRACKING_ENABLED: bool = _bool_setting('workflow_usage_tracking_enabled', True)
     WORKFLOW_SHOW_USAGE_IN_REPLY: bool = _bool_setting('workflow_show_usage_in_reply', True)
