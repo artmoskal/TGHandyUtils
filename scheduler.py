@@ -2,6 +2,7 @@
 
 import asyncio
 import html
+from dataclasses import replace
 from datetime import datetime, timezone
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from dateutil import parser
@@ -109,6 +110,10 @@ async def _send_reminder(task):
     if not telegram_notifications:
         logger.info(f"Skipping reminder for user {task.user_id} (notifications disabled): {task.title}")
         return
+    
+    # Voice reminders used to be saved without a chat; a private chat has the same number as its user.
+    if not task.chat_id:
+        task = replace(task, chat_id=task.user_id)
     
     # Escape special characters to prevent markdown parsing issues
     safe_title = html.escape(task.title)

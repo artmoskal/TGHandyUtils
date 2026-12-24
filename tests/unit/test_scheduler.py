@@ -129,6 +129,20 @@ class TestTaskScheduler:
             assert "Dr. Smith" in call_args[1]['text']
     
     @pytest.mark.asyncio
+    async def test_reminder_saved_without_a_chat_goes_to_its_user(self):
+        task = TaskDBFactory(
+            user_id=self.test_user_id, chat_id=0, message_id=0, due_time="2024-01-01T12:00:00Z"
+        )
+        with patch('scheduler.bot', create=True) as mock_bot, \
+             patch('scheduler.services') as mock_services:
+            mock_bot.send_message = AsyncMock()
+            await _process_task_reminder(task, datetime.now(timezone.utc))
+
+        assert mock_bot.send_message.call_args.kwargs["chat_id"] == self.test_user_id
+        repo = mock_services.get_recipient_task_service.return_value.task_repo
+        repo.delete.assert_called_once_with(task.id)
+
+    @pytest.mark.asyncio
     async def test_send_reminder_with_screenshot_task(self):
         """Test sending reminder for screenshot task."""
         # Create screenshot task using factory
