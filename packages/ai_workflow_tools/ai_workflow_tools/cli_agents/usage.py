@@ -537,13 +537,18 @@ def _normalize_claude_usage(usage: dict[str, Any]) -> NormalizedTokenUsage:
     cache_read = _strict_counter(usage, "cache_read_input_tokens", default=0)
     cache_creation = _strict_counter(usage, "cache_creation_input_tokens", default=0)
     raw_output = _strict_counter(usage, "output_tokens", default=0)
+    # Thinking is a part of output_tokens. It is a detail: a count that makes no sense is left out.
+    details = usage.get("output_tokens_details")
+    thinking = _strict_optional_int(details.get("thinking_tokens")) if isinstance(details, dict) else None
+    if thinking is None or thinking > raw_output:
+        thinking = 0
     return NormalizedTokenUsage(
         counter_schema="claude_disjoint_cache",
         uncached_input_tokens=raw_input,
         cache_read_input_tokens=cache_read,
         cache_creation_input_tokens=cache_creation,
-        non_reasoning_output_tokens=raw_output,
-        reasoning_output_tokens=0,
+        non_reasoning_output_tokens=raw_output - thinking,
+        reasoning_output_tokens=thinking,
         raw_input_tokens=raw_input,
         raw_output_tokens=raw_output,
     )

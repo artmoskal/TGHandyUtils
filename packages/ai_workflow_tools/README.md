@@ -187,17 +187,19 @@ result = await claude(context, CliAgentRequest(
 ```
 
 - It does not start when the environment names another way to pay (`ANTHROPIC_API_KEY` and similar),
-  or when `claude auth status` shows anything but a claude.ai subscription. A successful sign-in check
-  is remembered for the process.
-- It is stopped when it has other tools than asked for, an MCP server or an API key.
+  or when `claude auth status` fails or shows anything but a claude.ai subscription. It asks before
+  every run, which took about 0.1 seconds on a Mac.
+- It is stopped when it has or calls another tool than asked for, or has an MCP server or an API key.
 - It fails and gives no answer when it reports paid overage, or does not clearly say that it is off.
-  Its usage is still recorded.
+  Its usage is still recorded. `text` and `parsed` hold an answer only when the run is accepted.
 - `tool_uses` holds the searches and what they returned; `weekly_utilization` is the used part of the
   weekly limit (0.7 = 70%).
 
-**The overage check detects a paid call; it does not prevent one.** In the two runs seen, the report
-came after the model had already answered at least once. `isUsingOverage: true` was never seen, so it is an assumption that a
-paid call reports it. To prevent paid calls, switch overage off in the account.
+**The overage check detects a paid call; it does not prevent one.** The report comes when the model
+has already worked, and its place varies: in one real run it came after the answer, in two after the
+first tool call. One report is all a run gives, so a run that goes on after a "false" is not checked
+again. `isUsingOverage: true` was never seen, so it is an assumption that a paid call reports it. To
+prevent paid calls, switch overage off in the account.
 
 Claude Code still tells the model the account's e-mail address. A search that contains it has already
 been sent when your code can see it in `tool_uses`.

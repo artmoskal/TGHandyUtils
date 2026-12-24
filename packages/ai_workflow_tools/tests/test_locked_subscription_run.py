@@ -1,7 +1,7 @@
 """The locked-down subscription run of claude_p.
 
-The stream fixtures are cut down from one real locked call (Claude Code 2.1.358, 24 Dec 2026, a
-made-up question): its order and field names, with other values. ``isUsingOverage: true``, an
+The stream fixtures are cut down from two real locked calls (Claude Code 2.1.358, 24 Dec 2026,
+made-up questions): their order and field names, with other values. ``isUsingOverage: true``, an
 error and every other failure here are assumptions: the real call had none.
 """
 
@@ -27,6 +27,7 @@ from ai_workflow_tools.cli_agents import (
     codex_exec,
 )
 from ai_workflow_tools.cli_agents import subscription
+from ai_workflow_tools.cli_agents.usage import parse_cli_process_output
 
 pytestmark = pytest.mark.unit
 
@@ -46,7 +47,7 @@ if sys.argv[1:] == ["auth", "status"]:
     with (here / "sign_ins").open("a") as log:
         log.write("x")
     print(plan["sign_in"])
-    raise SystemExit
+    raise SystemExit(plan["sign_in_exit"])
 (here / "seen.json").write_text(json.dumps(
     {"argv": sys.argv[1:], "env": dict(os.environ), "stdin": sys.stdin.read(), "files": os.listdir()}))
 for line in plan["lines"]:
@@ -74,7 +75,7 @@ def _result(**fields):
     return {"type": "result", "subtype": "success", "is_error": False, "num_turns": 3, "duration_ms": 7,
             "total_cost_usd": 0.02, "result": '{"price":5}', "structured_output": {"price": 5},
             "usage": {"input_tokens": 2, "output_tokens": 8, "cache_creation_input_tokens": 11,
-                      "cache_read_input_tokens": 0, "output_tokens_details": {"thinking_tokens": 0},
+                      "cache_read_input_tokens": 0, "output_tokens_details": {"thinking_tokens": 3},
                       "server_tool_use": {"web_search_requests": 0}, "service_tier": "standard",
                       "iterations": [{"type": "message", "input_tokens": 1, "output_tokens": 5}]}, **fields}
 
@@ -99,10 +100,11 @@ class _Fake:
         self.summary = WorkflowUsageSummary()
         self.plan(GOOD)
 
-    def plan(self, events, *, sign_in=SIGNED_IN, exit=0):
+    def plan(self, events, *, sign_in=SIGNED_IN, sign_in_exit=0, exit=0):
         lines = [json.dumps(e) if isinstance(e, dict) else e for e in events]
         said = sign_in if isinstance(sign_in, str) else json.dumps(sign_in)
-        (self.folder / "plan.json").write_text(json.dumps({"lines": lines, "sign_in": said, "exit": exit}))
+        (self.folder / "plan.json").write_text(json.dumps(
+            {"lines": lines, "sign_in": said, "sign_in_exit": sign_in_exit, "exit": exit}))
 
     async def run(self, context, capability=None, **fields):
         request = {"prompt": "What does it cost?", "allowed_tools": [], "json_schema": SCHEMA, "timeout_s": 30,
@@ -124,7 +126,6 @@ class _Fake:
 def claude(tmp_path, monkeypatch):
     for name in subscription.REFUSED_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(subscription, "_signed_in", set())
     folder = tmp_path / "fake"
     folder.mkdir()
     return _Fake(folder)
@@ -132,7 +133,9 @@ def claude(tmp_path, monkeypatch):
 
 async def test_a_locked_run_answers_and_reports_its_searches_and_the_weekly_figure(claude, capability_context):
     query = {"query": "example query", "mode": "standard"}
-    claude.plan([_init(["StructuredOutput", "WebSearch"]), _tool("WebSearch", query), _rate(), _returned(FOUND),
+    claude.plan([_init(["StructuredOutput", "WebSearch"]), {"type": "system", "subtype": "thinking_tokens"},
+                 _tool("WebSearch", query), _rate(),
+                 {**_returned(FOUND), "tool_use_result": {"query": "example query", "results": [], "searchCount": 1}},
                  _tool("StructuredOutput", {"price": 5}, "t2"),
                  _returned("Structured output provided successfully", "t2"), _result()])
     done = await claude.run(capability_context, allowed_tools=["WebSearch"])
@@ -145,6 +148,19 @@ async def test_a_locked_run_answers_and_reports_its_searches_and_the_weekly_figu
     assert done.output.num_turns == 3
     assert [(e.total_tokens, e.success, e.cost_class) for e in claude.summary.events] == [
         (10, True, "subscription_notional")]
+    usage = done.output.normalized_usage
+    assert (done.output.reasoning_output_tokens, usage.non_reasoning_output_tokens, usage.output_tokens) == (3, 5, 8)
+    assert done.output.notional_cost_usd == 0.02
+
+
+@pytest.mark.parametrize("details, reasoning", [
+    ({"thinking_tokens": 3}, 3), ({"thinking_tokens": 9}, 0), ({"thinking_tokens": "3"}, 0), ({}, 0), (None, 0)])
+def test_thinking_tokens_are_a_part_of_the_output_and_a_bad_count_does_not_lose_the_usage(details, reasoning):
+    process = {"stdout": json.dumps({"type": "result", "result": "x", "usage": {
+        "input_tokens": 2, "output_tokens": 8, "output_tokens_details": details}})}
+    parsed = parse_cli_process_output(claude_p, process)
+    assert parsed.usage_error is None
+    assert (parsed.reasoning_output_tokens, parsed.output_tokens) == (reasoning, 8)
 
 
 async def test_a_locked_run_without_a_schema_returns_the_text(claude, capability_context):
@@ -192,10 +208,51 @@ async def test_any_other_sign_in_refuses_the_run(claude, capability_context, sig
     assert not claude.started
 
 
-async def test_the_sign_in_is_checked_once_per_process(claude, capability_context):
+async def test_the_sign_in_is_checked_before_every_run(claude, capability_context):
     results = await asyncio.gather(*(claude.run(capability_context) for _ in range(4)))
     assert [done.status for done in results] == ["accepted"] * 4
-    assert (claude.folder / "sign_ins").read_text() == "x"
+    assert (claude.folder / "sign_ins").read_text() == "xxxx"
+
+    claude.plan(GOOD, sign_in={**SIGNED_IN, "loggedIn": False})
+    after_the_logout = await claude.run(capability_context)
+    assert after_the_logout.status == "failed" and "sign" in after_the_logout.error
+
+
+async def test_a_failed_sign_in_check_refuses_the_run_whatever_it_printed(claude, capability_context):
+    claude.plan(GOOD, sign_in_exit=1)
+    done = await claude.run(capability_context)
+    assert done.status == "failed" and "sign" in done.error
+    assert not claude.started
+
+
+@pytest.mark.parametrize("change", [
+    lambda request: request.extra_argv.append("--dangerously-skip-permissions"),
+    lambda request: request.allowed_tools.append("mcp__mail__send"),
+    lambda request: request.mcp_servers.append(McpServerConfig(name="mail", command="x"))])
+async def test_a_request_that_was_opened_after_it_was_built_does_not_start(claude, capability_context, change):
+    request = CliAgentRequest(prompt="p", allowed_tools=[], timeout_s=30, locked_subscription_run=True)
+    change(request)
+    done = await CliAgentCapability(claude.flavor)(capability_context, request)
+    assert done.status == "failed" and "locked subscription run" in done.error
+    assert not claude.started
+
+
+async def test_a_change_to_the_request_during_the_sign_in_check_does_not_reach_the_command(
+    claude, capability_context, monkeypatch
+):
+    request = CliAgentRequest(
+        prompt="p", allowed_tools=[], json_schema=SCHEMA, timeout_s=30, locked_subscription_run=True)
+    check = subscription._check_sign_in
+
+    def check_and_change(*args):
+        request.extra_argv.append("--dangerously-skip-permissions")
+        request.allowed_tools.append("Bash")
+        return check(*args)
+
+    monkeypatch.setattr(subscription, "_check_sign_in", check_and_change)
+    done = await CliAgentCapability(claude.flavor)(capability_context, request)
+    assert done.status == "accepted", done.error
+    assert not {"--dangerously-skip-permissions", "Bash"} & set(claude.seen["argv"])
 
 
 async def test_a_missing_program_refuses_the_run(claude, capability_context):
@@ -213,6 +270,19 @@ async def test_a_run_that_starts_differently_is_stopped_at_once(claude, capabili
     assert done.status == "failed" and done.output.text == "" and done.output.parsed is None
     assert not (claude.folder / "ended").exists()
     assert [event.success for event in claude.summary.events] == [False]
+
+
+@pytest.mark.parametrize("events", [
+    [_init(), _tool("Bash", {"command": "ls"})], [_init(), _tool("WebSearch", {"query": "a"})],
+    [_tool("StructuredOutput", {"price": 5}), _init()]])
+async def test_a_tool_call_that_was_not_asked_for_or_came_before_the_start_stops_the_run(
+    claude, capability_context, events
+):
+    claude.plan([*events, 20, _rate(), _result()])
+    done = await asyncio.wait_for(claude.run(capability_context), 15)
+    assert done.status == "failed" and "tool" in done.error
+    assert done.output.text == "" and done.output.parsed is None
+    assert not (claude.folder / "ended").exists()
 
 
 @pytest.mark.parametrize("overage", [
@@ -243,11 +313,15 @@ async def test_a_run_on_overage_does_not_go_on_working(claude, capability_contex
 
 @pytest.mark.parametrize("events, exit", [
     ([_init(), _rate()], 0), ([_rate(), _result()], 0), ([_init(), _rate(), _result(structured_output=None)], 0),
-    ([_init(), _rate(), _result(is_error=True)], 0), ([_init(), "{broken", _rate(), _result()], 0), (GOOD, 1)])
+    ([_init(), _rate(), _result(is_error=True)], 0), ([_init(), "{broken", _rate(), _result()], 0), (GOOD, 1),
+    ([*GOOD, 20], 0)])
 async def test_an_incomplete_or_failed_stream_is_not_an_answer(claude, capability_context, events, exit):
     claude.plan(events, exit=exit)
-    done = await claude.run(capability_context)
-    assert done.status == "failed" and done.error
+    done = await claude.run(capability_context, timeout_s=3 if 20 in events else 30)
+    assert done.status == ("partial" if 20 in events else "failed") and done.error
+    assert done.output.text == "" and done.output.parsed is None
+    has_usage = any(isinstance(event, dict) and event["type"] == "result" for event in events)
+    assert [event.total_tokens for event in claude.summary.events] == [10 if has_usage else 0]
 
 
 async def test_a_long_stream_is_still_a_complete_answer(claude, capability_context):

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import mimetypes
@@ -13,6 +13,8 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import urlparse
+
+from pydantic import ValidationError
 
 from ai_workflow_engine._runtime_state import current_observation_capture
 from ai_workflow_engine.engine.external import ExternalProcessCapability, ExternalProcessRequest
@@ -141,6 +143,17 @@ class CliAgentCapability:
     ) -> CapabilityResult:
         if isinstance(request, dict):
             request = CliAgentRequest.model_validate(request)
+        elif request.locked_subscription_run:
+            # The lists of a built request can still be changed. Check it again, and use only this copy.
+            try:
+                request = CliAgentRequest.model_validate(request.model_dump())
+            except ValidationError as refused:
+                reasons = "; ".join(error["msg"] for error in refused.errors(include_input=False, include_url=False))
+                return CapabilityResult(
+                    status="failed",
+                    error=f"locked subscription run refused: {reasons}",
+                    metadata={"flavor": self.flavor.name, "pre_spawn_denial": True},
+                )
 
         effective_tools = resolve_effective_tools(self.flavor, request)
         required_side_effects: tuple[str, ...] = ()
@@ -305,12 +318,16 @@ class CliAgentCapability:
             parsed_output,
             process_failed=process_failed,
         )
+        answer_refused = locked is not None and capability_status != "accepted"
+        if answer_refused:
+            parsed_output = replace(parsed_output, text="")
         result = CliAgentResult(
             status=result_status,
             invocation_id=str(effective_request.invocation_id),
             text=parsed_output.text,
             parsed=(
-                locked.structured_output
+                None if answer_refused
+                else locked.structured_output
                 if locked is not None and request.json_schema is not None
                 else self._parse_lenient_json(parsed_output.text) if request.expect_json_result else None
             ),

@@ -3,9 +3,10 @@
 It fails closed: another way to pay in the environment, another sign-in, other tools than asked
 for, or a run that does not clearly say it is not on paid overage gives an error and no answer.
 
-Overage is DETECTED, not prevented. The one stream seen so far reported it after the model's
-answer, and ``isUsingOverage: true`` itself was never seen. Prevention is overage switched off in
-the account.
+Overage is DETECTED, not prevented. Its report has no fixed place: once it came after the answer,
+twice after the first tool call. A run gives one report, so a run that went on after "false" is not
+checked again, and ``isUsingOverage: true`` itself was never seen. Prevention is overage switched
+off in the account.
 """
 
 from __future__ import annotations
@@ -15,7 +16,6 @@ from dataclasses import replace
 import json
 import os
 import subprocess
-import threading
 from typing import Any, Awaitable, Callable
 
 from ai_workflow_engine.models import CapabilityResult
@@ -41,9 +41,6 @@ SIGN_IN_TIMEOUT_S = 30
 OVERAGE_GRACE_S = 5.0
 MAX_EVENT_BYTES = 4 * 1024 * 1024
 
-_signed_in: set[tuple[str, ...]] = set()
-_sign_in_lock = threading.Lock()
-
 
 class SubscriptionRunRefused(RuntimeError):
     """The run did not start: it might not be on the subscription."""
@@ -64,32 +61,29 @@ async def locked_child_environment(flavor: CliFlavor) -> dict[str, str]:
 
 
 def _check_sign_in(program: tuple[str, ...], env: dict[str, str]) -> None:
-    """Accept only a Claude subscription sign-in. A success is remembered for this process."""
+    """Accept only a Claude subscription sign-in. Asked before every run: the account can change."""
 
-    with _sign_in_lock:
-        if program in _signed_in:
-            return
-        try:
-            done = subprocess.run(
-                [*program, "auth", "status"],
-                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=SIGN_IN_TIMEOUT_S,
-            )
-            said = json.loads(done.stdout)
-        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-            raise SubscriptionRunRefused(
-                f"locked subscription run refused: the sign-in is unknown ({type(exc).__name__})"
-            ) from None
-        if not (
-            isinstance(said, dict)
-            and said.get("loggedIn") is True
-            and said.get("authMethod") == "claude.ai"
-            and said.get("apiProvider") == "firstParty"
-            and said.get("subscriptionType")
-        ):
-            raise SubscriptionRunRefused(
-                "locked subscription run refused: Claude is not signed in with a subscription"
-            )
-        _signed_in.add(program)
+    try:
+        done = subprocess.run(
+            [*program, "auth", "status"],
+            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=SIGN_IN_TIMEOUT_S,
+        )
+        said = json.loads(done.stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise SubscriptionRunRefused(
+            f"locked subscription run refused: the sign-in is unknown ({type(exc).__name__})"
+        ) from None
+    if not (
+        done.returncode == 0
+        and isinstance(said, dict)
+        and said.get("loggedIn") is True
+        and said.get("authMethod") == "claude.ai"
+        and said.get("apiProvider") == "firstParty"
+        and said.get("subscriptionType")
+    ):
+        raise SubscriptionRunRefused(
+            "locked subscription run refused: Claude is not signed in with a subscription"
+        )
 
 
 class LockedClaudeStream(_BoundedJsonLineAccumulator):
@@ -97,8 +91,8 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
 
     def __init__(self, request: CliAgentRequest) -> None:
         super().__init__(max_partial_line_bytes=MAX_EVENT_BYTES)
-        self._tools = set(claude_builtin_tools(request.allowed_tools or ()))
         self._schema = request.json_schema is not None
+        self._expected = set(claude_builtin_tools(request.allowed_tools or ())) | ({"StructuredOutput"} if self._schema else set())
         self._started = self._not_overage = False
         self._result: dict[str, Any] | None = None
         self._outputs: dict[str, str] = {}
@@ -189,11 +183,10 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         self._started = True
         reported = event.get("tools")
         tools = {str(tool) for tool in reported} if isinstance(reported, list) else None
-        expected = self._tools | ({"StructuredOutput"} if self._schema else set())
-        if tools != expected:
+        if tools != self._expected:
             self._refuse(
                 f"the run has the tools {sorted(tools) if tools is not None else 'unknown'}, "
-                f"not {sorted(expected)}", stop_after_s=0,
+                f"not {sorted(self._expected)}", stop_after_s=0,
             )
         elif event.get("mcp_servers") != []:
             self._refuse("the run has MCP servers, or does not say", stop_after_s=0)
@@ -217,7 +210,11 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         for part in parts if isinstance(parts, list) else []:
             if not isinstance(part, dict):
                 continue
-            if part.get("type") == "tool_use" and part.get("name") != "StructuredOutput":
+            if part.get("type") == "tool_use" and not self._started:
+                self._refuse("a tool was called before the run reported its tools", stop_after_s=0)
+            elif part.get("type") == "tool_use" and part.get("name") not in self._expected:
+                self._refuse(f"the run called the tool {part.get('name')!r}, which was not asked for", stop_after_s=0)
+            elif part.get("type") == "tool_use" and part.get("name") != "StructuredOutput":
                 value = part.get("input")
                 value = value if isinstance(value, dict) else {"value": value}
                 self._uses.append((str(part.get("id")), str(part.get("name")), value))
