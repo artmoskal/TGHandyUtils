@@ -59,8 +59,9 @@ def extract_fenced_json(text: str) -> str:
     if not match or _is_json(text):
         return text
     payload = extract_first_json_object(text)
-    if payload != text and text.find(payload) < match.start() and _is_json(payload):
-        return text  # the JSON starts before the fence, so the fence is inside or after it
+    start = text.find(payload)
+    if payload != text and start < match.start() < start + len(payload) and _is_json(payload):
+        return text  # the fence is inside the JSON
     # The first closing fence that leaves valid JSON is the real one.
     end = text.find("```", match.start(1))
     while end != -1:

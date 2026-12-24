@@ -200,6 +200,11 @@ def test_a_fence_inside_a_json_string_does_not_cut_the_answer(text):
     assert Answer.model_validate_json(WEAK_MODEL_CLEANER(text)).value == "run ```python\nprint(1)\n``` now"
 
 
+def test_json_like_chatter_before_the_fence_does_not_hide_the_answer():
+    text = 'As in [1], here it is:\n```json\n{"value": "x"}\n```'
+    assert WEAK_MODEL_CLEANER(text) == '{"value": "x"}'
+
+
 def test_a_think_tag_inside_a_json_string_stays():
     text = '{"value": "the <think>tag</think> is data"}'
     assert WEAK_MODEL_CLEANER(text) == text
