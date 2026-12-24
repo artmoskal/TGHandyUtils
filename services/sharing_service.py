@@ -221,6 +221,8 @@ class SharingService:
             # Only requester or target can cancel
             if user_id not in [auth_request.requester_user_id, auth_request.target_user_id]:
                 raise ValueError("Not authorized to cancel this request")
+            if auth_request.status != 'pending':
+                return False
             
             return self.repository.update_auth_request_status(auth_request_id, 'cancelled')
             

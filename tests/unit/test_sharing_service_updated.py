@@ -225,6 +225,7 @@ class TestSharingServiceUpdated:
         mock_auth_request = Mock(spec=AuthRequest)
         mock_auth_request.requester_user_id = 100
         mock_auth_request.target_user_id = 200
+        mock_auth_request.status = 'pending'
         
         mock_repository.get_auth_request_by_id.return_value = mock_auth_request
         mock_repository.update_auth_request_status.return_value = True

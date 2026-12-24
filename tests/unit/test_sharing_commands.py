@@ -12,7 +12,8 @@ from database.migrations import ensure_database_ready
 from handlers_modular.commands.sharing_commands import (
     handle_auth_credentials_input,
     handle_requests_command,
-    handle_share_command
+    handle_share_command,
+    router
 )
 from models.auth_request import AuthRequest
 
@@ -267,3 +268,26 @@ def test_the_second_auth_request_repository_works_on_the_real_schema(real_databa
     assert [r.id for r in repository.get_pending_auth_requests_for_user(222)] == [request_id]
     assert repository.update_auth_request_status(request_id, "cancelled")
     assert repository.get_pending_auth_requests_for_user(222) == []
+
+
+def _press(data, user_id):
+    query = Mock(data=data, message=Mock(edit_text=AsyncMock()), answer=AsyncMock())
+    query.from_user.id = user_id
+    handler = next(h for h in router.callback_query.handlers if h.filters[0].callback(query))
+    return query, handler.callback
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("before, after", [("pending", "cancelled"), ("completed", "completed")])
+async def test_the_cancel_button_cancels_a_sent_request_that_is_still_open(real_database, before, after):
+    request_id = container.sharing_service().create_auth_request(111, "@bob", "todoist", "L")["auth_request"].id
+    repository = container.unified_recipient_repository()
+    if before != "pending":
+        repository.update_auth_request_status(request_id, before)
+    query, handler = _press(f"cancel_auth_req_{request_id}", 111)
+
+    await handler(query)
+
+    assert repository.get_auth_request_by_id(request_id).status == after
+    query.message.edit_text.assert_awaited_once()
+    query.answer.assert_awaited_once()

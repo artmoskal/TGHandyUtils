@@ -484,6 +484,16 @@ def get_platform_credential_instructions(platform_type: str) -> str:
     }
     return instructions.get(platform_type, "Enter your credentials for this platform")
 
+@router.callback_query(lambda c: c.data.startswith("cancel_auth_req_"))
+async def handle_cancel_sent_request(callback_query: CallbackQuery):
+    """Cancel a request the user has sent (the button in /requests)."""
+    request_id = int(callback_query.data.removeprefix("cancel_auth_req_"))
+    if container.sharing_service().cancel_auth_request(request_id, callback_query.from_user.id):
+        await callback_query.message.edit_text("❌ **Request Cancelled**", parse_mode='Markdown')
+    else:
+        await callback_query.message.edit_text("This request can no longer be cancelled.")
+    await callback_query.answer()
+
 @router.callback_query(lambda c: c.data == "cancel_sharing")
 async def handle_cancel_sharing(callback_query: CallbackQuery, state: FSMContext):
     """Cancel sharing workflow."""
