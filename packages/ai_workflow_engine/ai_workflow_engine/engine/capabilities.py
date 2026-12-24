@@ -355,6 +355,12 @@ class CapabilityRuntime:
 
         spec, handler = self.registry.get(name)
         start = time.monotonic()
+        if isinstance(payload, dict) and payload.get("_criticism") is not None:
+            # An evaluator sent this work back. A typed input model may drop or forbid the
+            # payload key, so the handler can always read the criticism from its context.
+            context = context.model_copy(
+                update={"metadata": {**context.metadata, "criticism": payload["_criticism"]}}
+            )
         try:
             parsed_payload = validate_payload(spec, payload)
             self._projector.start(name=name, attempt=attempt, spec=spec, payload=parsed_payload)

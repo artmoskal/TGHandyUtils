@@ -458,3 +458,38 @@ async def test_planned_metered_task_uses_shared_run_budget_cap():
     assert calls["paid"] == 0
     assert result.read_output(model=PlanArtifact).tasks[0].status == "failed"
     assert "budget_exhausted" in (result.error or "")
+
+
+# ---------------------------------------------------------------- consent and criticism at every door
+
+@pytest.mark.parametrize("extra", ["forbid", "ignore"])
+async def test_a_typed_capability_can_be_retried_and_reads_the_criticism(extra):
+    from pydantic import create_model, ConfigDict
+    from ai_workflow_engine import Retry
+
+    Draft = create_model("Draft", __config__=ConfigDict(extra=extra), topic=(str, ...))
+    seen = []
+
+    def write(ctx, payload):
+        seen.append((payload.topic, ctx.metadata.get("criticism")))
+        return {"round": len(seen)}
+
+    def judge(_ctx, payload):
+        if payload["round"] > 1:
+            return CapabilityResult(status="accepted", output=payload)
+        return CapabilityResult(status="rejected", error="too short")
+
+    engine = (
+        WorkflowEngineBuilder()
+        .register_capability("write", write, spec=CapabilitySpec(name="write", kind="llm", input_model=Draft))
+        .register_capability("judge", judge, kind="deterministic")
+        .register_workflow(
+            WorkflowBuilder("typed").step("write").evaluate("judge", on_reject=Retry(max_attempts=2)).build()
+        )
+        .build()
+    )
+    result = await engine.run("typed", {"topic": "tea"})
+    assert result.status == "completed", result.error
+    assert [topic for topic, _ in seen] == ["tea", "tea"]
+    assert seen[0][1] is None
+    assert seen[1][1]["observed"] == "too short"

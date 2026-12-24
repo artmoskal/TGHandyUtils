@@ -41,6 +41,10 @@ def validate_payload(spec: CapabilitySpec, payload: Any) -> Any:
     try:
         return spec.input_model.model_validate(payload)
     except ValidationError as exc:
+        if isinstance(payload, dict) and "_criticism" in payload:
+            # The engine added this key on a retry; a model that forbids extra fields must
+            # still receive its own input. The criticism is in ``context.metadata``.
+            return validate_payload(spec, {k: v for k, v in payload.items() if k != "_criticism"})
         raise ValueError(f"{spec.name} input validation failed: {exc}") from exc
 
 
