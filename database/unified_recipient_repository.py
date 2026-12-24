@@ -265,38 +265,6 @@ class UnifiedRecipientRepository:
 
     # Authentication request methods
 
-    def get_shared_authorization(self, owner_user_id: int, grantee_user_id: int, 
-                               owner_recipient_id: int) -> Optional[SharedAuthorization]:
-        """Get existing shared authorization."""
-        try:
-            with self.db_manager.get_connection() as conn:
-                cursor = conn.execute('''
-                    SELECT id, owner_user_id, grantee_user_id, owner_recipient_id, permission_level,
-                           status, created_at, updated_at, last_used_at
-                    FROM shared_authorizations
-                    WHERE owner_user_id = ? AND grantee_user_id = ? AND owner_recipient_id = ?
-                ''', (owner_user_id, grantee_user_id, owner_recipient_id))
-                
-                row = cursor.fetchone()
-                if not row:
-                    return None
-                
-                return SharedAuthorization(
-                    id=row[0],
-                    owner_user_id=row[1],
-                    grantee_user_id=row[2],
-                    owner_recipient_id=row[3],
-                    permission_level=row[4],
-                    status=row[5],
-                    created_at=datetime.fromisoformat(row[6]) if row[6] else None,
-                    updated_at=datetime.fromisoformat(row[7]) if row[7] else None,
-                    last_used_at=datetime.fromisoformat(row[8]) if row[8] else None
-                )
-                
-        except sqlite3.Error as e:
-            logger.error(f"Error getting shared authorization: {e}")
-            raise DatabaseError(f"Failed to get shared authorization: {e}")
-    
     def create_auth_request(self, requester_user_id: int, target_user_id: int,
                            platform_type: str, recipient_name: str, expires_at: datetime) -> AuthRequest:
         """Create a new authentication request.

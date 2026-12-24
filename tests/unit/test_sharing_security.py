@@ -12,39 +12,6 @@ def mock_sharing_service():
     mock_user_service = Mock()
     return SharingService(mock_repo, mock_user_service)
 
-def test_shared_authorization_prevents_self_sharing(mock_sharing_service):
-    """Test that users cannot share accounts with themselves."""
-    with pytest.raises(ValueError) as exc_info:
-        mock_sharing_service.create_shared_authorization(
-            owner_user_id=100,
-            grantee_user_id=100,  # Same user
-            owner_recipient_id=1
-        )
-    
-    assert "Cannot share account with yourself" in str(exc_info.value)
-
-def test_shared_authorization_prevents_duplicate(mock_sharing_service):
-    """Test that duplicate authorizations are prevented."""
-    # Mock existing authorization
-    existing_auth = SharedAuthorization(
-        id=1,
-        owner_user_id=100,
-        grantee_user_id=200,
-        owner_recipient_id=1,
-        status='accepted'
-    )
-    
-    mock_sharing_service.repository.get_shared_authorization.return_value = existing_auth
-    
-    with pytest.raises(ValueError) as exc_info:
-        mock_sharing_service.create_shared_authorization(
-            owner_user_id=100,
-            grantee_user_id=200,
-            owner_recipient_id=1
-        )
-    
-    assert "Authorization already exists" in str(exc_info.value)
-
 def test_accept_authorization_by_correct_grantee(mock_sharing_service):
     """Test that only the correct grantee can accept authorization."""
     auth = SharedAuthorization(

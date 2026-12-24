@@ -13,34 +13,6 @@ class SharingService:
         self.user_service = user_service
         self.config = config
 
-    def create_shared_authorization(self, owner_user_id: int, grantee_user_id: int, 
-                                  owner_recipient_id: int, permission_level: str = 'use') -> int:
-        """Create shared authorization for existing account."""
-        try:
-            if owner_user_id == grantee_user_id:
-                raise ValueError("Cannot share account with yourself")
-            
-            # Check if authorization already exists
-            existing = self.repository.get_shared_authorization(
-                owner_user_id, grantee_user_id, owner_recipient_id
-            )
-            if existing:
-                raise ValueError("Authorization already exists for this account")
-            
-            auth_id = self.repository.create_shared_authorization(
-                owner_user_id=owner_user_id,
-                grantee_user_id=grantee_user_id,
-                owner_recipient_id=owner_recipient_id,
-                permission_level=permission_level
-            )
-            
-            logger.info(f"Created shared authorization {auth_id}: {owner_user_id} -> {grantee_user_id}")
-            return auth_id
-            
-        except Exception as e:
-            logger.error(f"Error creating shared authorization: {e}")
-            raise
-
     def get_shared_authorizations_by_owner(self, owner_user_id: int) -> List[SharedAuthorization]:
         """Get all authorizations created by user (as owner)."""
         return self.repository.get_shared_authorizations_by_owner(owner_user_id)
