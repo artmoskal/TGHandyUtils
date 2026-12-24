@@ -214,6 +214,18 @@ async def test_graph_recursion_exhaustion_uses_text_fallback_instead_of_leaking_
 
 
 @pytest.mark.unit
+async def test_graph_raises_when_the_fallback_card_fails_validation_too():
+    from core.exceptions import ParsingError
+
+    svc = Mock()
+    svc.extract_cards.return_value = [AnkiCard(question="", answer="An answer without a question")]
+    source = build_content_source([("U", "Valve controls fluid flow")], user_id=10, owner_name="U")
+
+    with pytest.raises(ParsingError, match="failed"):
+        await AnkiGenerationGraph(svc).run(source)
+
+
+@pytest.mark.unit
 def test_content_source_preserves_image_analysis_and_bytes():
     screenshot = {"image_data": b"img", "file_id": "f1", "file_name": "diagram.jpg"}
     source = build_content_source(

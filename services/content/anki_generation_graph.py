@@ -333,6 +333,8 @@ class AnkiGenerationGraph:
         output = result.read_output()
         final_state = _typed_state(output) if isinstance(output, dict) else {}
         self.last_run_state = final_state
+        if result.status != "completed":
+            raise ParsingError(f"Anki run ended as {result.status}: {result.error}")
         rendered = final_state.get("rendered")
         if not rendered:
             raise ParsingError("Anki graph produced no rendered cards")
