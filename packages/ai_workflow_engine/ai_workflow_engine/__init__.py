@@ -7,7 +7,7 @@
 from importlib import import_module
 from typing import TYPE_CHECKING, Any
 
-__version__ = "0.15.6"
+__version__ = "0.15.7"
 
 
 # F-C1 (typed public surface): the SAME export map, statically visible. Type checkers

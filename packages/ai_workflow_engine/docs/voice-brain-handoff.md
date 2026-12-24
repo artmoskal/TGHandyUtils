@@ -1,7 +1,7 @@
 # Voice Brain Engine Integration Guide
 
-Status: **`engine-v0.15.6` is the release candidate; `engine-v0.15.5` remains the published release.**
-**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
+Status: **`engine-v0.15.7` is the release candidate; `engine-v0.15.5` remains the published release.**
+**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it; 0.15.6 never shipped, and 0.15.7 changes behaviour in many places: read its [release delta](../README.md) first):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
 Native accepted-work continuation is optional and adds no requirement to the real-time audio path.
 The [explicit terminal-time recovery door](operations.md#explicit-recovery-after-terminal-run-time-exhaustion)
 is optional too; it is not a fresh call/spend allowance or low-latency voice mechanism. Upgrade
@@ -16,11 +16,11 @@ cache-aware pricing, the optional async OpenAI-compatible HTTP client, and proce
 Claude/Codex usage accounting.
 It does not turn subscription CLI workers into a suitable low-latency voice hot path. Adopt only as
 the coherent current matrix below.
-Until publication, the product must remain on its verified prior tag. It adopts `engine-v0.15.6`
+Until publication, the product must remain on its verified prior tag. It adopts `engine-v0.15.7`
 only after verifying the complete release directory and running its own latency/cancellation canary. This replaces
 the historical June request/reply transcript.
 
-`engine-v0.15.6` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.15.7` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's coarse breaker around complete child
 workflows without changing the voice streaming boundary; a voice product only benefits when it
 delegates bounded non-streaming work to a child workflow. Verify the release directory and run the
@@ -46,17 +46,17 @@ transcript + session context
 
 ## Package Choice
 
-- `ai-workflow-engine==0.15.6` for the runtime and custom `LLMCallable`.
-- `ai-workflow-tools==0.7.26` for bounded non-streaming OpenAI-compatible calls or when using
+- `ai-workflow-engine==0.15.7` for the runtime and custom `LLMCallable`.
+- `ai-workflow-tools==0.7.27` for bounded non-streaming OpenAI-compatible calls or when using
   `CliAgentCapability`/console tools. Voice delta streaming still requires a product-injected
   streaming `LLMCallable`; CLI subscription
   workers are usually unsuitable for a low-latency conversational hot path.
-- `ai-workflow-viewer==0.4.26` in diagnostics, not the real-time audio path.
+- `ai-workflow-viewer==0.4.27` in diagnostics, not the real-time audio path.
 
-> **Candidate matrix:** `engine-v0.15.6` + `ai-workflow-tools==0.7.26` +
-> `ai-workflow-viewer==0.4.26`.
+> **Candidate matrix:** `engine-v0.15.7` + `ai-workflow-tools==0.7.27` +
+> `ai-workflow-viewer==0.4.27`.
 >
-> Do not install this matrix until `engine-v0.15.6` is cut.
+> Do not install this matrix until `engine-v0.15.7` is cut.
 
 The release makes node-context binding explicit for every node kind and advances the optional
 tools wheel for native Codex image attachment. Persisted schemas and voice workflow behavior are

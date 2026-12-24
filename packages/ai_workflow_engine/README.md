@@ -5,7 +5,7 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.6` is the release candidate.**
+> **`engine-v0.15.7` is the release candidate.**
 > `engine-v0.15.5` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
@@ -14,13 +14,101 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
 >
-> **v0.15.6 release delta.** Every persisted progress revision, usage revision and checkpoint save
-> runs the shared byte-safety check. It now walks exact builtin dicts, lists and tuples without the
-> image, iterator and instance-attribute probes those exact types can never match, and it formats
-> the error path of a container's keys and items only when one is refused (custom-type, model and
-> attribute paths may still be formatted as before). Accepted and refused values and every error
-> message are unchanged; subclasses and other types keep the full inspection. Engine `0.15.6`,
-> tools `0.7.26`, and viewer `0.4.26` provide unique artifact identities.
+> **v0.15.7 release delta.** `engine-v0.15.6` was tagged and never published (its tagged suite failed
+> three timing-sensitive tests), so this delta is described from 0.15.5; never pin 0.15.6. This release
+> corrects many behaviours, so read it before you re-pin. Stored formats keep their versions. All three
+> packages now require Python 3.11 or newer, which the code already needed. Engine `0.15.7`, tools
+> `0.7.27`, and viewer `0.4.27` provide unique artifact identities, and tools and viewer change behaviour
+> too.
+>
+> *Runs that now fail instead of going on:*
+>
+> - A `.human()` or `.wait()` capability that returns `rejected` or `partial` fails its node. Return
+>   `accepted` for a real answer, or `provisional` to go on with a guess.
+> - An evaluator's fallback counts only when it returns `accepted`.
+> - An evaluator that returns its own retry, retrace or replan decision needs that route declared:
+>   `.evaluate(..., on_reject=Retry(...) / Retrace(...) / Replan(...))`.
+> - An answer that the provider cut at its output limit is never accepted, even when it parses.
+>   `StructuredLLMNode` and `LLMAgentPlanner` ask again, then fail. A custom client should set
+>   `LLMResponse.stop_reason`; without it nothing is checked.
+> - An authored flow whose `fallback` is unknown, denied, a planner or a flow author is refused.
+> - A capability with the `raw_media_export` side effect needs `allow_raw_media_export=True` at every
+>   kind of node, not only at `.step()`.
+>
+> *Runs that take another path:*
+>
+> - A node declared right after the durable wait that names it in `timeout_to` now also runs when the
+>   person answers. If it must run only on a timeout, do not declare it directly after that wait. This
+>   changes that workflow's definition digest: finish or restart runs paused on such a wait before you
+>   upgrade, because they are refused afterwards.
+> - A child workflow that runs out of its own time returns no output; before, its input came back. A
+>   fanout over such a child drops the item.
+> - The lane policies `queue`, `replay_process_all`, `run_latest`, `live_latest_only` and `coalesce`
+>   really wait for the lane, and the wait counts against the run's time limit. In `coalesce` the newer
+>   run stays and the older one fails. A queued step must not start another queued step on the same
+>   lane from inside its handler. The default queue length is 1 (`max_queue_size`).
+> - When one parallel item raises, the others are cancelled.
+>
+> *Waits, recovery and saved runs:*
+>
+> - **`with_wait_coordinator(..., lease_seconds=...)` sets how long a delivery owns its wait.** The
+>   default stays 300 seconds and is not renewed. If you redeliver `stalled()` waits, set it above your
+>   longest continuation. A crashed run becomes recoverable only after that time.
+> - `continue_time_exhausted` accepts a run that was cut shortly before its limit, which is how ordinary
+>   time-outs end, and the continued step gets its own input again.
+> - A local pause after a finished durable wait can be resumed, a run that paused on a durable wait can
+>   be closed with `run(..., terminal_status=...)`, and a run paused on the built-in clarification
+>   capability can be resumed. After a crash between two waits, redelivery goes on with the second.
+> - After an item gate refused work, `Retrace` with changed items starts a new round and `Replan` asks
+>   the planner again, also when time ran out in between. Accepted plan tasks are kept.
+> - A saved child run whose attempt limit was raised can be adopted, and a step that an evaluator sent
+>   back still receives `retrace_provenance` after a crash.
+> - **Going back to 0.15.5:** finish runs in which an evaluator sent back a gated fanout or plan first.
+>   0.15.5 reads such a round as unfinished: it fails, or repeats the old plan. It also ignores a stored
+>   `pending_retrace`. This was read in the 0.15.5 code, not run.
+>
+> *Run records and usage:*
+>
+> - `PromptCapturingLLMClient` records the usage of each call, so **those calls now count in the
+>   budget**. Stop recording the same call with `record_usage_event`; `record_callable_usage(response)`
+>   for the same response is ignored. A request without a call id reaches the wrapped client as a copy
+>   with one.
+> - An empty provider answer raises an error that carries its usage, so it counts in the budget too.
+> - A successful run is no longer lost because of an untyped step after a CLI agent, a cancelled agent
+>   call or half of a surrogate pair in a tool argument. Record files are written atomically. A run
+>   paused while observation was off goes on without a record. The viewer opens runs of engine 0.12.0
+>   to 0.12.4.
+> - The `structured_llm_node_failed` warning, the final `StructuredOutputError` and the agent planner's
+>   failure reason no longer quote the model's answer. Code that searched these texts must change.
+> - Every retried capability can read the criticism in `context.metadata["criticism"]`.
+>
+> *Tools `0.7.27`:*
+>
+> - **New and off by default: `CliAgentRequest.locked_subscription_run`,** one `claude_p` question on the
+>   Claude subscription without the machine's settings, plugins, MCP servers and environment, with
+>   `json_schema` on the request and `tool_uses` and `weekly_utilization` on the result. See
+>   [its guide](../ai_workflow_tools/README.md#locked-subscription-run). Know its limits:
+>   - Two points are unproven. `isUsingOverage: true` was never seen, so it is an assumption that a paid
+>     call reports it; and the check comes after the model has worked, so it detects a paid call and does
+>     not prevent it.
+>   - A search that contains "@" is not stopped. Your code sees it in `tool_uses`, after it was sent.
+>   - "Finished questions are not asked again" holds when you continue the paused run. A new
+>     `engine.run()` asks everything again.
+>   - One real call with this command worked, started from a shell. The Python code itself was tested
+>     with a stand-in program.
+> - The `claude_p` MCP config file has its own name per run and is deleted afterwards. `codex_exec` gets
+>   MCP `env` values through the child's environment. Code that calls `build_cli_agent_invocation` itself
+>   must add `invocation.env` to that environment and delete `invocation.mcp_config_path` after the run.
+>   Codex refuses one name with two values, and an unset name that starts with `OPENAI_` or `CODEX_`.
+>   This was tested with a fake Codex only.
+> - An API key or header value with a control character inside is refused; surrounding whitespace is
+>   dropped. A tool result is sent to the model once, not twice.
+> - `GeneratedVoiceAudio` is a frozen Pydantic model: build it with keyword arguments.
+> - A Codex run that times out in a reused folder no longer returns the previous run's answer.
+>
+> *Carried from 0.15.6:* the byte-safety check that runs on every persisted progress revision, usage
+> revision and checkpoint save walks exact builtin dicts, lists and tuples without probes they can never
+> match. Accepted and refused values and every error message are unchanged.
 >
 > **v0.15.5 release delta.** This fix-forward release replaces `engine-v0.15.2`, `engine-v0.15.3`
 > and `engine-v0.15.4`; none of them shipped, so never pin any of those tags. The 0.15.2 tag's
@@ -208,8 +296,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.6`, tools `0.7.26`, viewer `0.4.26`; companion changes are release
-> identity only, and both companions require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.7`, tools `0.7.27`, viewer `0.4.27`; the companions change behaviour
+> too (see the 0.15.7 delta above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
