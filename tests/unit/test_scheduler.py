@@ -11,6 +11,8 @@ pytestmark = pytest.mark.unit
 from unittest.mock import Mock, AsyncMock, patch
 from datetime import datetime, timezone, timedelta
 
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError
+
 # Import scheduler functions
 from scheduler import _process_task_reminder, _send_reminder
 
@@ -302,6 +304,27 @@ class TestTaskScheduler:
             with pytest.raises(Exception, match="Bot error"):
                 await _send_reminder(error_task)
     
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("refusal, dropped", [
+        (TelegramBadRequest(method=Mock(), message="chat not found"), True),
+        (TelegramForbiddenError(method=Mock(), message="bot was blocked by the user"), True),
+        (TelegramNetworkError(method=Mock(), message="timeout"), False),
+    ])
+    async def test_refused_reminder_is_dropped_and_a_network_error_is_retried(self, refusal, dropped):
+        task = TaskDBFactory(
+            user_id=self.test_user_id, chat_id=0, message_id=self.test_message_id,
+            due_time="2024-01-01T12:00:00Z",
+        )
+        with patch('scheduler.bot', create=True) as mock_bot, \
+             patch('scheduler.services') as mock_services:
+            mock_bot.send_message = AsyncMock(side_effect=refusal)
+            await _process_task_reminder(task, datetime.now(timezone.utc))
+
+        delete = mock_services.get_recipient_task_service.return_value.task_repo.delete
+        assert delete.called is dropped
+        # Telegram then sends the reminder even when the original message was deleted.
+        assert mock_bot.send_message.call_args.kwargs["allow_sending_without_reply"] is True
+
     def test_task_db_model_attributes_with_factory(self):
         """Test that TaskDB model has all required attributes using Factory Boy."""
         # Create task using factory

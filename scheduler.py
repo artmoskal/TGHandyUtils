@@ -3,6 +3,7 @@
 import asyncio
 import html
 from datetime import datetime, timezone
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from dateutil import parser
 
 from composition.initialization import services
@@ -83,8 +84,12 @@ async def _process_task_reminder(task, current_time: datetime):
             task_service = services.get_recipient_task_service()
             task_service.task_repo.delete(task.id)
             logger.info(f"Processed and deleted due task {task.id}: {task.title}")
+        except (TelegramBadRequest, TelegramForbiddenError) as e:
+            # Telegram will refuse this message every time, so retrying it forever helps nobody.
+            logger.error(f"Telegram refused the reminder for task {task.id}, dropping it: {e}")
+            services.get_recipient_task_service().task_repo.delete(task.id)
         except Exception as e:
-            logger.error(f"Error sending reminder for task {task.id}: {e}")
+            logger.error(f"Error sending reminder for task {task.id}, will retry: {e}")
 
 async def _send_reminder(task):
     """Send reminder message for a task.
@@ -116,7 +121,8 @@ async def _send_reminder(task):
             await bot.send_message(
                 chat_id=task.chat_id, 
                 text=reminder_text, 
-                reply_to_message_id=task.message_id
+                reply_to_message_id=task.message_id,
+                allow_sending_without_reply=True  # the original may be deleted by now
             )
         else:
             # Send a new message if reply is not possible
