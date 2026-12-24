@@ -53,8 +53,10 @@ class CliAgentRequest(BaseModel):
     workspace_dir: Optional[str] = None
     mcp_servers: List[McpServerConfig] = Field(default_factory=list)
     # Tri-state (claude_p): None -> DEFAULT_AGENT_TOOLS; [] -> explicit no-tools
-    # (`--tools ""`); non-empty -> EXACT override, never merged with defaults: other built-in
-    # tools do not exist in the run (`--tools`), and the listed ones need no permission.
+    # (`--tools ""`); non-empty -> replaces the defaults, never merged with them.
+    # An ordinary run sends the list as a permission only (`--allowedTools`): other built-in tools
+    # still exist, and those that need no permission still work. A locked subscription run also
+    # sends it as the limit (`--tools`): no other built-in tool exists.
     # codex_exec governs tools via --sandbox and rejects non-None values loudly.
     allowed_tools: Optional[List[str]] = None
     input_assets: List[EvidenceRef] = Field(default_factory=list)

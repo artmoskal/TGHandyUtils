@@ -1,8 +1,8 @@
 """The locked-down subscription run of claude_p.
 
-The stream fixtures hold only the event fields the parser reads, with made-up values. Their shape
-comes from a printout of one real call (23 Dec 2026) and from the measured shape of 15 real
-WebSearch results, not from a stored raw stream.
+The stream fixtures are cut down from one real locked call (Claude Code 2.1.358, 24 Dec 2026, a
+made-up question): its order and field names, with other values. ``isUsingOverage: true``, an
+error and every other failure here are assumptions: the real call had none.
 """
 
 from __future__ import annotations
@@ -32,7 +32,9 @@ pytestmark = pytest.mark.unit
 
 SCHEMA = {"type": "object", "properties": {"price": {"type": "integer"}}, "required": ["price"]}
 SIGNED_IN = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
-FOUND = 'Web search results for query: "example query"\n\nLinks: [{"title":"Example","url":"https://example.com/a"}]'
+FOUND = ('Web search results for query: "example query"\n\nLinks: [{"title":"Example","url":"https://example.com/a"}]'
+         "\n\nThe price is 5.\n\n\nREMINDER: You MUST include the sources above in your response to the user using "
+         "markdown hyperlinks.")
 
 # Stands in for `claude`. Settings come from a file beside it: the run must not pass its environment on.
 FAKE_CLAUDE = '''
@@ -63,14 +65,18 @@ def _init(tools=("StructuredOutput",), servers=(), key="none"):
 
 def _rate(**info):
     return {"type": "rate_limit_event", "rate_limit_info": {
-        "isUsingOverage": False, "unifiedWindows": {"seven_day": {"utilization": 0.7}}, **info}}
+        "status": "allowed", "rateLimitType": "seven_day", "overageStatus": "rejected", "isUsingOverage": False,
+        "unifiedWindows": {"seven_day": {"utilization": 0.7, "status": "allowed"}},
+        "usageScopes": {"others": {"0a1b": {"utilization": 0.9, "at_limit": False}}}, **info}}
 
 
 def _result(**fields):
-    return {"type": "result", "subtype": "success", "is_error": False, "num_turns": 2, "duration_ms": 7,
-            "total_cost_usd": 0.02, "result": "", "structured_output": {"price": 5},
+    return {"type": "result", "subtype": "success", "is_error": False, "num_turns": 3, "duration_ms": 7,
+            "total_cost_usd": 0.02, "result": '{"price":5}', "structured_output": {"price": 5},
             "usage": {"input_tokens": 2, "output_tokens": 8, "cache_creation_input_tokens": 11,
-                      "cache_read_input_tokens": 0}, **fields}
+                      "cache_read_input_tokens": 0, "output_tokens_details": {"thinking_tokens": 0},
+                      "server_tool_use": {"web_search_requests": 0}, "service_tier": "standard",
+                      "iterations": [{"type": "message", "input_tokens": 1, "output_tokens": 5}]}, **fields}
 
 
 def _tool(name, value, call="t1"):
@@ -125,17 +131,18 @@ def claude(tmp_path, monkeypatch):
 
 
 async def test_a_locked_run_answers_and_reports_its_searches_and_the_weekly_figure(claude, capability_context):
-    claude.plan([_init(["WebSearch", "StructuredOutput"]), _tool("WebSearch", {"query": "example query"}),
-                 _returned(FOUND), _tool("StructuredOutput", {"price": 5}, "t2"), _returned("ok", "t2"),
-                 _rate(), _result()])
+    query = {"query": "example query", "mode": "standard"}
+    claude.plan([_init(["StructuredOutput", "WebSearch"]), _tool("WebSearch", query), _rate(), _returned(FOUND),
+                 _tool("StructuredOutput", {"price": 5}, "t2"),
+                 _returned("Structured output provided successfully", "t2"), _result()])
     done = await claude.run(capability_context, allowed_tools=["WebSearch"])
 
     assert done.status == "accepted", done.error
     assert done.output.parsed == {"price": 5} and json.loads(done.output.text) == {"price": 5}
     assert [use.model_dump() for use in done.output.tool_uses] == [
-        {"name": "WebSearch", "input": {"query": "example query"}, "output": FOUND}]
+        {"name": "WebSearch", "input": query, "output": FOUND}]
     assert done.output.weekly_utilization == 0.7
-    assert done.output.num_turns == 2
+    assert done.output.num_turns == 3
     assert [(e.total_tokens, e.success, e.cost_class) for e in claude.summary.events] == [
         (10, True, "subscription_notional")]
 

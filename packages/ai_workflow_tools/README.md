@@ -148,8 +148,7 @@ result = await engine.run(
                 env={"BROWSER_CHANNEL": "chrome"},
             )
         ],
-        # Read is for the staged input_assets: a tool that is not listed does not exist in the run.
-        allowed_tools=["Read", "mcp__browser__navigate", "mcp__browser__screenshot"],
+        allowed_tools=["mcp__browser__navigate", "mcp__browser__screenshot"],
         input_assets=[
             EvidenceRef(role="seed", uri="memory://site-map", media_type="text/plain")
         ],
@@ -166,8 +165,9 @@ Codex counters are priced by the engine's versioned public/proxy catalog. If usa
 rate is unavailable, `notional_pricing.source="unknown"` carries a closed reason instead of a fake
 zero. This is API-equivalent plan value, not billed subscription spend.
 
-For `claude_p`, a non-empty `allowed_tools` is a limit as well as a permission: other built-in tools
-do not exist in that run. MCP tools come from `mcp_servers`.
+In an ordinary `claude_p` run a non-empty `allowed_tools` is a permission, not a limit: other built-in
+tools still exist, and those that need no permission still work. Only a locked subscription run makes
+the list a limit.
 
 ### Locked subscription run
 
@@ -195,8 +195,8 @@ result = await claude(context, CliAgentRequest(
 - `tool_uses` holds the searches and what they returned; `weekly_utilization` is the used part of the
   weekly limit (0.7 = 70%).
 
-**The overage check detects a paid call; it does not prevent one.** In the one stream seen, the report
-came after the model's answer. `isUsingOverage: true` was never seen, so it is an assumption that a
+**The overage check detects a paid call; it does not prevent one.** In the two runs seen, the report
+came after the model had already answered at least once. `isUsingOverage: true` was never seen, so it is an assumption that a
 paid call reports it. To prevent paid calls, switch overage off in the account.
 
 Claude Code still tells the model the account's e-mail address. A search that contains it has already

@@ -60,8 +60,6 @@ def test_claude_p_assembly_writes_mcp_config_with_env_and_stdin_prompt(tmp_path)
         "--mcp-config",
         invocation.mcp_config_path,
         "--strict-mcp-config",
-        "--tools",
-        "",
         "--allowedTools",
         "mcp__browser__click",
         "mcp__browser__screenshot",
@@ -178,6 +176,7 @@ def test_claude_p_tri_state_explicit_list_is_exact_override_no_merge(tmp_path):
     assert tail[:2] == ["Read", "Grep"]
     assert "Bash" not in invocation.argv
     assert "WebFetch" not in invocation.argv
+    assert "--tools" not in invocation.argv
 
 
 @pytest.mark.parametrize(
@@ -185,18 +184,21 @@ def test_claude_p_tri_state_explicit_list_is_exact_override_no_merge(tmp_path):
     [
         (["Read", "WebSearch"], "Read,WebSearch"),
         (["Bash(git *)", "Bash(ls *)", "Read(./inputs/**)"], "Bash,Read"),
-        (["mcp__browser__click", "Read"], "Read"),
-        (["mcp__browser__click"], ""),
+        ([], ""),
     ],
 )
-def test_claude_p_tool_list_is_a_limit_and_not_only_a_permission(tmp_path, allowed, available):
-    invocation = build_cli_agent_invocation(
-        claude_p, CliAgentRequest(prompt="p", workspace_dir=str(tmp_path), allowed_tools=allowed)
+def test_the_tool_list_of_a_locked_run_is_a_limit_and_not_only_a_permission(tmp_path, allowed, available):
+    request = CliAgentRequest(
+        prompt="p", workspace_dir=str(tmp_path), allowed_tools=allowed, locked_subscription_run=True
     )
+    argv = build_cli_agent_invocation(claude_p, request).argv
 
-    assert invocation.argv[invocation.argv.index("--tools") + 1] == available
-    marker = invocation.argv.index("--allowedTools")
-    assert invocation.argv[marker + 1 : marker + 1 + len(allowed)] == allowed
+    assert argv[argv.index("--tools") + 1] == available
+    if allowed:
+        marker = argv.index("--allowedTools")
+        assert argv[marker + 1 : marker + 1 + len(allowed)] == allowed
+    else:
+        assert "--allowedTools" not in argv
 
 
 def test_codex_exec_rejects_explicit_allowed_tools_loudly(tmp_path):
