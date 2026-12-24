@@ -880,7 +880,13 @@ class WorkflowBuilder:
         #   - the previous node was a branch (branches route only via their labels), or
         #   - this node is already a target of an existing edge (i.e. a branch "landing pad"
         #     declared later in the chain — it is reached via its label, not by fall-through).
-        already_target = any(t.target == node.id for t in self._transitions)
+        #     A wait's timeout edge is not such a label: a node declared right after a wait that
+        #     names it in ``timeout_to`` is reached on an answer AND on a timeout.
+        incoming = [t for t in self._transitions if t.target == node.id]
+        already_target = bool(incoming) and not (
+            all(t.policy == "on_timeout" for t in incoming)
+            and any(t.source == self._last.id for t in incoming)
+        )
         if self._last is not None and self._last.kind != "branch" and not already_target:
             self._transitions.append(Transition(source=self._last.id, target=node.id))
         self._nodes.append(node)

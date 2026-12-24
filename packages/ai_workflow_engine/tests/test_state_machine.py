@@ -1367,3 +1367,20 @@ async def test_an_evaluator_route_the_graph_does_not_declare_fails(action, targe
     result = await engine.run("gated", {})
     assert result.status == "failed"
     assert "declares" in result.error
+
+
+def _edges(definition):
+    return {(t.source, t.target) for t in definition.transitions if t.policy == "always"}
+
+
+def test_a_step_right_after_the_wait_that_times_out_to_it_is_also_the_answer_path():
+    policy = DurableWaitPolicy(timeout_s=60)
+    shared = WorkflowBuilder("w").human("ask", wait_policy=policy, timeout_to="finish").step("finish").build()
+    assert ("ask", "finish") in _edges(shared)
+    # A timeout handler declared later stays off the answered path.
+    separate = (
+        WorkflowBuilder("w").human("ask", wait_policy=policy, timeout_to="expired")
+        .step("finish").step("expired").build()
+    )
+    assert ("ask", "finish") in _edges(separate)
+    assert ("finish", "expired") not in _edges(separate)

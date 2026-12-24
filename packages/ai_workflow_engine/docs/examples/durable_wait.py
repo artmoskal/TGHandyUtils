@@ -32,8 +32,8 @@ def approval(context, payload: dict | ApprovalState) -> ApprovalState:
     request = payload.request if isinstance(payload, ApprovalState) else payload["request"]
     if event is None:
         return ApprovalState(request=request, status="pending")
-    event_payload = event.get("payload") if isinstance(event, dict) else None
-    decision = event_payload.get("decision", "unknown") if isinstance(event_payload, dict) else "unknown"
+    # The event IS the delivered payload.
+    decision = event.get("decision", "unknown") if isinstance(event, dict) else "unknown"
     return ApprovalState(request=request, status="answered", decision=decision)
 
 
@@ -91,7 +91,9 @@ async def main() -> None:
         run_id = Path(suspended.observation_bundle_path).name.split("--", 1)[0]
         group = FileEventSource(directory).read_group(run_id)
         assert group.status == "completed" and len(group.segments) == 2
-        print(delivered.run_result.read_output())
+        output = delivered.run_result.read_output()
+        assert output == {"decision": "approved", "finished": True}
+        print(output)
 
 
 if __name__ == "__main__":
