@@ -240,7 +240,13 @@ def test_test_wrapper_preserves_pytest_args_as_array():
     subprocess.run(["bash", "-n", str(script)], check=True)
 
 
-def _run_copied_test_wrapper(tmp_path: Path, *, dotenv: str | None) -> tuple[Path, str, str]:
+def _invoke_copied_test_wrapper(
+    tmp_path: Path, *wrapper_args: str, dotenv: str | None = None
+) -> tuple[subprocess.CompletedProcess, Path]:
+    """Run a copy of test.sh against a fake docker-compose that records what it was asked.
+
+    A collection request runs for real, inside the copied checkout; everything else is only
+    recorded, so no nested container or nested suite ever starts."""
     repo_root = tmp_path / "repo"
     infra = repo_root / "infra"
     bin_dir = tmp_path / "bin"
@@ -265,6 +271,8 @@ def _run_copied_test_wrapper(tmp_path: Path, *, dotenv: str | None) -> tuple[Pat
                 'test -f "$TG_TEST_ENV_FILE"',
                 'test -n "$COMPOSE_PROJECT_NAME"',
                 'printf "%s\\t%s\\n" "$TG_TEST_ENV_FILE" "$COMPOSE_PROJECT_NAME" >> "$TEST_ENV_TRACE"',
+                'printf "%s | targets=%s\\n" "${*//$\'\\n\'/ }" "$TEST_TARGETS" >> "$TEST_ENV_TRACE.calls"',
+                'if [[ "${*: -1}" == *--collect-only* ]]; then cd .. && exec bash -c "${*: -1}"; fi',
                 "exit 0",
                 "",
             ]
@@ -273,19 +281,25 @@ def _run_copied_test_wrapper(tmp_path: Path, *, dotenv: str | None) -> tuple[Pat
     )
     fake_compose.chmod(0o755)
     trace.write_text("", encoding="utf-8")  # each call observes only its own compose invocations
+    trace.with_name(trace.name + ".calls").write_text("", encoding="utf-8")
     environment = {
         **os.environ,
         "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
         "TEST_ENV_TRACE": str(trace),
     }
     completed = subprocess.run(
-        ["bash", str(repo_root / "test.sh"), "unit"],
+        ["bash", str(repo_root / "test.sh"), *wrapper_args],
         cwd=repo_root,
         env=environment,
         capture_output=True,
         text=True,
         check=False,
     )
+    return completed, trace
+
+
+def _run_copied_test_wrapper(tmp_path: Path, *, dotenv: str | None) -> tuple[Path, str, str]:
+    completed, trace = _invoke_copied_test_wrapper(tmp_path, "unit", dotenv=dotenv)
     assert completed.returncode == 0, completed.stderr
     rows = [line.split("\t", 1) for line in trace.read_text(encoding="utf-8").splitlines()]
     paths = {Path(path) for path, _project in rows}
@@ -335,6 +349,23 @@ def test_test_wrapper_uses_stable_checkout_unique_compose_projects(tmp_path: Pat
     assert project_a1 == project_a2
     # UNIQUE across checkouts: overlapping release-gate runs must not tear each other down.
     assert project_a1 != project_b
+
+
+def test_test_wrapper_refuses_a_test_path_without_the_separator(tmp_path: Path):
+    """A path without ``--`` ran nothing yet exited 0, which reads as a passing run."""
+
+    completed, trace = _invoke_copied_test_wrapper(tmp_path, "unit", "tests/unit/test_core.py")
+
+    assert completed.returncode != 0
+    assert "./test.sh unit -- tests/unit/test_core.py" in completed.stderr
+    assert trace.read_text(encoding="utf-8") == ""
+
+
+def test_test_wrapper_help_still_succeeds(tmp_path: Path):
+    completed, _trace = _invoke_copied_test_wrapper(tmp_path, "--help")
+
+    assert completed.returncode == 0
+    assert "Usage: ./test.sh" in completed.stdout
 
 
 @pytest.mark.unit

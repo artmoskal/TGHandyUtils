@@ -46,9 +46,10 @@ while [[ $# -gt 0 ]]; do
             break
             ;;
         *)
-            echo -e "${RED}Error: Unknown option $1${NC}"
-            SHOW_HELP=true
-            shift
+            echo -e "${RED}Error: Unknown option $1${NC}" >&2
+            echo "No tests were run. Test paths and pytest options go after --, for example:" >&2
+            echo "   ./test.sh ${TEST_TYPE:-unit} -- $1" >&2
+            exit 1
             ;;
     esac
 done

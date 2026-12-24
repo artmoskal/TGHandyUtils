@@ -109,7 +109,7 @@ grep -rn "success, .*= " tests/
 ### **WHEN TESTS FAIL:**
 ```bash
 # 1. Run specific failing test via test.sh
-./test.sh unit tests/unit/test_file.py::TestClass::test_method
+./test.sh unit -- --cov-fail-under=0 -q tests/unit/test_file.py::TestClass::test_method
 
 # 2. Fix test, re-run, repeat
 ```
