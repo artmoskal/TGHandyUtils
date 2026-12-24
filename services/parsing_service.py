@@ -131,8 +131,9 @@ class ParsingService(IParsingService):
             # Create target time for today
             target_local = current_local.replace(hour=hour, minute=minute, second=0, microsecond=0)
             
-            # For "today", if the time has already passed, it still means today
-            # Don't push to tomorrow - user explicitly said "today"
+            # If the time has already passed it means tomorrow: a past reminder would fire at once
+            if target_local <= current_local:
+                target_local += timedelta(days=1)
             
             # Convert to UTC
             target_utc = target_local.replace(tzinfo=tz).astimezone(timezone.utc)

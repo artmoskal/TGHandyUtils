@@ -255,6 +255,17 @@ class TestParsingServiceFallback:
         assert result is not None
         assert "meeting in 2 hours" in result['description']
     
+    @pytest.mark.parametrize("when, due", [
+        ("today at 9am", "2025-07-16T09:00:00Z"),  # passed: a reminder in the past would fire at once
+        ("today at 6pm", "2025-07-15T18:00:00Z"),
+    ])
+    def test_today_time_that_has_passed_moves_to_tomorrow(self, parsing_service, when, due):
+        parsing_service.llm.invoke.side_effect = Exception("LLM Error")
+        with patch('services.parsing_service.datetime') as mock_datetime:
+            mock_datetime.now.return_value = datetime(2025, 7, 15, 15, 0, tzinfo=timezone.utc)
+            result = parsing_service.parse_content_to_task(f"report {when}", owner_name="Test User")
+        assert result["due_time"] == due
+
     def test_static_pattern_with_past_time_handling(self, parsing_service):
         """Test how static patterns handle past times."""
         # Mock LLM failure
