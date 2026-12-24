@@ -664,16 +664,19 @@ class ExecutorNodeServices:
 
     def plan_source_row(self, state: Dict[str, Any]) -> Any:
         """Provenance of ``state["plan_artifact"]``: only planner visits set it, so its source
-        is the LATEST planner visit row, whose output_ref must equal it. A visit without a
-        task-output map, or the gated round's working plan, carries no aggregate: None."""
+        is the latest planner visit row that committed it. A later visit that failed (or ran out
+        of time) before it had a plan does not hide that row. A visit without a task-output map,
+        or the gated round's working plan, carries no aggregate: None."""
 
         from ai_workflow_engine.run_values import ValueRef
 
         ref = state.get("plan_artifact")
-        row = next((row for row in reversed(state.get("node_results") or []) if row.kind == "planner"), None)
-        if ref is None or row is None or row.aggregate is None or row.aggregate.kind != "plan":
+        if ref is None:
             return None
-        return row if row.output_ref == (ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)) else None
+        ref = ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)
+        row = next((row for row in reversed(state.get("node_results") or [])
+                    if row.kind == "planner" and row.output_ref == ref), None)
+        return None if row is None or row.aggregate is None or row.aggregate.kind != "plan" else row
 
     def compose_plan_artifact(self, state: Dict[str, Any]) -> Any:
         """A fresh private decode of the active plan, composed from its own visit's elements

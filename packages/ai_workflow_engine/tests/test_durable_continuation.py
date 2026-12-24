@@ -7185,6 +7185,79 @@ async def test_an_ordinary_time_out_can_be_continued_and_the_step_gets_its_own_i
 
 
 @pytest.mark.asyncio
+async def test_time_that_ends_before_a_replan_does_not_bring_the_refused_plan_back(tmp_path):
+    import time
+
+    from ai_workflow_engine import PlanArtifact, PlanTask, Replan
+
+    now = lambda: datetime.now(timezone.utc)
+    calls, plans, slow = [], [], [True]
+
+    class SlowStore(JsonlCheckpointStore):
+        """The time ends after the run was sent back and before the planner is asked again."""
+
+        def save(self, checkpoint):
+            super().save(checkpoint)
+            if (slow[0] and checkpoint.data["cursor"] == {"node_id": "round", "position": "before"}
+                    and "review" in checkpoint.data["machine"]["routes"]):
+                slow[0] = False
+                time.sleep(1.2)
+
+    async def admission(context, _payload):
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={})
+
+    async def compile_round(_context, _payload):
+        plans.append(1)
+        names = ("a", "b" if len(plans) == 1 else "b2")
+        return PlanArtifact(goal="Collect.", tasks=[
+            PlanTask(task_id=name, description=name, capability="collect", payload=name) for name in names])
+
+    async def collect(_context, payload):
+        calls.append(payload)
+        return {"unit": payload}
+
+    async def accept(_context, row):
+        return "reject" if row["input"] == "b" else "accept"
+
+    async def review(_context, payload):
+        if "b2" not in calls:
+            return CapabilityResult(status="rejected", error="b is wrong")
+        return CapabilityResult(status="accepted", output={"ok": True})
+
+    async def expired(_context, payload):
+        return payload
+
+    coordinator = FileWaitCoordinator(tmp_path, clock=now)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(SlowStore(tmp_path / "progress.jsonl")))
+    builder.with_profile(WorkflowProfile(workflow_type="replanned", limits=RuntimeLimits(timeout_s=1.0)))
+    for name, handler in {"admission": admission, "compile": compile_round, "collect": collect, "accept": accept,
+                          "review": review, "expired": expired}.items():
+        builder.register_capability_spec(
+            CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    builder.register_workflow(
+        WorkflowBuilder("replanned")
+        .wait("admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="expired")
+        .plan("round", capability="compile", item_gate="accept")
+        .evaluate("review", target="collect", on_reject=Replan("round")).step("expired").build())
+    engine = builder.build()
+    goal = WorkflowGoal(goal_id="replanned", workflow_type="replanned", objective="finish",
+                        metadata={"run_id": "replanned-run"})
+    paused = await engine.run("replanned", {}, goal=goal)
+    failed = await engine.deliver_wait_event(
+        paused.wait_handle, WaitEvent(kind="signal", event_id="go", payload={"continue": True}))
+    assert failed.run_result.status == "failed" and len(plans) == 1, failed
+
+    continued = await engine.continue_time_exhausted("replanned", {}, goal=goal, amendment={
+        "event_id": "more-time", "source_wait_id": paused.wait_handle.wait_id, "source_event_id": "go",
+        "expected_timeout_s": 1.0, "new_total_timeout_s": 60.0, "reason": "It needs more time"})
+
+    assert continued.kind == "executed", continued
+    assert continued.run_result.status == "completed", continued.run_result.error
+    assert len(plans) == 2 and calls == ["a", "b", "b2"]
+
+
+@pytest.mark.asyncio
 async def test_g1_adopts_a_child_whose_attempt_limit_was_raised(tmp_path, monkeypatch):
     import shutil
 

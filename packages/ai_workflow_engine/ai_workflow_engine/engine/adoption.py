@@ -731,7 +731,7 @@ def reentry(journal: Any, head: Any, link: Any, converted: _Converted) -> tuple:
     snapshot = recovery_snapshot(journal, head, snapshot, {"wait_id": snapshot.durable_wait_id}, link)
     if snapshot.reason == "time_exhaustion_reentry":  # executor.resume's re-entry, persisted once
         position = "before"
-        if node in progress:
+        if progress.get(node, {}).get("phase", "corrected") != "corrected":
             progress[node] = {**progress[node], "phase": "running"}
     return snapshot, progress, position, link
 

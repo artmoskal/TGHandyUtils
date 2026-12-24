@@ -730,7 +730,8 @@ class WorkflowExecutor:
                 cursor_position = saved.data["cursor"]["position"]
             if time_recovery_reenter:
                 cursor_position = "before"
-                if snapshot.suspended_node in fanout_progress:
+                # A round that an evaluator ended stays ended: the step starts its next one.
+                if fanout_progress.get(snapshot.suspended_node, {}).get("phase", "corrected") != "corrected":
                     fanout_progress[snapshot.suspended_node] = {
                         **fanout_progress[snapshot.suspended_node], "phase": "running"}
         try:
