@@ -249,3 +249,25 @@ async def test_anki_processor_embeds_image_on_back_by_default():
     assert "[back image:" in caption
 
     anki_buffer.clear(uid)
+
+
+@pytest.mark.unit
+async def test_cards_join_the_deck_only_after_a_plain_text_delivery():
+    uid = 99991
+    anki_buffer.clear(uid)
+    svc = Mock()
+    svc.extract_cards.return_value = [AnkiCard(question="Significant when?", answer="p < 0.05")]
+    svc.build_package.return_value = "/tmp/does_not_exist.apkg"
+    message = Mock(reply=AsyncMock(return_value=Mock(delete=AsyncMock(), edit_text=AsyncMock())))
+    message.reply_document = AsyncMock(side_effect=RuntimeError("delivery failed"))
+    ctx = ProcessingContext(
+        message=message, thread_content=[("U", "significance")], user_id=uid, owner_name="U", location=None,
+    )
+
+    result = await AnkiProcessor(svc, anki_graph=_fake_image_graph(svc)).process(ctx)
+
+    assert not result.success
+    assert anki_buffer.count(uid) == 0  # a retry must not duplicate the cards
+    sent = message.reply_document.call_args.kwargs
+    assert "p < 0.05" in sent["caption"]
+    assert sent["parse_mode"] is None

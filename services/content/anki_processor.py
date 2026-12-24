@@ -393,10 +393,7 @@ class AnkiProcessor(IContentProcessor):
                 self.anki_card_service.build_package, cards, deck, None, media_files
             )
 
-            # Accumulate into the running deck (keeps media files for later export).
-            anki_buffer.add(ctx.user_id, cards, media_files)
-            buffered = True
-            total = anki_buffer.count(ctx.user_id)
+            total = anki_buffer.count(ctx.user_id) + len(cards)
 
             header = (
                 f"🃏 {len(cards)} card(s) — added to your deck ({total} total). "
@@ -413,11 +410,16 @@ class AnkiProcessor(IContentProcessor):
             await message.reply_document(
                 FSInputFile(out_path, filename="flashcards.apkg"),
                 caption=caption,
+                parse_mode=None,  # card text may contain "<"
                 reply_markup=get_anki_buffer_keyboard(total),
             )
+            # Accumulate into the running deck only after delivery, so a retry adds no duplicates
+            # (keeps media files for later export).
+            anki_buffer.add(ctx.user_id, cards, media_files)
+            buffered = True
             for followup in followups:
                 try:
-                    await message.reply(followup)
+                    await message.reply(followup, parse_mode=None)
                 except Exception as exc:
                     logger.warning("Could not send Anki delivery follow-up: %s", exc)
             try:
