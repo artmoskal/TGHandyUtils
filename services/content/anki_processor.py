@@ -39,7 +39,7 @@ def _image_sources(text: str) -> list[str]:
 def _strip_html(text: str) -> str:
     """Drop HTML (e.g. embedded <img>/<br>) so the preview shows plain text."""
     text = _BR_RE.sub("\n", text or "")
-    text = re.sub(r"<[^>]+>", "", text)
+    text = re.sub(r"<img\b[^>]*>", "", text, flags=re.IGNORECASE)  # other "<...>" is card text
     return "\n".join(line.strip() for line in text.splitlines() if line.strip())
 
 

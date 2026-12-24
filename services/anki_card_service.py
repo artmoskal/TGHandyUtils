@@ -6,6 +6,7 @@ without any LLM/network:
   - build_package(): [AnkiCard] -> .apkg file (pure genanki, no Anki running)
 """
 
+import html
 import os
 import re
 import tempfile
@@ -59,6 +60,19 @@ _CLOZE_MODEL = genanki.Model(
     ],
     model_type=genanki.Model.CLOZE,
 )
+
+
+_BR_RE = re.compile(r"<br\s*/?>", re.IGNORECASE)
+_IMG_TAG_RE = re.compile(r'(<img src="[^"]+">)')
+
+
+def _field_html(text: Optional[str]) -> str:
+    """Card text as Anki field HTML: escape everything except the image tags the bot adds."""
+    parts = _IMG_TAG_RE.split(_BR_RE.sub("\n", text or ""))
+    return "".join(
+        part if index % 2 else html.escape(part, quote=False).replace("\n", "<br>")
+        for index, part in enumerate(parts)
+    )
 
 
 def _is_cloze(card) -> bool:
@@ -226,11 +240,11 @@ class AnkiCardService:
         for card in cards:
             tags = [t.replace(" ", "_") for t in card.tags] if card.tags else []
             if _is_cloze(card):
-                note = genanki.Note(model=_CLOZE_MODEL, fields=[card.text, ""], tags=tags)
+                note = genanki.Note(model=_CLOZE_MODEL, fields=[_field_html(card.text), ""], tags=tags)
             else:
                 # basic card; if mis-tagged as cloze without a deletion, fall back to text->question
                 question = card.question or card.text
-                note = genanki.Note(model=_BASIC_MODEL, fields=[question, card.answer], tags=tags)
+                note = genanki.Note(model=_BASIC_MODEL, fields=[_field_html(question), _field_html(card.answer)], tags=tags)
             deck.add_note(note)
 
         if output_path is None:

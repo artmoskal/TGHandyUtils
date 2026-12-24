@@ -3,6 +3,7 @@
 import zipfile
 from types import SimpleNamespace
 
+import genanki
 import pytest
 from langchain_core.messages import HumanMessage, SystemMessage
 
@@ -69,6 +70,20 @@ def test_build_package_cloze_without_deletion_falls_back(tmp_path):
     out = tmp_path / "fallback.apkg"
     _service().build_package(cards, output_path=str(out))
     assert out.exists() and zipfile.is_zipfile(str(out))
+
+
+@pytest.mark.unit
+def test_build_package_keeps_angle_brackets_and_line_breaks(tmp_path, monkeypatch):
+    notes = []
+    real_note = genanki.Note
+    monkeypatch.setattr(genanki, "Note", lambda **kw: notes.append(kw["fields"]) or real_note(**kw))
+    card = AnkiCard(question="What is List<String>?", answer='a & b\nc<br><img src="x.jpg"><br>[sound:x.mp3]')
+
+    _service().build_package([card], output_path=str(tmp_path / "deck.apkg"))
+
+    assert notes == [[
+        "What is List&lt;String&gt;?", 'a &amp; b<br>c<br><img src="x.jpg"><br>[sound:x.mp3]',
+    ]]
 
 
 @pytest.mark.unit
