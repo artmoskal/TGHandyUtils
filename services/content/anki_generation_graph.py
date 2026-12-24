@@ -1657,6 +1657,13 @@ class AnkiGenerationGraph:
         retry_counts = dict(state.get("retry_counts", {}))
         image_generations = retry_counts.get("image_generation", 0)
         if image_generations >= self.max_image_generations_per_run:
+            existing = [m for m in state.get("generated_media", []) if os.path.exists(m.path)]
+            if existing:  # a repair keeps the image that was already paid for
+                role = self._generated_media_role(state["visual_scenario"].layout)
+                return {
+                    "generated_media": [m.model_copy(update={"role": role}) for m in existing],
+                    "validation_error": "",
+                }
             return {
                 "validation_error": "image generation run limit reached",
                 "retry_counts": retry_counts,
@@ -1944,7 +1951,13 @@ class AnkiGenerationGraph:
             "quality_feedback": evaluation.guidance or issue_text,
             "retry_counts": retry_counts,
         }
-        if evaluation.repair_strategy in ("retry_card_plan", "retry_scenario", "fallback"):
+        keeps_last_image = (
+            evaluation.repair_strategy == "retry_scenario"
+            and retry_counts.get("image_generation", 0) >= self.max_image_generations_per_run
+        )
+        if keeps_last_image:
+            update["rendered"] = None
+        elif evaluation.repair_strategy in ("retry_card_plan", "retry_scenario", "fallback"):
             self._cleanup_generated_media(rendered.generated_media)
             update["generated_media"] = []
             update["voice_generated_media"] = []

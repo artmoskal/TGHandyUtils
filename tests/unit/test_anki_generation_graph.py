@@ -1194,6 +1194,49 @@ async def test_graph_image_generation_cap_prevents_provider_call(tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("strategy", ["repair_render", "retry_scenario"])
+async def test_repair_reuses_the_only_allowed_generated_image(tmp_path, strategy):
+    import os
+
+    planner = FakeCardSetPlanner(
+        CardBuildPlan(
+            card_kind="visual_basic",
+            image_policy="generate",
+            source_facts=["The valve controls flow"],
+            study_goal="Remember the valve visually",
+            visual_rationale="A visual might help",
+            fallback_kind="basic",
+        )
+    )
+    generator = FakeImageGenerator()
+    rendered = await AnkiGenerationGraph(
+        Mock(),
+        card_set_planner=planner,
+        quality_evaluator=FakeQualityEvaluator([
+            RenderedCardEvaluation(accepted=False, issues=["unclear question"], repair_strategy=strategy),
+            RenderedCardEvaluation(accepted=True),
+        ]),
+        visual_scenario_planner=FakeScenarioPlanner(
+            VisualCardScenario(
+                source_content="Valve controls fluid flow",
+                question_text="What controls the flow?",
+                answer_text="The valve",
+                visual_prompt="A valve",
+            )
+        ),
+        image_generator=generator,
+        enable_image_generation=True,
+        enable_auto_image_generation=True,
+        max_image_generations_per_run=1,
+        generated_media_root=str(tmp_path),
+    ).run(build_content_source([("U", "Valve controls fluid flow")], user_id=10, owner_name="U"))
+
+    assert len(generator.requests) == 1
+    assert rendered.fallback_used is False
+    assert [os.path.exists(media.path) for media in rendered.generated_media] == [True]
+
+
+@pytest.mark.unit
 async def test_graph_marks_planned_visual_downgrade_without_quality_retry():
     svc = Mock()
     svc.extract_cards.return_value = [
