@@ -22,6 +22,7 @@ _THINK_TAG_RE = re.compile(r"<think(?:ing)?>.*?</think(?:ing)?>", re.DOTALL | re
 # Unclosed think-tag (weak models sometimes never close it): drop from the opening tag onward
 # only if a JSON-ish payload still remains before it — otherwise keep the text intact.
 _OPEN_THINK_RE = re.compile(r"<think(?:ing)?>", re.IGNORECASE)
+_JSON_START_RE = re.compile(r"[{\[]")
 _FENCE_RE = re.compile(r"```(?:json|JSON)?\s*\n?(.*?)```", re.DOTALL)
 
 
@@ -34,18 +35,46 @@ def _is_json(text: str) -> bool:
 
 
 def strip_think_tags(text: str) -> str:
-    """Remove ``<think>…</think>`` / ``<thinking>…</thinking>`` reasoning blocks."""
+    """Remove ``<think>…</think>`` / ``<thinking>…</thinking>`` reasoning blocks.
+
+    A tag inside a JSON value is part of the answer and stays, also when the JSON has a fence or
+    other text around it.
+    """
 
     if _is_json(text):
-        return text  # a tag in valid JSON is part of a string value
-    cleaned = _THINK_TAG_RE.sub("", text)
-    # Handle a dangling, never-closed think tag: keep whatever precedes it.
-    match = _OPEN_THINK_RE.search(cleaned)
-    if match and "</think" not in cleaned[match.end():].lower():
-        prefix = cleaned[: match.start()]
-        if prefix.strip():
-            cleaned = prefix
+        return text
+    cleaned, position = "", 0
+    while (tag := _OPEN_THINK_RE.search(text, position)) is not None:
+        json_end = _end_of_json_around(text, position, tag.start())
+        block = _THINK_TAG_RE.match(text, tag.start())
+        if json_end is not None:
+            cleaned, position = cleaned + text[position:json_end], json_end
+        elif block is not None:
+            cleaned, position = cleaned + text[position : tag.start()], block.end()
+        else:
+            # A dangling, never-closed think tag: keep whatever precedes it.
+            before = cleaned + text[position : tag.start()]
+            if before.strip() and "</think" not in text[tag.end():].lower():
+                cleaned, position = before, len(text)
+            break
+    cleaned += text[position:]
     return cleaned.strip() if cleaned.strip() else text
+
+
+def _end_of_json_around(text: str, start: int, inside: int) -> Optional[int]:
+    """End of the JSON object or array, begun at or after ``start``, that contains ``inside``."""
+
+    decoder = json.JSONDecoder()
+    opening = _JSON_START_RE.search(text, start, inside)
+    while opening is not None:
+        try:
+            _, end = decoder.raw_decode(text, opening.start())
+        except (ValueError, RecursionError):
+            end = opening.end()
+        if end > inside:
+            return end
+        opening = _JSON_START_RE.search(text, end, inside)
+    return None
 
 
 def extract_fenced_json(text: str) -> str:

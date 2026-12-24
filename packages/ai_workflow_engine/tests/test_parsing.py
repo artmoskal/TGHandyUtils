@@ -1,5 +1,6 @@
 """G2 — pre_parse hook + stock weak-model cleaners (AC-G2)."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -208,6 +209,13 @@ def test_json_like_chatter_before_the_fence_does_not_hide_the_answer():
 def test_a_think_tag_inside_a_json_string_stays():
     text = '{"value": "the <think>tag</think> is data"}'
     assert WEAK_MODEL_CLEANER(text) == text
+
+
+@pytest.mark.parametrize("value", ["the <think>tag</think> is data", "it opens with <think> and goes on"])
+@pytest.mark.parametrize("around", ["```json\n%s\n```", "Here it is: %s Done.", "<think>so {</think>```\n%s\n```"])
+def test_a_think_tag_inside_json_with_text_around_it_stays(value, around):
+    text = json.dumps({"value": value})
+    assert WEAK_MODEL_CLEANER(around % text) == text
 
 
 class CutLLM(CountingFakeLLM):
