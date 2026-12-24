@@ -41,6 +41,21 @@ with patch.dict('sys.modules', {
 sys.modules['core.logging'] = real_core_logging
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("screen", ["back_to_menu", "back_to_settings_callback", "content_mode_settings"])
+async def test_screens_that_cancel_opens_stop_waiting_for_text(screen):
+    from handlers_modular.callbacks.settings import content_mode
+
+    module = content_mode if screen == "content_mode_settings" else menus
+    callback = Mock(from_user=Mock(id=5), answer=AsyncMock())
+    callback.message.edit_text = AsyncMock()
+    state = Mock(set_state=AsyncMock())
+    with patch.object(module, "container"):
+        await getattr(module, screen)(callback, state)
+
+    state.set_state.assert_awaited_once_with(None)
+
+
 class TestRecipientCallbacks:
     """Test recipient management callbacks."""
     

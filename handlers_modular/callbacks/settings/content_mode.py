@@ -21,6 +21,7 @@ _MODE_LABELS = {
 @router.callback_query(lambda c: c.data == "content_mode_settings")
 async def content_mode_settings(callback_query: CallbackQuery, state: FSMContext):
     """Show the content-mode selector."""
+    await state.set_state(None)  # Cancel in the deck name question leads here
     user_id = callback_query.from_user.id
     try:
         recipient_service = container.recipient_service()

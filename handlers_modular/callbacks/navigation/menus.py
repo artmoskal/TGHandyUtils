@@ -19,6 +19,7 @@ logger = get_logger(__name__)
 @router.callback_query(lambda c: c.data == "back_to_menu")
 async def back_to_menu(callback_query: CallbackQuery, state: FSMContext):
     """Go back to main menu."""
+    await state.set_state(None)  # Cancel in the task text question leads here
     keyboard = get_main_menu_keyboard()
     await callback_query.message.edit_text(
         "🎯 *Main Menu*\n\nChoose what you'd like to do:",
@@ -32,6 +33,7 @@ async def back_to_menu(callback_query: CallbackQuery, state: FSMContext):
 @router.callback_query(lambda c: c.data == "back_to_settings")
 async def back_to_settings_callback(callback_query: CallbackQuery, state: FSMContext):
     """Go back to settings menu."""
+    await state.set_state(None)  # Cancel in the name and location questions leads here
     await show_settings_callback(callback_query, state)
 
 
