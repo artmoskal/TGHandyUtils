@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 from ai_workflow_engine.models import EvidenceRef
@@ -57,7 +58,7 @@ def test_claude_p_assembly_writes_mcp_config_with_env_and_stdin_prompt(tmp_path)
         "claude",
         "-p",
         "--mcp-config",
-        str(tmp_path / "mcp_config.json"),
+        invocation.mcp_config_path,
         "--strict-mcp-config",
         "--allowedTools",
         "mcp__browser__click",
@@ -69,7 +70,10 @@ def test_claude_p_assembly_writes_mcp_config_with_env_and_stdin_prompt(tmp_path)
     assert invocation.stdin_data == "Open the dashboard"
     assert invocation.result_file is None
 
-    config = json.loads((tmp_path / "mcp_config.json").read_text(encoding="utf-8"))
+    config_path = Path(invocation.mcp_config_path)
+    assert config_path.parent == tmp_path
+    assert config_path.stat().st_mode & 0o777 == 0o600
+    config = json.loads(config_path.read_text(encoding="utf-8"))
     assert config == {
         "mcpServers": {
             "browser": {
@@ -81,7 +85,7 @@ def test_claude_p_assembly_writes_mcp_config_with_env_and_stdin_prompt(tmp_path)
     }
 
 
-def test_codex_exec_assembly_puts_mcp_env_in_config_entries_and_prompt_on_stdin(tmp_path):
+def test_codex_exec_assembly_keeps_mcp_env_values_and_prompt_out_of_argv(tmp_path):
     request = CliAgentRequest(
         prompt="Inspect the app",
         workspace_dir=str(tmp_path),
@@ -108,9 +112,7 @@ def test_codex_exec_assembly_puts_mcp_env_in_config_entries_and_prompt_on_stdin(
         "--config",
         'mcp_servers.browser.args=["@playwright/mcp", "--isolated"]',
         "--config",
-        'mcp_servers.browser.env.PLAYWRIGHT_TOKEN="secret"',
-        "--config",
-        'mcp_servers.browser.env.TRACE="1"',
+        'mcp_servers.browser.env_vars=["PLAYWRIGHT_TOKEN", "TRACE"]',
         "--sandbox",
         "workspace-write",
         "--cd",
@@ -126,6 +128,8 @@ def test_codex_exec_assembly_puts_mcp_env_in_config_entries_and_prompt_on_stdin(
         "-",
     ]
     # v0.11.16: the prompt is stdin bytes and argv ends with the stdin marker only.
+    assert invocation.env == {"PLAYWRIGHT_TOKEN": "secret", "TRACE": "1"}
+    assert "secret" not in repr(invocation)
     assert invocation.stdin_data == "Inspect the app"
     assert "Inspect the app" not in invocation.argv
     assert invocation.result_file == str(tmp_path / "codex-last-message.txt")
@@ -347,3 +351,18 @@ def test_flavor_rejects_argv_prompt_delivery():
         result_source="result_file",
         base_argv=["codex", "exec"],
     ).prompt_delivery == "stdin"
+
+
+@pytest.mark.parametrize("name, inherited", [("OPENAI_API_KEY", None), ("MY_HOME", "/home/me")])
+def test_codex_refuses_an_mcp_value_that_would_change_its_own_environment(
+    tmp_path, monkeypatch, name, inherited
+):
+    monkeypatch.delenv(name, raising=False)
+    if inherited:
+        monkeypatch.setenv(name, inherited)
+    server = McpServerConfig(name="images", command="npx", env={name: "server-secret"})
+    with pytest.raises(ValueError, match=name) as refused:
+        build_cli_agent_invocation(
+            codex_exec, CliAgentRequest(prompt="x", workspace_dir=str(tmp_path), mcp_servers=[server])
+        )
+    assert "server-secret" not in str(refused.value)

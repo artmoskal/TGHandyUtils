@@ -115,7 +115,7 @@ async def test_claude_flavor_happy_path_maps_envelope_usage_and_subscription_cos
     assert record["argv"] == [
         str(fake_cli_path),
         "--mcp-config",
-        str(workspace / "mcp_config.json"),
+        record["argv"][2],
         "--strict-mcp-config",
         "--allowedTools",
         "mcp__browser__click",
@@ -1879,3 +1879,29 @@ async def test_large_stdin_prompt_run_produces_a_truthful_observation_bundle(
         request_traces = [tr for tr in data.trace_events if tr.phase == "provider:request"]
         assert request_traces, "no provider:request trace to project capture truth"
         assert all(tr.detail_capture == "capture_mode_off" for tr in request_traces)
+
+
+@pytest.mark.parametrize("flavor", [claude_p, codex_exec], ids=lambda f: f.name)
+async def test_mcp_secrets_reach_the_cli_but_not_argv_and_no_file_is_left(
+    flavor, capability_context, fake_cli_path, monkeypatch, tmp_path
+):
+    workspace = tmp_path / "workspace"
+    record_path = _configure_fake_cli(monkeypatch, tmp_path, workspace, mode="envelope")
+    cap = CliAgentCapability(_fake_flavor(flavor, fake_cli_path), name="browser_agent")
+    request = CliAgentRequest(
+        prompt="Open the dashboard",
+        workspace_dir=str(workspace),
+        mcp_servers=[McpServerConfig(name="browser", command="npx", env={"SITE_LOGIN": "s3cret-value"})],
+        timeout_s=30,
+    )
+    await cap(capability_context, request)
+
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    assert "s3cret-value" not in json.dumps(record["argv"])
+    if flavor is codex_exec:
+        assert record["env"]["SITE_LOGIN"] == "s3cret-value"
+        assert record["env"]["PATH"]
+    else:
+        assert record["mcp_config"]["mcpServers"]["browser"]["env"] == {"SITE_LOGIN": "s3cret-value"}
+    left = [path for path in workspace.rglob("*") if path.is_file() and "s3cret-value" in path.read_text("utf-8", "replace")]
+    assert left == []

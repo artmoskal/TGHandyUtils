@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import tempfile
 from pathlib import Path
 
 from ai_workflow_tools.toolsets import DEFAULT_AGENT_TOOLS
@@ -122,16 +124,18 @@ def codex_model_argv(
 
 def _build_claude_p_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
     workspace = _ensure_workspace(request.workspace_dir)
-    config_path = workspace / "mcp_config.json"
-    config_path.write_text(
-        json.dumps({"mcpServers": _mcp_servers_for_claude(request.mcp_servers)}, sort_keys=True),
-        encoding="utf-8",
-    )
+    # mkstemp: readable by this user only from the start, and its own file per episode, so
+    # deleting it never touches another episode in the same workspace.
+    descriptor, config_path = tempfile.mkstemp(prefix="mcp_config_", suffix=".json", dir=workspace)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as config_file:
+        json.dump(
+            {"mcpServers": _mcp_servers_for_claude(request.mcp_servers)}, config_file, sort_keys=True
+        )
 
     argv = [
         *flavor.base_argv,
         "--mcp-config",
-        str(config_path),
+        config_path,
         "--strict-mcp-config",
     ]
     if request.allowed_tools is None:
@@ -146,7 +150,7 @@ def _build_claude_p_invocation(flavor: CliFlavor, request: CliAgentRequest) -> C
     # Q0.1: typed model + CLI budget are REAL argv controls, not post-hoc labels.
     argv.extend(claude_control_argv(request.model, request.cli_max_budget_usd, request.extra_argv))
     argv.extend(["--output-format", "json", *request.extra_argv])
-    return CliAgentInvocation(argv=argv, stdin_data=request.prompt, mcp_config_path=str(config_path))
+    return CliAgentInvocation(argv=argv, stdin_data=request.prompt, mcp_config_path=config_path)
 
 
 def _build_codex_exec_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
@@ -183,7 +187,10 @@ def _build_codex_exec_invocation(flavor: CliFlavor, request: CliAgentRequest) ->
         ]
     )
     return CliAgentInvocation(
-        argv=argv, stdin_data=stdin_data, result_file=str(result_file)
+        argv=argv,
+        stdin_data=stdin_data,
+        result_file=str(result_file),
+        env=_codex_mcp_env(request.mcp_servers),
     )
 
 
@@ -210,9 +217,31 @@ def _codex_mcp_config_args(server: McpServerConfig) -> list[str]:
         "--config",
         f"mcp_servers.{server.name}.args={json.dumps(server.args)}",
     ]
-    for key, value in server.env.items():
-        args.extend(["--config", f"mcp_servers.{server.name}.env.{key}={json.dumps(value)}"])
+    if server.env:
+        # Names only: Codex forwards the values from its own environment (argv is readable by
+        # any process on the machine).
+        args.extend(["--config", f"mcp_servers.{server.name}.env_vars={json.dumps(list(server.env))}"])
     return args
+
+
+def _codex_mcp_env(servers: list[McpServerConfig]) -> dict[str, str]:
+    """The MCP servers' values for the Codex child environment.
+
+    Codex forwards a variable under its own name, so a value here is also visible to Codex. A
+    name Codex itself reads (its login, home or PATH) must not change for the sake of a server.
+    """
+
+    merged: dict[str, str] = {}
+    for server in servers:
+        for key, value in server.env.items():
+            current = merged.get(key, os.environ.get(key))
+            if current != value and (current is not None or key.startswith(("CODEX_", "OPENAI_"))):
+                raise ValueError(
+                    f"MCP server '{server.name}' sets {key}, which Codex or another server already "
+                    "uses with a different value; codex_exec can pass one value per name"
+                )
+            merged[key] = value
+    return merged
 
 
 __all__ = [

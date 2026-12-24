@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import hashlib
 import json
 import mimetypes
+import os
 import tempfile
 import time
 from pathlib import Path
@@ -191,11 +192,10 @@ class CliAgentCapability:
         input_fingerprints = self._stage_input_assets(workspace, effective_request)
         snapshot = self._snapshot_salvage(workspace, effective_request.salvage_globs)
         invocation = build_cli_agent_invocation(self.flavor, effective_request)
-        self._record_provider_request(effective_request, input_fingerprints)
-
         usage_accumulator = usage_accumulator_for(self.flavor)
         started = time.monotonic()
         try:
+            self._record_provider_request(effective_request, input_fingerprints)
             external = await self.external_runner(
                 context,
                 ExternalProcessRequest(
@@ -204,6 +204,8 @@ class CliAgentCapability:
                     timeout_s=bound.timeout_s,
                     stdin_data=invocation.stdin_data,
                     result_file=invocation.result_file,
+                    # A given env replaces the inherited one, so the extra values go on top of it.
+                    env={**os.environ, **invocation.env} if invocation.env else {},
                     kill_grace_s=bound.kill_grace_s,
                     stdout_observer=(
                         usage_accumulator.feed if usage_accumulator is not None else None
@@ -242,6 +244,9 @@ class CliAgentCapability:
                 error="caller cancellation",
             )
             raise
+        finally:
+            if invocation.mcp_config_path is not None:
+                Path(invocation.mcp_config_path).unlink(missing_ok=True)
 
         elapsed_ms = int((time.monotonic() - started) * 1000)
         output = external.output if isinstance(external.output, dict) else {}

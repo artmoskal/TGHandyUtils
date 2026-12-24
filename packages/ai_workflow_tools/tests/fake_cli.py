@@ -161,7 +161,10 @@ def _record_invocation(argv: list[str], stdin_text: str) -> None:
         "cwd_files": cwd_files,
         "pid": os.getpid(),
         "os_cmdline": os_cmdline,
+        "env": {name: os.environ.get(name) for name in ("PATH", "SITE_LOGIN")},
     }
+    if "--mcp-config" in argv:
+        payload["mcp_config"] = json.loads(Path(argv[argv.index("--mcp-config") + 1]).read_text("utf-8"))
     path = Path(record_path)
     if os.environ.get("FAKE_CLI_RECORD_APPEND") == "1":
         records = []

@@ -103,4 +103,7 @@ class CliAgentInvocation(BaseModel):
     argv: List[str]
     stdin_data: Optional[str] = None
     result_file: Optional[str] = None
+    # Holds MCP secrets: private to this user, and the caller deletes it after the run.
     mcp_config_path: Optional[str] = None
+    # Added to the child's environment (MCP secrets for codex). Never part of argv.
+    env: Dict[str, str] = Field(default_factory=dict, repr=False)
