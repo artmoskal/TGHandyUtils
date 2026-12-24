@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 import math
+import threading
 import time
 import uuid
 from typing import Any, Callable, Iterable, Iterator, List, Optional
@@ -191,6 +192,8 @@ class WorkflowRunSession:
         self.trace_events: List[WorkflowTraceEvent] = []
         self.run_context = self._derive_run_context(workflow_id, context)
         self._closed = False
+        # Blocking model clients report usage from worker threads; progress rows form one chain.
+        self.progress_lock = threading.RLock()
         self.observation_incomplete = False
         # v0.10 run execution window: the session owns the run's monotonic deadline and the
         # cumulative ACTIVE elapsed budget. `_clock` is a monotonic source (injectable for

@@ -234,3 +234,42 @@ def test_subworkflow_builder_caps_are_projected_into_child_plan_limits():
     assert parent.plan is not None
     assert parent.plan.limits.max_estimated_usd == 5.0
     assert parent.plan.limits.max_steps == 40
+
+
+async def test_parallel_items_that_report_usage_from_threads_share_one_journal_safely(tmp_path):
+    """A blocking model client runs in a worker thread and records its usage from there."""
+    from datetime import datetime, timezone
+    import time
+
+    from ai_workflow_engine import FileWaitCoordinator, JsonlCheckpointStore, WorkflowEngineBuilder, WorkflowUsageEvent
+    from ai_workflow_engine.usage_events import record_usage_event
+
+    class SlowStore(JsonlCheckpointStore):
+        def save(self, checkpoint):
+            time.sleep(0.01)  # a real disk; long enough for two threads to meet
+            super().save(checkpoint)
+
+    async def model(_context, payload):
+        await asyncio.to_thread(record_usage_event, WorkflowUsageEvent(
+            provider="fixture", model="m", operation="chat", node="items", event_id=f"usage-{payload}"))
+        return {"item": payload}
+
+    store = FileWaitCoordinator(tmp_path, clock=lambda: datetime.now(timezone.utc)).checkpoint_store(SlowStore(tmp_path / "progress.jsonl"))
+    engine = (
+        WorkflowEngineBuilder()
+        .with_checkpoint_store(store)
+        .register_capability("list", lambda _c, _p: list(range(8)), kind="deterministic")
+        .register_capability("model", model, kind="llm")
+        .register_workflow(
+            WorkflowBuilder("parallel").step("list")
+            .fanout("items", capability="model", items_key="list", max_parallel=8).build()
+        )
+        .build()
+    )
+
+    result = await engine.run("parallel", {}, goal=WorkflowGoal(
+        workflow_type="parallel", objective="o", metadata={"run_id": "threads"}))
+
+    assert result.status == "completed", result.error
+    saved = store.latest("threads")
+    assert len(saved.data["machine"]["usage"]["event_refs"]) == 8

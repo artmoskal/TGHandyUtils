@@ -370,7 +370,8 @@ class WorkflowExecutor:
             # An opaque child commits at its declared parent boundary, not into
             # the root's native machine position from arbitrary Python locals.
             return
-        with TraceTiming(self.runtime, node, phase="progress", metadata={
+        # One lock from reading the state to saving the row, so rows stay in order.
+        with session.progress_lock, TraceTiming(self.runtime, node, phase="progress", metadata={
             "position": position, "usage_only": usage_only,
         }):
             journal = getattr(session, "_native_progress_journal", None)
