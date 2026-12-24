@@ -5,7 +5,7 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.7` is the release candidate.**
+> **`engine-v0.15.8` is the release candidate.**
 > `engine-v0.15.5` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
@@ -14,11 +14,11 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
 >
-> **v0.15.7 release delta.** `engine-v0.15.6` was tagged and never published (its tagged suite failed
-> three timing-sensitive tests), so this delta is described from 0.15.5; never pin 0.15.6. This release
+> **v0.15.8 release delta.** `engine-v0.15.6` and `engine-v0.15.7` were tagged and never published, so this
+> delta is described from 0.15.5; never pin either of them. This release
 > corrects many behaviours, so read it before you re-pin. Stored formats keep their versions. All three
-> packages now require Python 3.11 or newer, which the code already needed. Engine `0.15.7`, tools
-> `0.7.27`, and viewer `0.4.27` provide unique artifact identities, and tools and viewer change behaviour
+> packages now require Python 3.11 or newer, which the code already needed. Engine `0.15.8`, tools
+> `0.7.28`, and viewer `0.4.28` provide unique artifact identities, and tools and viewer change behaviour
 > too.
 >
 > *Runs that now fail instead of going on:*
@@ -85,7 +85,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   failure reason no longer quote the model's answer. Code that searched these texts must change.
 > - Every retried capability can read the criticism in `context.metadata["criticism"]`.
 >
-> *Tools `0.7.27`:*
+> *Tools `0.7.28`:*
 >
 > - **New and off by default: `CliAgentRequest.locked_subscription_run`,** one `claude_p` question on the
 >   Claude subscription without the machine's settings, plugins, MCP servers and environment, with
@@ -303,8 +303,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.7`, tools `0.7.27`, viewer `0.4.27`; the companions change behaviour
-> too (see the 0.15.7 delta above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.8`, tools `0.7.28`, viewer `0.4.28`; the companions change behaviour
+> too (see the 0.15.8 delta above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
