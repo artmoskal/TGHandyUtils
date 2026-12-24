@@ -9,7 +9,7 @@ from core.logging import get_logger
 from core.interfaces import IOpenAIService
 from ai_workflow_engine.models import WorkflowUsageEvent
 from services.openai_cache import openai_prompt_cache_kwargs
-from services.llm_factory import create_openai_client
+from services.llm_factory import DEFAULT_MODEL, create_openai_client, llm_provider_label
 from ai_workflow_engine.budget import check_budget_before_call
 from ai_workflow_engine.pricing import estimate_cost_usd
 from ai_workflow_engine.usage_events import record_usage_event
@@ -117,11 +117,11 @@ class OpenAIService(IOpenAIService):
                 "TEXT EXTRACTED:\n[all text found]\n\n"
                 "SUMMARY:\n[brief description of the image content]"
             )
-            model = getattr(self.config, "OPENAI_VISION_MODEL", None) or getattr(
-                self.config,
-                "ANKI_CARD_MODEL",
-                "gpt-5.4-mini",
-            )
+            model = getattr(self.config, "OPENAI_VISION_MODEL", None)
+            if not model:
+                model = getattr(self.config, "ANKI_CARD_MODEL", DEFAULT_MODEL)
+                if llm_provider_label(model) != "openai":
+                    model = DEFAULT_MODEL  # a route such as claude-p: OpenAI does not know that name
             
             kwargs = {
                 "model": model,

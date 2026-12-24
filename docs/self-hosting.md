@@ -87,6 +87,9 @@ in the Docker image; you only provide auth:
    scenario/quality), or edit the yaml. The quality role may use it too: generated card
    images are staged as files the CLI actually reads (real vision).
 
+Reading photos you send always uses the OpenAI API, whatever the roles use. Set
+`ANKI_VISION_MODEL` to choose its model.
+
 Cost: reported as `subscription: ~$X plan value, no extra charge` — it consumes your
 Claude plan quota, not money. Calls are slower than API (~5–15s CLI startup each).
 

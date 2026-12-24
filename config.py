@@ -20,6 +20,7 @@ WORKFLOW_OVERRIDE_MAP = {
     "RENDER_MODEL": ("models", "anki_render", "model"),
     "QUALITY_MODEL": ("models", "anki_quality", "model"),
     "COMPLEX_SUPERVISOR_MODEL": ("models", "anki_complex_supervisor", "model"),
+    "VISION_MODEL": ("settings", "anki_vision_model"),
     "OPENAI_IMAGE_MODEL": ("models", "anki_openai_image", "model"),
     "GEMINI_IMAGE_MODEL": ("models", "anki_gemini_image", "model"),
     "IMAGE_MODEL": ("settings", "anki_image_model"),
@@ -224,6 +225,8 @@ class Config(IConfig):
     )
     TASK_PARSING_MODEL: str = str(_setting('task_parsing_model', 'gpt-5.4-mini'))
     ANKI_CARD_MODEL: str = _model('anki_card', 'gpt-5.4-mini')
+    # Reads photos through the OpenAI API. Empty: ANKI_CARD_MODEL, unless that is a route name.
+    OPENAI_VISION_MODEL: str = str(_setting('anki_vision_model', ''))
     WORKFLOW_DEFAULT_MODEL: str = _model('default', ANKI_CARD_MODEL)
     # Per-node model profiles. These let cheap gates and stronger scenario/rendering nodes diverge.
     # CODE-DEFAULT layer only: API models. The LIVE layer (config/anki.profile.yaml)

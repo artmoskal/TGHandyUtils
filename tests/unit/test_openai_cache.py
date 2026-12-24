@@ -68,6 +68,24 @@ def test_create_chat_llm_passes_openai_prompt_cache_kwargs(monkeypatch):
     assert "temperature" not in captured
 
 
+@pytest.mark.parametrize("card_model, vision_model, used", [
+    ("claude-p", "", "gpt-5.4-mini"), ("gpt-5.4", "", "gpt-5.4"), ("claude-p", "gpt-5.5", "gpt-5.5"),
+])
+async def test_photos_are_read_by_a_model_openai_knows(card_model, vision_model, used):
+    asked = []
+
+    async def create(**kwargs):
+        asked.append(kwargs["model"])
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content="text"))], usage=None)
+
+    config = SimpleNamespace(ANKI_CARD_MODEL=card_model, OPENAI_VISION_MODEL=vision_model)
+    service = OpenAIService("test-key", config=config)
+    service.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+    await service.analyze_image(b"img")
+
+    assert asked == [used]
+
+
 async def test_openai_service_image_analysis_passes_prompt_cache_kwargs():
     captured = {}
 
