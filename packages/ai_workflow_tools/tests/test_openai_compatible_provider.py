@@ -654,3 +654,27 @@ def test_a_key_that_cannot_be_a_header_is_refused_without_quoting_it(key):
     with pytest.raises(ValueError) as refused:
         ApiKeyAuth(api_key=SecretStr(key))
     assert "sk-" not in str(refused.value)
+
+
+async def test_an_empty_answer_cut_at_the_length_limit_keeps_its_usage_and_reason():
+    with OpenAICompatibleTestServer(
+        lambda _request: ProviderTestResponse(
+            200,
+            {
+                "model": "local",
+                "choices": [{"message": {"content": ""}, "finish_reason": "length"}],
+                "usage": {"prompt_tokens": 7, "completion_tokens": 64, "total_tokens": 71},
+            },
+        )
+    ) as server:
+        async with _client(server.base_url) as client:
+            with pytest.raises(OpenAICompatibleProviderError) as raised:
+                await client(LLMRequest(user="think for too long"))
+
+    error = raised.value
+    assert error.failure_kind == "invalid_response"
+    assert error.normalized_usage is not None
+    assert error.normalized_usage.raw_total_tokens == 71
+    assert error.usage_error is None
+    assert error.model == "local"
+    assert "length" in str(error)

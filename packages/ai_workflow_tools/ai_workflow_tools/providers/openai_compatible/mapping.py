@@ -114,28 +114,37 @@ def response_from_payload(
             usage_error=usage_error,
             usage_diagnostic=usage_diagnostic,
         )
-    text = _response_text(
-        message.get("content"),
-        config,
-        invocation_id,
-        provider_request_id,
-        elapsed_ms,
-    )
-    tool_calls = _response_tool_calls(
-        message.get("tool_calls"),
-        config,
-        invocation_id,
-        provider_request_id,
-        elapsed_ms,
-    )
-    if not text.strip() and not tool_calls:
-        raise _invalid_response(
-            "provider response carried neither text nor tool calls",
+    try:
+        text = _response_text(
+            message.get("content"),
             config,
             invocation_id,
             provider_request_id,
             elapsed_ms,
         )
+        tool_calls = _response_tool_calls(
+            message.get("tool_calls"),
+            config,
+            invocation_id,
+            provider_request_id,
+            elapsed_ms,
+        )
+        if not text.strip() and not tool_calls:
+            raise _invalid_response(
+                "provider response carried neither text nor tool calls"
+                + (f" (finish_reason: {stop_reason})" if stop_reason else ""),
+                config,
+                invocation_id,
+                provider_request_id,
+                elapsed_ms,
+            )
+    except OpenAICompatibleProviderError as error:
+        # The call was answered and billed: keep the usage it reported.
+        error.model = model
+        error.normalized_usage = usage
+        error.usage_error = usage_error
+        error.usage_diagnostic = usage_diagnostic
+        raise
     input_tokens = usage.raw_input_tokens if usage is not None else 0
     output_tokens = usage.raw_output_tokens if usage is not None else 0
     total_tokens = (
