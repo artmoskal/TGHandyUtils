@@ -86,7 +86,11 @@ class ProviderEvidenceValidator:
                 raise ValueError(
                     f"provider invocation {invocation_id!r} has usage but no trace events"
                 )
-            request_count = sum(_is_request(trace.phase) for trace in linked_traces)
+            requests = [trace.phase for trace in linked_traces if _is_request(trace.phase)]
+            # The model call itself, or else the capability call that made it. A later step that
+            # received this result as its input also names the id; that is not a second request.
+            request_count = (sum(phase in _PROVIDER_TRACE_PHASES for phase in requests)
+                             or min(len(requests), 1))
             if request_count != 1:
                 raise ValueError(
                     f"provider invocation {invocation_id!r} must have exactly one request "

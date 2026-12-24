@@ -19,7 +19,7 @@ from dataclasses import dataclass
 import threading
 from typing import Any, Dict, List, Literal, Optional, Protocol, runtime_checkable
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from ai_workflow_engine.models import WorkflowUsageEvent
 from ai_workflow_engine.pricing import estimate_cost_usd
@@ -122,6 +122,8 @@ class LLMResponse(BaseModel):
     elapsed_ms: Optional[int] = Field(default=None, ge=0)
     metadata: Dict[str, Any] = Field(default_factory=dict)
     raw: Any = None
+    # Set by PromptCapturingLLMClient: the call id under which this response was already metered.
+    _metered_as: Optional[str] = PrivateAttr(default=None)
 
 
 @dataclass(frozen=True)
@@ -223,6 +225,17 @@ def is_plain_llm_callable(llm: Any) -> bool:
     return llm is not None and not hasattr(llm, "invoke") and callable(llm)
 
 
+def _usage_already_recorded(invocation_id: str | None) -> bool:
+    if invocation_id is None:
+        return False
+    from ai_workflow_engine.budget import current_usage_context
+
+    usage_context = current_usage_context()
+    return usage_context is not None and any(
+        event.invocation_id == invocation_id for event in usage_context.summary.events
+    )
+
+
 def record_callable_usage(
     response: LLMResponse,
     *,
@@ -234,8 +247,10 @@ def record_callable_usage(
     provider: str = "custom",
     invocation_id: str | None = None,
 ) -> None:
-    """Meter one plain-callable LLM call with honest cost attribution (RC2)."""
+    """Meter one plain-callable LLM call once, with honest cost attribution (RC2)."""
 
+    if _usage_already_recorded(invocation_id or response.invocation_id or response._metered_as):
+        return
     input_details = (
         {
             "cache_read": response.normalized_usage.cache_read_input_tokens,
@@ -322,15 +337,8 @@ def record_callable_failure_usage(
     """Record structured facts retained by a failed or cancelled invocation once."""
 
     resolved_invocation_id = invocation_id or getattr(exc, "invocation_id", None)
-    if resolved_invocation_id is not None:
-        from ai_workflow_engine.budget import current_usage_context
-
-        usage_context = current_usage_context()
-        if usage_context is not None and any(
-            event.invocation_id == resolved_invocation_id
-            for event in usage_context.summary.events
-        ):
-            return
+    if _usage_already_recorded(resolved_invocation_id):
+        return
     normalized_usage = getattr(exc, "normalized_usage", None)
     consumed_usd = getattr(exc, "notional_usd", None)
     if type(consumed_usd) not in (int, float):

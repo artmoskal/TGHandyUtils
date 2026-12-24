@@ -120,10 +120,7 @@ class LLMAgentPlanner:
             try:
                 with engine_worker_observation_scope():
                     response = await self.llm(llm_request)
-            except asyncio.CancelledError as exc:
-                self._record_llm_error(llm_request, history, repair_round, exc)
-                raise
-            except Exception as exc:
+            except (Exception, asyncio.CancelledError) as exc:
                 self._record_llm_error(llm_request, history, repair_round, exc)
                 subscription = request.subscription_mode or bool(
                     getattr(self.llm, "subscription_mode", False)

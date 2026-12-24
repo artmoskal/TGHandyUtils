@@ -265,3 +265,69 @@ def test_llm_request_modes_are_exclusive_and_deliberate():
         )
     with _pytest.raises(ValueError, match="either user text or messages"):
         LLMRequest()
+
+
+def _bundled_engine(tmp_path, capability, *, mode="off"):
+    from ai_workflow_engine import ObservationConfig, WorkflowEngineBuilder
+
+    engine = WorkflowEngineBuilder().with_observation(
+        ObservationConfig(enabled=True, bundle_dir=str(tmp_path), capture=mode)).build()
+    capability(engine)
+    return engine
+
+
+@pytest.mark.parametrize("records_itself", [False, True])
+async def test_a_wrapped_call_in_an_observed_run_keeps_the_result_and_is_metered_once(tmp_path, records_itself):
+    from ai_workflow_engine.llm_protocol import record_callable_usage
+    from ai_workflow_viewer import FileEventSource
+
+    async def inner(request: LLMRequest) -> LLMResponse:
+        return LLMResponse(text="hello", model="unit", input_tokens=2, output_tokens=3, total_tokens=5)
+
+    def register(engine):
+        client = PromptCapturingLLMClient(inner, engine.runtime.trace_sink, detail_sink=engine.detail_sink)
+
+        async def ask(context, payload):
+            response = await client(LLMRequest(messages=[ChatMessage(role="user", content="hi")]))
+            if records_itself:
+                record_callable_usage(response, node="ask", attempt=1)
+            return {"text": response.text}
+
+        engine.register_capability("ask", ask, kind="llm")
+        engine.register_workflow(WorkflowBuilder("wrapped").step("ask").build())
+
+    engine = _bundled_engine(tmp_path, register)
+    result = await engine.run("wrapped", {})
+
+    assert result.status == "completed"
+    assert result.usage.total_tokens == 5
+    run = FileEventSource(result.observation_bundle_path).read()
+    assert [event.total_tokens for event in run.usage_events] == [5]
+    assert run.usage_events[0].invocation_id
+
+
+@pytest.mark.parametrize("stop", ["error", "timeout"])
+async def test_a_wrapped_call_that_fails_leaves_the_run_its_own_outcome(tmp_path, stop):
+    import asyncio
+
+    from ai_workflow_engine.models import RuntimeLimits, WorkflowProfile
+
+    async def inner(request: LLMRequest) -> LLMResponse:
+        if stop == "timeout":
+            await asyncio.sleep(30)
+        raise RuntimeError("provider said no")
+
+    def register(engine):
+        client = PromptCapturingLLMClient(inner, engine.runtime.trace_sink, detail_sink=engine.detail_sink)
+
+        async def ask(context, payload):
+            return await client(LLMRequest(messages=[ChatMessage(role="user", content="hi")]))
+
+        engine.register_capability("ask", ask, kind="llm")
+        engine.register_workflow(WorkflowBuilder("wrapped").step("ask").build(),
+                                 profile=WorkflowProfile(workflow_type="wrapped", limits=RuntimeLimits(timeout_s=1.5)))
+
+    result = await _bundled_engine(tmp_path, register).run("wrapped", {})
+
+    assert result.status == ("partial" if stop == "timeout" else "failed"), result
+    assert len(result.usage.events) == 1

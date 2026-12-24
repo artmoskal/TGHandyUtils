@@ -1201,3 +1201,19 @@ def test_evidence_without_a_media_type_is_not_an_image():
 
     assert planner._images_from_output(ref) == []
     assert planner._images_from_output({"log": ref}) == []
+
+
+async def test_a_cancelled_model_call_is_metered_once():
+    import asyncio
+
+    async def model(request):
+        raise asyncio.CancelledError()
+
+    planner = LLMAgentPlanner(llm=model, tool_specs={})
+    context = _context()
+    usage = WorkflowUsageContext(context.run_context, context.usage_summary, WorkflowBudget())
+    with workflow_usage_scope(usage):
+        with pytest.raises(asyncio.CancelledError):
+            await planner.next_step(context, AgentRunRequest(prompt="go"), [])
+    assert [event.usage_error for event in usage.summary.events] == ["usage_event_missing"]
+    assert usage.summary.events[0].invocation_id

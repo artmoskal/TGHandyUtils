@@ -15,16 +15,23 @@ observation scope, and the wrapper skips them to avoid duplicate prompt/response
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from ai_workflow_engine.engine.capabilities import DetailSink, TraceSink
-from ai_workflow_engine.llm_protocol import LLMRequest, LLMResponse
+from ai_workflow_engine.llm_protocol import (
+    LLMRequest,
+    LLMResponse,
+    record_callable_failure_usage,
+    record_callable_usage,
+)
 from ai_workflow_engine.observability_capture import (
     is_engine_worker_observation_active,
     llm_request_payload,
     llm_response_payload,
     record_observation,
 )
+from ai_workflow_engine.usage_contract import new_provider_invocation_id
 
 
 class PromptCapturingLLMClient:
@@ -32,7 +39,9 @@ class PromptCapturingLLMClient:
 
     Drop-in: it *is* an ``LLMCallable`` (``async __call__(request) -> LLMResponse``); it records
     request and response ``WorkflowTraceEvent`` records plus linked ``ObservationDetail`` records, then
-    returns the inner response unchanged. With detail capture enabled, trace events carry digests/counts
+    returns the inner response unchanged. Each call has one invocation id (the request's own, or a new
+    one) on its events and on the one usage event the wrapper records; a capability that also calls
+    ``record_callable_usage(response)`` is not metered twice. With detail capture enabled, trace events carry digests/counts
     and the detail sink carries optional prompt/response bodies with image **fingerprints only** —
     never raw image data. When detail capture is disabled, compact trace events are still emitted
     without payload hashing.
@@ -70,16 +79,43 @@ class PromptCapturingLLMClient:
     async def __call__(self, request: LLMRequest) -> LLMResponse:
         if is_engine_worker_observation_active():
             return await self._inner(request)
-        self._record_request(request)
+        invocation_id = request.invocation_id or new_provider_invocation_id()
+        self._record_request(request, invocation_id)
+        meta = dict(request.metadata or {})
+        subscription = bool(getattr(self._inner, "subscription_mode", False))
+        usage = {
+            "node": _node(meta),
+            "attempt": _attempt(meta),
+            "provider": str(getattr(self._inner, "provider_label", None) or "custom"),
+            "metadata": {"prompt_capture": True},
+            "invocation_id": invocation_id,
+        }
         try:
             response = await self._inner(request)
-        except Exception as exc:
-            self._record_response_error(request, exc)
+        except (Exception, asyncio.CancelledError) as exc:
+            self._record_response_error(request, exc, invocation_id)
+            record_callable_failure_usage(
+                exc,
+                model=str(getattr(exc, "model", None) or getattr(self._inner, "model", None) or ""),
+                cost_class="subscription_notional" if subscription else "metered",
+                **usage,
+            )
             raise
-        self._record_response(request, response)
+        self._record_response(request, response, invocation_id)
+        subscription = subscription or response.cost_class == "subscription_notional"
+        notional = response.notional_usd
+        if notional is None and subscription:
+            notional = response.estimated_usd
+        record_callable_usage(
+            response.model_copy(update={"invocation_id": None}),
+            cost_class="subscription_notional" if subscription else "metered",
+            notional_usd=notional,
+            **usage,
+        )
+        response._metered_as = invocation_id
         return response
 
-    def _record_request(self, request: LLMRequest) -> None:
+    def _record_request(self, request: LLMRequest, invocation_id: str) -> None:
         meta = dict(request.metadata or {})
         record_observation(
             self._trace_sink,
@@ -96,11 +132,12 @@ class PromptCapturingLLMClient:
                 "message_count": len(request.messages),
                 "request_image_count": len(request.images),
             },
+            invocation_id=invocation_id,
             capture_text=self._capture_text,
             digest_metadata_key="prompt_digest",
         )
 
-    def _record_response(self, request: LLMRequest, response: LLMResponse) -> None:
+    def _record_response(self, request: LLMRequest, response: LLMResponse, invocation_id: str) -> None:
         meta = dict(request.metadata or {})
         record_observation(
             self._trace_sink,
@@ -122,11 +159,12 @@ class PromptCapturingLLMClient:
                 "total_tokens": response.total_tokens,
                 "cost_class": response.cost_class,
             },
+            invocation_id=invocation_id,
             capture_text=self._capture_text,
             digest_metadata_key="response_digest",
         )
 
-    def _record_response_error(self, request: LLMRequest, exc: Exception) -> None:
+    def _record_response_error(self, request: LLMRequest, exc: BaseException, invocation_id: str) -> None:
         meta = dict(request.metadata or {})
         error = str(exc) or exc.__class__.__name__
         record_observation(
@@ -145,6 +183,7 @@ class PromptCapturingLLMClient:
                 "workflow_type": meta.get("workflow_type"),
                 "error_type": exc.__class__.__name__,
             },
+            invocation_id=invocation_id,
             capture_text=self._capture_text,
             digest_metadata_key="response_digest",
         )

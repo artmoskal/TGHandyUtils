@@ -583,3 +583,38 @@ def test_provider_invocation_integrity_rejects_broken_links(mutation, message):
 
     with pytest.raises(ValueError, match=message):
         validate_provider_invocation_links(traces, details, usage)
+
+
+@pytest.mark.parametrize("requests", [["provider:request", "tool:request"], ["tool:request", "tool:request"]])
+def test_a_later_step_that_receives_the_call_id_in_its_input_is_not_a_second_request(requests):
+    """A step without an input model gets the earlier result as a dict, call id included."""
+
+    _, _, usage = _linked_provider_records()
+    traces = [
+        WorkflowTraceEvent(node="n", phase=phase, invocation_id="inv-link-test", detail_capture="capture_mode_off")
+        for phase in [requests[0], "tool:result", requests[1], "tool:result"]
+    ]
+    validate_provider_invocation_links(traces, [], usage)
+
+
+async def test_an_untyped_step_after_a_provider_call_does_not_lose_the_run(tmp_path):
+    from ai_workflow_engine import ObservationConfig, WorkflowEngineBuilder
+    from ai_workflow_engine.observability_capture import ObservationCapture
+
+    engine = WorkflowEngineBuilder().with_observation(
+        ObservationConfig(enabled=True, bundle_dir=str(tmp_path))).build()
+    capture = ObservationCapture(engine.runtime.trace_sink, mode="off")
+
+    def call(context, payload):
+        for phase, kind in (("provider:request", "rendered_prompt"), ("provider:response", "llm_response")):
+            capture.record(node="call", phase=phase, kind=kind, payload={}, invocation_id="inv-1")
+        record_usage_event(WorkflowUsageEvent(node="call", operation="tool", invocation_id="inv-1",
+                                              cost_class="subscription_notional"))
+        return {"text": "done", "invocation_id": "inv-1"}
+
+    engine.register_capability("call", call, kind="deterministic")
+    engine.register_capability("use", lambda context, payload: {"used": payload["text"]}, kind="deterministic")
+    engine.register_workflow(WorkflowBuilder("two").step("call").step("use").build())
+
+    result = await engine.run("two", {})
+    assert result.status == "completed" and result.read_output() == {"used": "done"}
