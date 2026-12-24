@@ -33,6 +33,7 @@ def test_fake_cli_envelope_records_stdin(run_fake_cli, tmp_path):
     assert envelope["usage"]["input_tokens"] == 11
     record = json.loads(record_path.read_text())
     assert record["stdin"] == "hello agent"
+    assert record["cwd_files"] == [], "the fake must run in its empty workspace, not the checkout"
     assert record["argv"][0] == str(record_path.with_name("fake_cli.py")) or record["argv"][0].endswith("fake_cli.py")
 
 
