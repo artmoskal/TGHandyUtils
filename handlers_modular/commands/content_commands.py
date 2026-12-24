@@ -6,6 +6,7 @@
   /tasks         -> next message becomes a reminder
 """
 
+from aiogram import F
 from aiogram.filters import Command, CommandObject
 from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
@@ -61,11 +62,12 @@ async def _handle_content_command(message: Message, command: CommandObject, inte
     )
 
 
-@router.message(Command("anki"))
+# F.text: a command in a photo caption goes to the photo handler, which keeps the photo.
+@router.message(Command("anki"), F.text)
 async def cmd_anki(message: Message, command: CommandObject, state: FSMContext):
     await _handle_content_command(message, command, Intent.ANKI)
 
 
-@router.message(Command("tasks"))
+@router.message(Command("tasks"), F.text)
 async def cmd_tasks(message: Message, command: CommandObject, state: FSMContext):
     await _handle_content_command(message, command, Intent.REMINDER)

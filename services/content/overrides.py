@@ -13,6 +13,7 @@ from typing import Dict, Optional, Tuple
 from core.interfaces import Intent
 
 _armed: Dict[int, Intent] = {}
+_albums: Dict[int, Tuple[str, Intent]] = {}  # each user's last album with a command in its caption
 
 
 def arm(user_id: int, intent: Intent) -> None:
@@ -44,3 +45,13 @@ def parse_caption_override(text: Optional[str]) -> Tuple[Optional[Intent], Optio
     if lowered.startswith("/tasks"):
         return Intent.REMINDER, stripped[len("/tasks"):].strip()
     return None, text
+
+
+def share_with_album(user_id: int, album_id: Optional[str], intent: Optional[Intent]) -> Optional[Intent]:
+    """Only one photo of an album carries the caption; give its command to the other photos too."""
+    if not album_id:
+        return intent
+    if intent is not None:
+        _albums[user_id] = (album_id, intent)
+    known_album, known_intent = _albums.get(user_id, (None, None))
+    return known_intent if known_album == album_id else intent

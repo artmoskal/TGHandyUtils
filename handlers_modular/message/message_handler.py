@@ -127,6 +127,7 @@ async def process_user_input_with_photo(text: str, user_id: int, message_obj: Me
 
         # /anki or /tasks may lead the photo caption; otherwise honor an armed one-shot override.
         caption_override, text = overrides.parse_caption_override(text)
+        caption_override = overrides.share_with_album(user_id, message_obj.media_group_id, caption_override)
         effective_override = caption_override or overrides.peek(user_id)
 
         # Recipient gate only applies to the reminder flow; card/auto modes need no recipients.

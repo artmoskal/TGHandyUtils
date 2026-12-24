@@ -70,6 +70,35 @@ async def test_cmd_anki_without_content_arms_override():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("command", ["anki", "tasks"])
+async def test_command_in_a_photo_caption_is_left_to_the_photo_handler(command):
+    from datetime import datetime
+    from aiogram.types import Chat, Message, PhotoSize, User
+    from bot import router
+    from handlers_modular.commands import content_commands
+
+    callback = getattr(content_commands, f"cmd_{command}")
+    handler = next(h for h in router.message.handlers if h.callback is callback)
+    common = dict(message_id=1, date=datetime.now(), chat=Chat(id=1, type="private"),
+                  from_user=User(id=1, is_bot=False, first_name="U"))
+    photo = [PhotoSize(file_id="f", file_unique_id="u", width=1, height=1)]
+
+    async def matches(message):
+        return (await handler.check(message, bot=Mock()))[0]
+
+    assert await matches(Message(text=f"/{command} cells", **common))
+    assert not await matches(Message(caption=f"/{command} cells", photo=photo, **common))
+
+
+@pytest.mark.unit
+def test_caption_command_applies_to_the_whole_album():
+    assert overrides.share_with_album(11, "album", Intent.ANKI) == Intent.ANKI
+    assert overrides.share_with_album(11, "album", None) == Intent.ANKI
+    assert overrides.share_with_album(11, "other album", None) is None
+    assert overrides.share_with_album(11, None, None) is None
+
+
+@pytest.mark.unit
 async def test_cmd_tasks_without_recipients_shows_help():
     from handlers_modular.commands.content_commands import cmd_tasks
 
