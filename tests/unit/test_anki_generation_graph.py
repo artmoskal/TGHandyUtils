@@ -1926,6 +1926,55 @@ async def test_graph_falls_back_when_image_generation_fails(tmp_path):
 
 
 @pytest.mark.unit
+async def test_no_fallback_call_after_the_dollar_limit_is_passed(tmp_path):
+    from types import SimpleNamespace
+
+    from ai_workflow_engine.usage_events import WorkflowUsageEvent, record_usage_event
+    from core.exceptions import ParsingError
+
+    paid = []
+
+    async def expensive(request):
+        paid.append(request)
+        record_usage_event(WorkflowUsageEvent(operation="image", node="generate_image", model="m", estimated_usd=1.0))
+
+    planner = FakeCardSetPlanner(
+        CardBuildPlan(
+            card_kind="visual_basic",
+            image_policy="generate",
+            source_facts=["The valve controls flow"],
+            study_goal="Remember the valve visually",
+            visual_rationale="A visual might help",
+            fallback_kind="basic",
+        )
+    )
+    scenario = VisualCardScenario(
+        source_content="Valve controls fluid flow",
+        question_text="What controls the flow?",
+        answer_text="The valve",
+        visual_prompt="A valve",
+    )
+    generator = FakeImageGenerator()
+    generator.generate = expensive
+    svc = Mock(config=SimpleNamespace(WORKFLOW_MAX_ESTIMATED_USD_PER_RUN=0.5))
+    svc.extract_cards.return_value = [AnkiCard(question="Q", answer="A")]
+    graph = AnkiGenerationGraph(
+        svc,
+        card_set_planner=planner,
+        visual_scenario_planner=FakeScenarioPlanner(scenario),
+        image_generator=generator,
+        enable_image_generation=True,
+        enable_auto_image_generation=True,
+        generated_media_root=str(tmp_path),
+    )
+    with pytest.raises(ParsingError):
+        await graph.run(build_content_source([("U", "Valve controls fluid flow")], user_id=10, owner_name="U"))
+
+    assert len(paid) == 1
+    svc.extract_cards.assert_not_called()
+
+
+@pytest.mark.unit
 def test_zero_budget_config_means_no_cap_not_zero_spend():
     """Regression (now at the ONE app boundary, R1): config.py defaults
     WORKFLOW_MAX_ESTIMATED_USD_PER_RUN to 0 meaning "disabled" — the engine treats 0.0 as a

@@ -44,6 +44,7 @@ from ai_workflow_engine.models import (
 )
 from ai_workflow_tools.media.image_models import ImageGenerationRequest
 from ai_workflow_tools.media.voice_generation import VoiceGenerationRequest
+from ai_workflow_engine.budget import current_usage_context
 from ai_workflow_engine.models import WorkflowGoal, WorkflowTraceEvent, WorkflowUsageSummary
 from services.anki_card_service import AnkiCardService
 from services.content.anki_directives import parse_directives
@@ -140,6 +141,12 @@ def _typed_state(raw: Any) -> Dict[str, Any]:
 
     model = raw if isinstance(raw, AnkiGraphStateModel) else AnkiGraphStateModel.model_validate(raw or {})
     return {name: getattr(model, name) for name in type(model).model_fields if name in model.model_fields_set}
+
+
+def _dollar_limit_passed() -> bool:
+    usage = current_usage_context()
+    limit = usage.budget.max_estimated_usd if usage else None
+    return limit is not None and (usage.summary.metered_usd or 0) > limit
 
 
 class AnkiGenerationGraph:
@@ -576,8 +583,8 @@ class AnkiGenerationGraph:
             except Exception as exc:
                 elapsed_ms = int((time.monotonic() - start) * 1000)
                 logger.error("Anki workflow node failed %s: %s", name, exc)
-                if name == "fallback_to_text":
-                    raise
+                if name == "fallback_to_text" or _dollar_limit_passed():
+                    raise  # a retry or a fallback would only make more paid calls
                 merged = self._merge_trace(
                     state, {"validation_error": str(exc)}, name, error=str(exc), elapsed_ms=elapsed_ms
                 )
