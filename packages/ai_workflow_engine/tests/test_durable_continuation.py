@@ -7055,3 +7055,130 @@ async def test_d0510_composed_history_body_cost_witness(tmp_path, monkeypatch, r
 
 if __name__ == "__main__":
     asyncio.run(_phase(Path(sys.argv[1]), sys.argv[2], bool(int(sys.argv[3])), sys.argv[4], sys.argv[5], sys.argv[6] if len(sys.argv) > 6 else "deterministic-fixture"))
+
+
+def _ordinary_time_out(tmp_path, monkeypatch, shape):
+    """A one-second run that really runs out of time at ``work`` (review #44): real clock, no
+    injected exhaustion. ``work`` queues for a lane that another run holds; ``shape`` places it
+    after a step, after a fanout, or on a loop's second visit. In ``partial`` the time ends just
+    after ``work`` was saved as partial."""
+    from types import SimpleNamespace
+
+    from ai_workflow_engine.models import SchedulingPolicy
+    from ai_workflow_engine.node_replay import NodeReplayRuntime
+
+    now = lambda: datetime.now(timezone.utc)
+    lane = SchedulingPolicy(mode="queue", backend_key="gpu")
+    case = SimpleNamespace(received=[], rounds=0, first=True,
+                           hold=asyncio.Event(), held=asyncio.Event(), release=asyncio.Event())
+
+    async def occupy():
+        if case.first and shape != "partial" and case.rounds == (1 if shape == "loop" else 0):
+            case.hold.set()
+            await case.held.wait()
+
+    async def admission(context, _payload):
+        return _Gate(status="answered" if context.metadata.get("resume_event") else "pending", data={})
+
+    async def work(_context, payload):
+        case.received.append(payload)
+        if case.first and shape == "partial":
+            return CapabilityResult(status="partial", output=None, error="ran out of time")
+        return {"work": payload}
+
+    async def keep(_context, _payload):
+        case.held.set()
+        await case.release.wait()
+
+    async def again(_context, _payload):
+        case.rounds += 1
+        return "again" if case.rounds == 1 else "done"
+
+    async def prepare(_context, _payload):
+        await occupy()
+        return {"prepared": case.rounds}
+
+    async def items(_context, _payload):
+        await occupy()
+        return ["a", "b"]
+
+    async def item(_context, payload):
+        return {"item": payload}
+
+    async def finish(_context, payload):
+        return payload
+
+    wrap = NodeReplayRuntime.wrap
+
+    def park_after_partial_work(replay, node, fn, *, definition=None):
+        execute = wrap(replay, node, fn, definition=definition)
+
+        async def held(state):
+            update = await execute(state)
+            if case.first and shape == "partial" and node.id == "work":
+                await asyncio.Event().wait()
+            return update
+
+        return held
+
+    monkeypatch.setattr(NodeReplayRuntime, "wrap", park_after_partial_work)
+    coordinator = FileWaitCoordinator(tmp_path, clock=now)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl")))
+    builder.with_profile(WorkflowProfile(workflow_type="ordinary", limits=RuntimeLimits(timeout_s=1.0)))
+    for name, handler in {"admission": admission, "work": work, "again": again, "prepare": prepare, "keep": keep,
+                          "items": items, "item": item, "finish": finish}.items():
+        builder.register_capability_spec(
+            CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+    flow = WorkflowBuilder("ordinary").wait(
+        "admission", wait_policy=DurableWaitPolicy(timeout_s=600), timeout_to="finish")
+    if shape in {"fanout", "partial"}:
+        flow = flow.step("items").fanout("all", capability="item", items_key="items").step("work", scheduling=lane)
+    elif shape == "loop":
+        flow = (flow.step("prepare").step("work", scheduling=lane)
+                .branch("again", {"again": "prepare", "done": "finish"}, decider="again", bounds={"again": 2}))
+    else:
+        flow = flow.step("prepare").step("work", scheduling=lane)
+    builder.register_workflow(flow.step("finish").build())
+    builder.register_workflow(
+        WorkflowBuilder("holder").step("keep", scheduling=lane).build(),
+        profile=WorkflowProfile(workflow_type="holder", limits=RuntimeLimits(timeout_s=None)))
+    case.engine = builder.build()
+    return case
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("shape,expected", [
+    ("step", {"prepared": 0}),
+    ("fanout", [{"item": "a"}, {"item": "b"}]),
+    ("partial", [{"item": "a"}, {"item": "b"}]),
+    ("loop", {"prepared": 1}),
+])
+async def test_an_ordinary_time_out_can_be_continued_and_the_step_gets_its_own_input(
+        tmp_path, monkeypatch, shape, expected):
+    case = _ordinary_time_out(tmp_path, monkeypatch, shape)
+    goal = WorkflowGoal(goal_id="ordinary", workflow_type="ordinary", objective="finish",
+                        metadata={"run_id": "ordinary-run"})
+
+    async def hold_the_lane():
+        await case.hold.wait()
+        await case.engine.run("holder", {})
+
+    holder = asyncio.create_task(hold_the_lane())
+    paused = await case.engine.run("ordinary", {"seed": 1}, goal=goal)
+    assert paused.wait_handle is not None, paused
+    failed = await case.engine.deliver_wait_event(
+        paused.wait_handle, WaitEvent(kind="signal", event_id="go", payload={"continue": True}))
+    assert failed.run_result.status == "failed", failed
+    case.hold.set()
+    case.release.set()
+    await holder
+    case.first, before = False, len(case.received)
+
+    continued = await case.engine.continue_time_exhausted("ordinary", {"seed": 1}, goal=goal, amendment={
+        "event_id": "more-time", "source_wait_id": paused.wait_handle.wait_id, "source_event_id": "go",
+        "expected_timeout_s": 1.0, "new_total_timeout_s": 60.0, "reason": "It needs more time"})
+
+    assert continued.kind == "executed", continued
+    assert continued.run_result.status == "completed", continued.run_result.error
+    assert case.received[before:] == [expected]

@@ -183,7 +183,10 @@ def recovery_snapshot(journal, saved, recovered, delivery, link):
             routes.pop(recovered.suspended_node, None)
             recovered = recovered.model_copy(update={
                 "node_status": statuses, "routes": routes,
-                "payload": recovered.node_inputs.get(recovered.suspended_node, recovered.payload),
+                # Saved before the step ran: the running payload is still this visit's input, and
+                # node_inputs may hold an earlier visit's. Saved after it: the payload is its output.
+                "payload": (recovered.payload if saved.data["cursor"]["position"] == "before" else
+                            recovered.node_inputs.get(recovered.suspended_node, recovered.payload)),
                 "reason": "time_exhaustion_reentry",
             })
     return recovered.model_copy(update={
@@ -245,8 +248,7 @@ async def continue_time_exhausted(engine, workflow_id, payload, *, goal, executi
             else:
                 timeout = saved.data["limits"].get("timeout_s")
                 elapsed = saved.data["machine"]["active_elapsed_s"]
-                if (timeout != command.expected_timeout_s or elapsed < timeout
-                        or command.new_total_timeout_s <= elapsed):
+                if timeout != command.expected_timeout_s or command.new_total_timeout_s <= elapsed:
                     raise NativeProgressError("active time/expected total does not prove the requested exhaustion", reason="ineligible_recovery")
                 owner = saved.data.get("delivery") or {}
                 if owner.get("wait_id") != source.wait_id or owner.get("event_id") != command.source_event_id:

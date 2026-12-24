@@ -634,6 +634,10 @@ class ExecutorNodeServices:
         rows = state.get("node_results") or []
         index = source_visit(rows, definition, slot, end=before)
         wanted = ref if isinstance(ref, ValueRef) else ValueRef.model_validate(ref)
+        if (before is None and not slot and rows and rows[-1].kind != "branch" and rows[-1].output_ref != wanted
+                and state.get("node_inputs", {}).get(rows[-1].node_id) == wanted):
+            # An unfinished visit is run again with its own input: look behind that visit.
+            index = source_visit(rows, definition, slot, end=len(rows) - 1)
         return index if index is not None and rows[index].output_ref == wanted else None
 
     def _source_row(self, state: Dict[str, Any], slot: Optional[str], ref: Any, *,
