@@ -83,9 +83,10 @@ async def test_prompt_capturing_client_records_compact_trace_without_pseudo_deta
 
     response = await client(request)
 
-    # delegates unchanged
+    # delegates unchanged, apart from the call id that a request without one receives
     assert response.text == "ok"
-    assert seen["request"] is request
+    assert request.invocation_id is None and seen["request"].invocation_id
+    assert seen["request"].model_copy(update={"invocation_id": None}) == request
     # recorded prompt + response events, labelled by node
     assert len(sink.events) == 2
     event = sink.events[0]
@@ -331,3 +332,32 @@ async def test_a_wrapped_call_that_fails_leaves_the_run_its_own_outcome(tmp_path
 
     assert result.status == ("partial" if stop == "timeout" else "failed"), result
     assert len(result.usage.events) == 1
+
+
+async def test_a_wrapped_client_that_names_its_own_calls_is_metered_once(tmp_path):
+    """Real clients answer with the request's id, or with a new one when it has none."""
+    from ai_workflow_engine.llm_protocol import record_callable_usage
+    from ai_workflow_engine.usage_contract import new_provider_invocation_id
+    from ai_workflow_viewer import FileEventSource
+
+    async def inner(request: LLMRequest) -> LLMResponse:
+        return LLMResponse(text="hello", model="unit", total_tokens=5,
+                           invocation_id=request.invocation_id or new_provider_invocation_id())
+
+    def register(engine):
+        client = PromptCapturingLLMClient(inner, engine.runtime.trace_sink, detail_sink=engine.detail_sink)
+
+        async def ask(context, payload):
+            response = await client(LLMRequest(user="hi"))
+            record_callable_usage(response, node="ask", attempt=1)
+            return {"text": response.text, "call": response.invocation_id}
+
+        engine.register_capability("ask", ask, kind="llm")
+        engine.register_workflow(WorkflowBuilder("wrapped").step("ask").build())
+
+    result = await _bundled_engine(tmp_path, register).run("wrapped", {})
+
+    assert result.status == "completed"
+    assert result.usage.total_tokens == 5
+    run = FileEventSource(result.observation_bundle_path).read()
+    assert [event.invocation_id for event in run.usage_events] == [result.read_output()["call"]]

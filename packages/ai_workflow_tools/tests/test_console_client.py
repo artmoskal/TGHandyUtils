@@ -249,6 +249,44 @@ async def test_console_codex_cancellation_records_latest_usage_once_with_node_id
         os.kill(pid, 0)
 
 
+async def test_a_cancelled_console_call_in_the_prompt_wrapper_is_recorded_once(
+    fake_cli_path,
+    monkeypatch,
+    tmp_path,
+):
+    from ai_workflow_engine import InMemoryDetailSink, InMemoryTraceSink, PromptCapturingLLMClient
+
+    ready = tmp_path / "wrapped-ready.pid"
+    _configure_fake_cli(monkeypatch, tmp_path, mode="usage_then_sleep")
+    monkeypatch.setenv("FAKE_CLI_SLEEP_S", "30")
+    monkeypatch.setenv("FAKE_CLI_READY_FILE", str(ready))
+    client = PromptCapturingLLMClient(
+        ConsoleLLMClient(_fake_flavor(codex_exec, fake_cli_path), model="gpt-5.4-codex", timeout_s=30),
+        InMemoryTraceSink(),
+        detail_sink=InMemoryDetailSink(),
+    )
+    summary = WorkflowUsageSummary()
+
+    with workflow_usage_scope(
+        WorkflowUsageContext(
+            WorkflowRunContext(workflow_id="wf-wrapped-cancel", workflow_type="console"),
+            summary,
+            WorkflowBudget(),
+        )
+    ):
+        task = asyncio.create_task(client(LLMRequest(user="hi")))
+        for _ in range(200):
+            if ready.exists():
+                break
+            await asyncio.sleep(0.01)
+        assert ready.exists(), "fake Codex process never reached the cancellation barrier"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert [event.total_tokens for event in summary.events] == [150]
+
+
 async def test_console_chat_cancellation_crosses_worker_thread_and_records_once(
     fake_cli_path,
     monkeypatch,

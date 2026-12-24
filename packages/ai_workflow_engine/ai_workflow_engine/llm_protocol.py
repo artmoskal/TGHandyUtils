@@ -249,7 +249,7 @@ def record_callable_usage(
 ) -> None:
     """Meter one plain-callable LLM call once, with honest cost attribution (RC2)."""
 
-    if _usage_already_recorded(invocation_id or response.invocation_id or response._metered_as):
+    if _usage_already_recorded(invocation_id or response._metered_as or response.invocation_id):
         return
     input_details = (
         {

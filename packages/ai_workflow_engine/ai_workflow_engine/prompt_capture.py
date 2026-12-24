@@ -40,7 +40,7 @@ class PromptCapturingLLMClient:
     Drop-in: it *is* an ``LLMCallable`` (``async __call__(request) -> LLMResponse``); it records
     request and response ``WorkflowTraceEvent`` records plus linked ``ObservationDetail`` records, then
     returns the inner response unchanged. Each call has one invocation id (the request's own, or a new
-    one) on its events and on the one usage event the wrapper records; a capability that also calls
+    one that the inner client receives in a copy of the request) on its events and on the one usage event the wrapper records; a capability that also calls
     ``record_callable_usage(response)`` is not metered twice. With detail capture enabled, trace events carry digests/counts
     and the detail sink carries optional prompt/response bodies with image **fingerprints only** —
     never raw image data. When detail capture is disabled, compact trace events are still emitted
@@ -79,7 +79,10 @@ class PromptCapturingLLMClient:
     async def __call__(self, request: LLMRequest) -> LLMResponse:
         if is_engine_worker_observation_active():
             return await self._inner(request)
-        invocation_id = request.invocation_id or new_provider_invocation_id()
+        if request.invocation_id is None:
+            # The client must use this id too: it may name its response or record usage under it.
+            request = request.model_copy(update={"invocation_id": new_provider_invocation_id()})
+        invocation_id = str(request.invocation_id)
         self._record_request(request, invocation_id)
         meta = dict(request.metadata or {})
         subscription = bool(getattr(self._inner, "subscription_mode", False))
