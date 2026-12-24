@@ -21,6 +21,7 @@ from __future__ import annotations
 import time
 from typing import Any, Awaitable, Dict, Optional
 
+from ai_workflow_engine._runtime_state import RUNNING_PAYLOAD
 from ai_workflow_engine.engine.invocation_supervision import published_invocation_scope
 from ai_workflow_engine.engine.runner import (
     GraphFailsafeWindow,
@@ -134,6 +135,8 @@ class ChildWorkflowWindow:
             )
             return {
                 **child_state,
+                # The running payload is still the child's INPUT: an expired child has no output.
+                RUNNING_PAYLOAD: None,
                 "status": status,
                 "error": reason,
                 "graph_failsafe": exc.window.metadata(

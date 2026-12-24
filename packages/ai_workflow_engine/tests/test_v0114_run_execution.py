@@ -214,3 +214,40 @@ async def test_latest_partial_attempt_remains_terminal_truth():
     )
     assert result.status == "partial"
     assert result.error == "final timeout"
+
+
+async def test_an_expired_child_returns_no_output_instead_of_its_input(monkeypatch):
+    from ai_workflow_engine import child_window
+    from ai_workflow_engine.engine.runner import _GraphFailsafeExpired
+
+    async def expire(invocation, window):
+        # The child's own fail-safe fired: its work was slow to stop at the soft limit.
+        invocation.close()
+        raise _GraphFailsafeExpired(window, containment_failed=False)
+
+    monkeypatch.setattr(child_window, "_invoke_graph_with_failsafe", expire)
+    received = []
+    pages = [{"page": 1}]
+
+    child = WorkflowBuilder("child").step("slow").with_limits(RuntimeLimits(timeout_s=30)).build()
+    engine = (
+        WorkflowEngineBuilder()
+        .with_profile(_profile("parent"))
+        .register_capability("slow", lambda _c, _p: {}, kind="deterministic")
+        .register_capability("list", lambda _c, _p: pages, kind="deterministic")
+        .register_capability("after", lambda _c, p: received.append(p) or {"ok": True}, kind="deterministic")
+        .register_workflow(child)
+        .register_workflow(WorkflowBuilder("parent").subworkflow("sub", workflow="child").step("after").build())
+        .register_workflow(
+            WorkflowBuilder("fan").step("list").fanout("all", capability="child_cap", items_key="list").build()
+        )
+        .build()
+    )
+    engine.register_workflow_capability("child_cap", "child")
+    result = await engine.run("parent", {"request": "secret input"})
+    assert result.node("sub").status == "partial"
+    assert received == [None]
+
+    fanned = await engine.run("fan", {})
+    assert fanned.node("all") is not None, fanned.error
+    assert pages[0] not in (fanned.read_output() or [])
