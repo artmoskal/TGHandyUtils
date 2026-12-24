@@ -1905,3 +1905,30 @@ async def test_mcp_secrets_reach_the_cli_but_not_argv_and_no_file_is_left(
         assert record["mcp_config"]["mcpServers"]["browser"]["env"] == {"SITE_LOGIN": "s3cret-value"}
     left = [path for path in workspace.rglob("*") if path.is_file() and "s3cret-value" in path.read_text("utf-8", "replace")]
     assert left == []
+
+
+async def test_a_codex_run_that_times_out_does_not_carry_the_previous_answer(
+    capability_context, fake_cli_path, monkeypatch, tmp_path
+):
+    workspace = tmp_path / "reused"
+    workspace.mkdir()
+    (workspace / "codex-last-message.txt").write_text("the previous answer")
+    _configure_fake_cli(monkeypatch, tmp_path, workspace, mode="sleep", sleep_s="30")
+    cap = CliAgentCapability(_fake_flavor(codex_exec, fake_cli_path), name="codex_agent")
+
+    result = await cap(
+        capability_context, CliAgentRequest(prompt="Inspect", workspace_dir=str(workspace), timeout_s=0.5)
+    )
+
+    assert result.status == "partial"
+    assert "the previous answer" not in result.model_dump_json()
+
+
+def test_a_console_codex_call_starts_without_the_previous_answer(tmp_path):
+    from ai_workflow_tools.cli_agents import console
+
+    stale = tmp_path / "codex-last-message.txt"
+    stale.write_text("the previous answer")
+    console._build_console_invocation(codex_exec, "prompt", tmp_path, [])
+
+    assert not stale.exists()

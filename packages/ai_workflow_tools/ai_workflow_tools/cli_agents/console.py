@@ -42,6 +42,7 @@ from .assembly import (
     codex_model_argv,
     codex_prompt_transport,
     codex_structured_output_argv,
+    fresh_codex_result_file,
 )
 from .models import CliAgentInvocation, CliFlavor
 
@@ -768,7 +769,7 @@ def _build_console_invocation(
             argv.extend(["--tools", ""])
         return CliAgentInvocation(argv=argv, stdin_data=prompt)
     if flavor.name == codex_exec.name:
-        result_file = workspace / "codex-last-message.txt"
+        result_file = fresh_codex_result_file(workspace)
         # Same single transport owner as the agent capability: the stdin marker keeps the
         # prompt's argv position, so the variadic --image below still parses as before.
         prompt_argv, stdin_data = codex_prompt_transport(prompt)

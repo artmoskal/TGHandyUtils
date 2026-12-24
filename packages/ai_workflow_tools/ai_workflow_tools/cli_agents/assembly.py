@@ -113,6 +113,14 @@ def codex_prompt_transport(prompt: str) -> "tuple[list[str], str]":
     return [CODEX_STDIN_MARKER], prompt
 
 
+def fresh_codex_result_file(workspace: Path) -> Path:
+    """Where Codex writes its last message, without the answer of an earlier run in this folder."""
+
+    result_file = workspace / "codex-last-message.txt"
+    result_file.unlink(missing_ok=True)
+    return result_file
+
+
 def codex_model_argv(
     model: "str | None", existing_argv: "list[str] | tuple[str, ...]"
 ) -> list[str]:
@@ -159,7 +167,7 @@ def _build_codex_exec_invocation(flavor: CliFlavor, request: CliAgentRequest) ->
         # Q0.1: no codex budget flag exists — a silent drop would fake a cost cap.
         raise ValueError("codex_exec does not support cli_max_budget_usd (no CLI budget flag)")
     workspace = _ensure_workspace(request.workspace_dir)
-    result_file = workspace / "codex-last-message.txt"
+    result_file = fresh_codex_result_file(workspace)
 
     argv = [*flavor.base_argv]
     for server in request.mcp_servers:
