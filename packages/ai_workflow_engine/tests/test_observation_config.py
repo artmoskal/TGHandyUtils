@@ -1241,3 +1241,21 @@ def test_observation_config_rejects_unknown_keys_loudly():
         ObservationConfig(enabled=True, bundle_dir="x", retention_limt=5)  # typo'd key
     with _pytest.raises(_VE):
         ObservationConfig.model_validate({"enabled": True, "keep_bundles": 3})  # obsolete shape
+
+
+async def test_a_run_paused_before_observation_was_on_resumes_without_a_record(tmp_path):
+    from ai_workflow_engine import WorkflowEngineBuilder
+
+    observed = _suspend_resume_engine(tmp_path)
+    plain = WorkflowEngineBuilder().build()
+    for name in ("ask", "finish"):
+        spec, handler = observed.runtime.registry.get(name)
+        plain.register_capability_spec(spec, handler)
+    plain.register_workflow(observed.workflows["seg_flow"])
+
+    paused = await plain.run("seg_flow", {})
+    result = await observed.resume(paused.snapshot, "yes")
+
+    assert result.status == "completed" and result.read_output() == {"done": True}
+    assert result.observation_bundle_path is None
+    assert list(tmp_path.iterdir()) == []

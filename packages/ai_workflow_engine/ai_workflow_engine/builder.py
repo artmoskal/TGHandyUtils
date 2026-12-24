@@ -1165,7 +1165,9 @@ class WorkflowEngine:
                 context = context.model_copy(update={"limits": limits, "plan": plan})
             context = context.model_copy(update={"run_context": snapshot.run_context})
         observation_bundle = None
-        if self.observation is not None and self.observation.enabled:
+        # A run paused while observation was off has no segment number and no initial segment to
+        # continue: it goes on without a record, as deliver_wait_event reports ("skipped").
+        if self.observation is not None and self.observation.enabled and resume_origin_index is not None:
             # Q-R5/R1: the resumed half is one physical ATTEMPT of the next LOGICAL
             # segment of the same run — meta keeps the logical run id; the physical key
             # comes from the segment-lifecycle owner. The logical index comes from the
@@ -1177,7 +1179,7 @@ class WorkflowEngine:
             )
 
             logical_run_id = str(context.run_context.workflow_id)
-            child_index = int(resume_origin_index or 0) + 1
+            child_index = int(resume_origin_index) + 1
             delivery = (
                 event_payload.get("__wait_delivery__") if isinstance(event_payload, dict) else None
             )
