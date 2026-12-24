@@ -484,7 +484,9 @@ The engine validates and commits the ordered round once through the existing `Ch
 immutable-value port, then commits each invocation and acceptance through native progress. Only
 the bound round reference, selected contracts and acceptance controls authorize recovery. Cold
 Continue loads that exact round without invoking its compiler again; changed inputs, tasks,
-selected contracts or execution requests refuse retryably. Completed gap rounds retain original
+selected contracts or execution requests refuse retryably. An evaluator's `Retrace` or `Replan` is
+not Continue: it ends the unfinished round. The compiler is asked again and keeps accepted tasks; a
+fan-out whose items changed starts a new round, and one with the same items runs only the rest. Completed gap rounds retain original
 task IDs, `output_ref`, artifact IDs, result metadata and `metadata.task_outputs` associations.
 Only genuine native acceptance may seed retained `done` history; caller-supplied status is not
 proof. A new completed round has a new effect identity even when its task bytes are identical.

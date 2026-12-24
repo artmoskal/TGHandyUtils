@@ -64,6 +64,12 @@ def build_evaluate_node(services, definition: WorkflowDefinition, node: Workflow
         # state so the target node consumes it on its next invocation.
         if "pending_retrace_provenance" in effect:
             update["pending_retrace_provenance"] = effect["pending_retrace_provenance"]
+        if effect["route"] in ("retrace", "replan") and state.get("fanout_progress"):
+            # The correction ends the unfinished rounds; it is not a continuation of them.
+            update["fanout_progress"] = {
+                key: entry if entry.get("phase") == "completed" else {**entry, "phase": "corrected"}
+                for key, entry in state["fanout_progress"].items()
+            }
         if effect["status"] == "requires_user_input":
             update["status"] = "requires_user_input"
         eval_metadata = {

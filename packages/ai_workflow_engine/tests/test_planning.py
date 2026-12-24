@@ -549,3 +549,77 @@ async def test_a_typed_capability_can_be_retried_and_reads_the_criticism(extra):
     assert [topic for topic, _ in seen] == ["tea", "tea"]
     assert seen[0][1] is None
     assert seen[1][1]["observed"] == "too short"
+
+
+@pytest.mark.parametrize("items_change", [True, False])
+async def test_retrace_after_a_rejected_item_runs_the_new_items(items_change):
+    from ai_workflow_engine import Retrace
+    from ai_workflow_engine.engine.checkpoints import InMemoryCheckpointStore
+
+    calls, visits = [], []
+
+    def items(context, payload):
+        visits.append(1)
+        return {"units": ["a", "b2" if items_change and len(visits) > 1 else "b"]}
+
+    def collect(context, payload):
+        calls.append(payload)
+        return {"unit": payload}
+
+    def accept(context, payload):
+        return "reject" if payload["input"] == "b" and len(visits) == 1 else "accept"
+
+    def review(context, payload):
+        if len(visits) == 1:
+            return CapabilityResult(status="rejected", error="b is wrong")
+        return CapabilityResult(status="accepted", output={"ok": True})
+
+    engine = WorkflowEngineBuilder().with_checkpoint_store(InMemoryCheckpointStore()).build()
+    for name, handler in {"items": items, "collect": collect, "accept": accept, "review": review}.items():
+        engine.register_capability(name, handler, kind="deterministic")
+    engine.register_workflow(
+        WorkflowBuilder("corrected").step("items")
+        .fanout("units", capability="collect", item_gate="accept", items_key="items.units", max_parallel=1)
+        .evaluate("review", target="collect", on_reject=Retrace("items")).build())
+
+    result = await engine.run("corrected", {})
+
+    assert result.status == "completed", result.error
+    # Unchanged items keep the accepted work; changed items are a new round.
+    assert calls == (["a", "b", "a", "b2"] if items_change else ["a", "b", "b"])
+
+
+async def test_replan_after_a_rejected_task_asks_the_planner_again():
+    from ai_workflow_engine.engine.checkpoints import InMemoryCheckpointStore
+
+    calls, plans = [], []
+
+    def compile_round(context, payload):
+        plans.append(1)
+        second = "b" if len(plans) == 1 else "b2"
+        return PlanArtifact(goal="Collect.", tasks=[
+            PlanTask(task_id=name, description=name, capability="collect", payload=name) for name in ("a", second)])
+
+    def collect(context, payload):
+        calls.append(payload)
+        return {"unit": payload}
+
+    def accept(context, payload):
+        return "reject" if payload["input"] == "b" else "accept"
+
+    def review(context, payload):
+        if len(plans) == 1:
+            return CapabilityResult(status="rejected", error="b is wrong")
+        return CapabilityResult(status="accepted", output={"ok": True})
+
+    engine = WorkflowEngineBuilder().with_checkpoint_store(InMemoryCheckpointStore()).build()
+    for name, handler in {"compile": compile_round, "collect": collect, "accept": accept, "review": review}.items():
+        engine.register_capability(name, handler, kind="deterministic")
+    engine.register_workflow(
+        WorkflowBuilder("replanned").plan("round", capability="compile", item_gate="accept")
+        .evaluate("review", target="collect", on_reject=Replan("round")).build())
+
+    result = await engine.run("replanned", {})
+
+    assert result.status == "completed", result.error
+    assert len(plans) == 2 and calls == ["a", "b", "b2"]

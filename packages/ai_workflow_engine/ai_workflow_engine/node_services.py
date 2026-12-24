@@ -496,7 +496,7 @@ class ExecutorNodeServices:
         previous = progress.get(node.id)
         run_id = context.run_context.workflow_id
         if plan is None:
-            if previous is None or previous.get("phase") == "completed":
+            if previous is None or previous.get("phase") in ("completed", "corrected"):
                 return None
             try:
                 frozen = self._progress_store.load_value(run_id, previous["plan_ref"])
@@ -534,7 +534,7 @@ class ExecutorNodeServices:
         # A caller/compiler writing status=done is not evidence that work ran.
         proofs: dict[str, tuple[PlanTask, Any, str, str]] = {}
         for origin, entry in progress.items():
-            if entry.get("kind") != "plan" or entry.get("phase") != "completed":
+            if entry.get("kind") != "plan" or entry.get("phase") not in ("completed", "corrected"):
                 continue
             body = self._progress_store.load_value(run_id, entry["plan_ref"])
             prior = PlanArtifact.model_validate(body["plan"])
@@ -982,10 +982,16 @@ class ExecutorNodeServices:
             input_digest = hashlib.sha256(json.dumps(
                 json.loads(encoded), sort_keys=True, separators=(",", ":"), allow_nan=False,
             ).encode()).hexdigest()
-        if previous is not None and previous.get("phase") != "completed":
+        unfinished = previous is not None and previous.get("phase") != "completed"
+        if unfinished and previous.get("phase") == "corrected":
+            # An evaluator sent the run back: the same items continue their round, new items start one.
+            unfinished = previous.get("input_digest") == input_digest
+        if unfinished:
             if previous.get("input_digest") != input_digest:
                 raise ValueError("durable fanout input changed during continuation")
             entry = previous
+            if entry["phase"] == "corrected":
+                entry["phase"] = "running"
         else:
             entry = {"input_digest": input_digest, "accepted": {}, "phase": "running"}
             progress[node.id] = entry

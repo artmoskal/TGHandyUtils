@@ -70,7 +70,7 @@ def build_planner_node(services, definition: WorkflowDefinition, node: WorkflowN
                     prior_refs = {element.key: element.ref for element in prior_row.aggregate.elements}
                     prior_plan = prior_plan.model_copy(update={"metadata": {
                         key: value for key, value in prior_plan.metadata.items() if key != "task_outputs"}})
-                plan = _merge_replanned_plan(prior_plan, plan)
+                plan = _merge_replanned_plan(prior_plan, plan, gated=bool(node.item_gate))
         else:
             plan = resume_plan
             planner_result = CapabilityResult(status="accepted", output=plan)
@@ -197,12 +197,10 @@ def _coerce_plan_artifact(value: Any, *, errors: Optional[list[str]] = None) -> 
             return None
     return None
 
-def _merge_replanned_plan(prior: PlanArtifact, proposed: PlanArtifact) -> PlanArtifact:
-    immutable = {
-        task.task_id: task
-        for task in prior.tasks
-        if task.status in ("done", "partial", "failed", "skipped")
-    }
+def _merge_replanned_plan(prior: PlanArtifact, proposed: PlanArtifact, *, gated: bool = False) -> PlanArtifact:
+    # A gated round is built on accepted work only: what its gate refused is planned again.
+    finished = ("done",) if gated else ("done", "partial", "failed", "skipped")
+    immutable = {task.task_id: task for task in prior.tasks if task.status in finished}
     merged: list[PlanTask] = []
     seen: set[str] = set()
     for old_task in prior.tasks:
