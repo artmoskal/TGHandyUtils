@@ -62,6 +62,7 @@ async def process_user_input(text: str, user_id: int, message_obj: Message, stat
         await asyncio.sleep(timeout_to_use)
         
         # Only process if this message was the last one received AND no voice is being processed
+        thread_content = None
         with _message_threads_lock:
             # If voice is being processed, let the voice handler deal with all messages
             if voice_processing[user_id]:
@@ -73,22 +74,24 @@ async def process_user_input(text: str, user_id: int, message_obj: Message, stat
                 thread_content = message_threads[user_id].copy()
                 message_threads[user_id].clear()  # Clear the thread
                 voice_processing[user_id] = False  # Reset voice processing flag
-                
-                # Get user preferences
-                user_prefs = recipient_service.get_user_preferences(user_id)
-                owner_name = user_prefs.owner_name if user_prefs else "User"
-                location = user_prefs.location if user_prefs else None
-                
-                # Consume the one-shot override now that we're actually processing the thread.
-                intent_override = overrides.consume(user_id)
 
-                # Import here to avoid circular imports
-                from .text_handler import process_thread_with_photos
-                await process_thread_with_photos(
-                    message_obj, thread_content, owner_name, location, user_id,
-                    intent_override=intent_override
-                )
-        
+        # Outside the lock: a waiting coroutine that holds it blocks the event loop for everyone.
+        if thread_content:
+            # Get user preferences
+            user_prefs = recipient_service.get_user_preferences(user_id)
+            owner_name = user_prefs.owner_name if user_prefs else "User"
+            location = user_prefs.location if user_prefs else None
+            
+            # Consume the one-shot override now that we're actually processing the thread.
+            intent_override = overrides.consume(user_id)
+
+            # Import here to avoid circular imports
+            from .text_handler import process_thread_with_photos
+            await process_thread_with_photos(
+                message_obj, thread_content, owner_name, location, user_id,
+                intent_override=intent_override
+            )
+
         return True
         
     except Exception as e:

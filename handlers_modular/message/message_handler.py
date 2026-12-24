@@ -204,23 +204,26 @@ async def process_user_input_with_photo(text: str, user_id: int, message_obj: Me
         await asyncio.sleep(THREAD_TIMEOUT)
         
         # Only process if this message was the last one received
+        thread_content = None
         with _message_threads_lock:
             if current_time == last_message_time[user_id] and len(message_threads[user_id]) > 0:
                 # Process the complete thread
                 thread_content = message_threads[user_id].copy()
                 message_threads[user_id].clear()  # Clear the thread
-                
-                # Get user preferences
-                user_prefs = recipient_service.get_user_preferences(user_id)
-                owner_name = user_prefs.owner_name if user_prefs else "User"
-                location = user_prefs.location if user_prefs else None
-                
-                final_override = caption_override or overrides.consume(user_id)
-                from .text_handler import process_thread_with_photos
-                await process_thread_with_photos(
-                    message_obj, thread_content, owner_name, location, user_id,
-                    intent_override=final_override
-                )
+
+        # Outside the lock: a waiting coroutine that holds it blocks the event loop for everyone.
+        if thread_content:
+            # Get user preferences
+            user_prefs = recipient_service.get_user_preferences(user_id)
+            owner_name = user_prefs.owner_name if user_prefs else "User"
+            location = user_prefs.location if user_prefs else None
+            
+            final_override = caption_override or overrides.consume(user_id)
+            from .text_handler import process_thread_with_photos
+            await process_thread_with_photos(
+                message_obj, thread_content, owner_name, location, user_id,
+                intent_override=final_override
+            )
 
         return True
 

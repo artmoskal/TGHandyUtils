@@ -89,3 +89,30 @@ async def test_cmd_tasks_without_recipients_shows_help():
 
         ptw.assert_not_awaited()
         message.reply.assert_awaited_once()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kind", ["text", "photo"])
+async def test_messages_are_processed_without_holding_the_thread_lock(kind, monkeypatch):
+    """A coroutine that waits while it holds the lock freezes the bot at the next message."""
+    from handlers_modular.message import message_handler, threading_handler
+
+    monkeypatch.setattr(threading_handler, "THREAD_TIMEOUT", 0)
+    lock_held = []
+
+    async def process(*_args, **_kwargs):
+        lock_held.append(threading_handler._message_threads_lock.locked())
+
+    message = Mock(forward_from=None, forward_sender_name=None, photo=None, document=None)
+    message.reply = AsyncMock()
+    with patch('composition.container.container') as shared, \
+         patch('handlers_modular.message.threading_handler.container', shared), \
+         patch('composition.initialization.services'), \
+         patch('handlers_modular.message.text_handler.process_thread_with_photos', new=process):
+        shared.recipient_service.return_value.get_user_preferences.return_value = None
+        if kind == "text":
+            await threading_handler.process_user_input("hello", 10, message, Mock())
+        else:
+            await message_handler.process_user_input_with_photo("hello", 10, message, Mock(), Mock())
+
+    assert lock_held == [False]
