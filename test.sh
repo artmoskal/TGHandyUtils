@@ -237,8 +237,10 @@ run_tests() {
         extra_args=(--cov-fail-under=0 "${extra_args[@]}")
     fi
     
+    # Parallel workers share the mounted checkout: one could read a .pyc that another is writing.
     TEST_TARGETS="$test_files" docker-compose -f docker-compose.test.yml run --rm \
         -e RUNNING_IN_DOCKER=1 \
+        -e PYTHONDONTWRITEBYTECODE=1 \
         -e TEST_TARGETS \
         bot-test bash -c '
             echo "Running tests..."
