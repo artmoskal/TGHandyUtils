@@ -375,7 +375,10 @@ class _ClaimFencedCheckpointStore:
                 # Expiry permits another process to reclaim; it is not a new
                 # execution timeout. That atomic reclaim changes the version and
                 # fences this owner under the SAME lock (as terminal CAS does).
-            elif any(record.run_id == checkpoint.workflow_id for record in state["records"].values()):
+            elif any(record.run_id == checkpoint.workflow_id and record.status in {"pending", "claimed"}
+                     for record in state["records"].values()):
+                # An open wait owns the run. Once every wait is finished, a local pause or the
+                # closing product status writes without a claim, fenced by the predecessor below.
                 raise NativeProgressError("registered run requires its native claim before progress writes", reason="stale_claim")
             previous = self.store.latest(checkpoint.workflow_id)
             if checkpoint.data.get("schema_version") == CompiledProgressJournal.schema:

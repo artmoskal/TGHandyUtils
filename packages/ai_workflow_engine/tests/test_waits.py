@@ -6749,3 +6749,72 @@ async def test_s1_r3_live_metadata_slope_and_memory_only_retention(tmp_path, rec
     assert owner.durable is False
     assert held == {digest: size for digest, size in owner._members.items()}, report  # one encoding each
     assert sum(held.values()) >= 8 * item_body, report  # the memory-only bodies really are held
+
+
+class _Answer(BaseModel):
+    status: str
+    value: str = ""
+
+
+def _ask(context, _payload):
+    event = context.metadata.get("resume_event")
+    return _Answer(status="pending") if event is None else _Answer(status="answered", value=str(event))
+
+
+def _mixed_wait_engine(root, clock, *, second="local"):
+    from ai_workflow_engine import FileWaitCoordinator, WorkflowEngineBuilder
+    from ai_workflow_engine.engine.checkpoints import JsonlCheckpointStore
+
+    coordinator = FileWaitCoordinator(root, clock=clock)
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=clock)
+    builder.with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(root / "progress.jsonl")))
+    for name in ("gate", "ask"):
+        builder.register_capability(name, _ask)
+    for name in ("finish", "expired"):
+        builder.register_capability(name, lambda context, payload: payload, kind="deterministic")
+    policy = LocalWaitPolicy() if second == "local" else DurableWaitPolicy(timeout_s=60)
+    builder.register_workflow(
+        WorkflowBuilder("mixed").wait("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="expired")
+        .human("ask", wait_policy=policy, **({} if second == "local" else {"timeout_to": "expired"}))
+        .step("finish").step("expired").build())
+    return builder.build()
+
+
+async def test_a_local_pause_after_a_finished_durable_wait_can_be_resumed(tmp_path):
+    engine = _mixed_wait_engine(tmp_path, _clock())
+    first = await engine.run("mixed", {})
+    asked = await engine.deliver_wait_event(first.wait_handle, WaitEvent(kind="signal", event_id="go", payload="a"))
+    assert asked.run_result.status == "requires_user_input" and asked.run_result.snapshot is not None, asked
+
+    result = await engine.resume(asked.run_result.snapshot, "b")
+
+    assert result.status == "completed" and result.read_output()["value"] == "b", result
+
+
+async def test_a_product_status_can_close_a_run_paused_on_a_durable_wait(tmp_path):
+    engine = _mixed_wait_engine(tmp_path, _clock())
+
+    result = await engine.run("mixed", {}, terminal_status=lambda _result: "partial")
+
+    assert result.status == "partial" and result.wait_handle is None
+    assert (await engine.wait_coordinator.health()).pending == 0
+
+
+@pytest.mark.parametrize("claimed", [False, True])
+async def test_progress_without_a_claim_is_refused_while_a_wait_is_open(tmp_path, claimed):
+    from datetime import timedelta
+
+    from ai_workflow_engine.engine.checkpoints import NativeProgressError
+
+    engine = _mixed_wait_engine(tmp_path, _clock(), second="durable")
+    first = await engine.run("mixed", {})
+    second = (await engine.deliver_wait_event(
+        first.wait_handle, WaitEvent(kind="signal", event_id="go", payload="a"))).run_result.wait_handle
+    if claimed:
+        await engine.wait_coordinator.claim_event(
+            second.wait_id, WaitEvent(kind="signal", event_id="next", payload="b"),
+            registration_id=second.registration_id, lease_until=_clock()() + timedelta(seconds=60))
+    head = engine.checkpoint_store.latest(first.wait_handle.run_id)
+    foreign = head.model_copy(update={"data": {**head.data, "delivery": {}}})
+    with pytest.raises(NativeProgressError, match="requires its native claim"):
+        engine.checkpoint_store.save(foreign)
