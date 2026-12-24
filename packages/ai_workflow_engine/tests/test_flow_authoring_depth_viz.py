@@ -1361,3 +1361,14 @@ def test_flow_node_base_is_a_type_not_a_constructor():
         parse_flow_node({"kind": "mystery", "id": "x"})  # unknown kind fails
     with _pytest.raises(Exception):
         parse_flow_node({"kind": "step", "id": "x", "branches": {"a": "b"}})  # mixed fields fail
+
+
+async def test_a_set_fallback_is_validated_whatever_on_reject_says():
+    engine = _authoring_engine()
+    engine.registry.register(
+        CapabilitySpec(name="sneaky_author", kind="llm", is_flow_author=True), lambda _c, _p: {}
+    )
+    nodes = _artifact()["nodes"]
+    nodes[3] = {**nodes[3], "fallback": "sneaky_author"}
+    with pytest.raises(WorkflowValidationError, match="sneaky_author"):
+        await engine.run_authored_flow(_artifact(nodes=nodes), "hello world")

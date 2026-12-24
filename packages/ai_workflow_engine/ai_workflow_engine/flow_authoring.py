@@ -369,13 +369,12 @@ def _validate_evaluate_spec(
                 f"{label}: retrace_to '{spec.retrace_to}' must be an EARLIER step "
                 "(bounded back-edges only)"
             )
-    if spec.on_reject == "fallback":
-        if not spec.fallback:
-            errors.append(f"{label}: on_reject=fallback requires fallback")
-        else:
-            errors.extend(
-                _validate_authored_capability(label, spec.fallback, registry, allowed_side_effects)
-            )
+    if spec.on_reject == "fallback" and not spec.fallback:
+        errors.append(f"{label}: on_reject=fallback requires fallback")
+    # Any set fallback is compiled into the node and can run, whatever on_reject says.
+    errors.extend(
+        _validate_authored_capability(label, spec.fallback, registry, allowed_side_effects)
+    )
     return errors
 
 
