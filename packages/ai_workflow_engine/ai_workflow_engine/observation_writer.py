@@ -230,14 +230,11 @@ class ObservationRunBundle:
                 provider_evidence=ProviderEvidenceIntegrity(integrity="incomplete", diagnostic=diagnostic),
             )
         definition_json = definition.model_dump_json()
-        (self.path / "definition.json").write_text(definition_json, encoding="utf-8")
+        _write_text_atomic(self.path / "definition.json", definition_json)
         usage_events = materialize_usage_events(usage)
         manifest = self._archive_artifacts(list(artifacts or []))
         artifact_manifest_path = self.path / ARTIFACT_MANIFEST_NAME
-        artifact_manifest_path.write_text(
-            json.dumps(manifest, sort_keys=True, indent=2),
-            encoding="utf-8",
-        )
+        _write_json_atomic(artifact_manifest_path, manifest)
         meta_model = ObservationBundleMetaV4(
             bundle_schema_version=BUNDLE_SCHEMA_VERSION,
             run_id=str(self.run_id),
@@ -411,15 +408,13 @@ def write_minimal_abandoned_meta(
     prior = _prior_run_totals(path, run_id=run_id, segment_index=segment_index)
     definition_json = definition.model_dump_json()
     definition_path = path / "definition.json"
-    if definition_path.exists():
-        if definition_path.read_bytes() != definition_json.encode("utf-8"):
-            raise ValueError("interrupted observation definition differs from native recovery")
-    else:
-        definition_path.write_text(definition_json, encoding="utf-8")
+    if _saved_json(definition_path) is None:
+        _write_text_atomic(definition_path, definition_json)
+    elif definition_path.read_bytes() != definition_json.encode("utf-8"):
+        raise ValueError("interrupted observation definition differs from native recovery")
     artifact_manifest_path = path / ARTIFACT_MANIFEST_NAME
-    if artifact_manifest_path.exists():
-        manifest = json.loads(artifact_manifest_path.read_text(encoding="utf-8"))
-    else:
+    manifest = _saved_json(artifact_manifest_path)
+    if manifest is None:
         manifest = []
         _write_json_atomic(artifact_manifest_path, manifest)
     meta_model = ObservationBundleMetaV4(
@@ -518,13 +513,26 @@ def _require_v4_initial_segment(run_path: Path, run_id: str) -> None:
         )
 
 
+def _saved_json(path: Path) -> Any:
+    """The saved JSON value, or None when the file is absent or a crash left it half written."""
+
+    try:
+        return json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
 def _write_json_atomic(path: Path, payload: Any) -> None:
-    """Commit one JSON file with an fsynced sibling temp and atomic replace."""
+    _write_text_atomic(path, json.dumps(payload, sort_keys=True, indent=2))
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Commit one file with an fsynced sibling temp and atomic replace."""
 
     temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
         with temporary.open("x", encoding="utf-8") as stream:
-            stream.write(json.dumps(payload, sort_keys=True, indent=2))
+            stream.write(text)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)

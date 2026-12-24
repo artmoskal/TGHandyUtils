@@ -2293,3 +2293,36 @@ def test_abandoned_attemptless_segment_is_excluded_from_prior_cumulative_totals(
         f"abandoned attemptless segment leaked into the cumulative baseline: got {total}, "
         "expected 10 from the canonical base segment"
     )
+
+
+@pytest.mark.parametrize("name", ["definition.json", "artifacts.json"])
+def test_recovery_replaces_a_file_that_a_crash_left_half_written(tmp_path, name):
+    from ai_workflow_engine.observation_writer import write_minimal_abandoned_meta
+
+    definition = WorkflowBuilder("wf").step("s").build()
+    digest = definition.definition_digest()
+    open_observation_run_bundle(tmp_path, "torn").finalize(definition, status="completed")
+    dead = open_observation_run_bundle(tmp_path, "torn", segment=ObservationSegment(
+        segment_id="torn--s001", segment_index=1, kind="resume", definition_digest=digest, attempt=1))
+    (dead.path / name).write_text(definition.model_dump_json()[:40] if name == "definition.json" else "[{")
+
+    write_minimal_abandoned_meta(dead.path, run_id="torn", definition=definition, segment_index=1,
+                                 definition_digest=digest, attempt=1)
+
+    reader = ObservationReader(dead.path)
+    assert reader.meta.status == "abandoned"
+    assert reader.read_definition() == definition and reader.read_artifact_manifest() == []
+
+
+def test_a_full_disk_while_closing_a_record_leaves_no_half_written_file(tmp_path, monkeypatch):
+    import ai_workflow_engine.observation_writer as writer
+
+    bundle = open_observation_run_bundle(tmp_path, "full-disk")
+
+    def full(descriptor):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(writer.os, "fsync", full)
+    with pytest.raises(OSError):
+        bundle.finalize(WorkflowBuilder("wf").step("s").build(), status="completed")
+    assert not (bundle.path / "definition.json").exists()
