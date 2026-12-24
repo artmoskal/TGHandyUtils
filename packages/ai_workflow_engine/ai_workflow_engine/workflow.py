@@ -945,6 +945,7 @@ class WorkflowBuilder:
         memory: Optional[Any] = None,
         inject_plan: bool = False,
         inject_machine: bool = False,
+        allow_raw_media_export: bool = False,
         title: str = "",
         description: str = "",
     ) -> "WorkflowBuilder":
@@ -961,6 +962,7 @@ class WorkflowBuilder:
             memory=memory,
             inject_plan=inject_plan,
             inject_machine=inject_machine,
+            allow_raw_media_export=allow_raw_media_export,
             title=title,
             description=description,
         )
@@ -993,6 +995,7 @@ class WorkflowBuilder:
         memory: Optional[Any] = None,
         inject_plan: bool = False,
         inject_machine: bool = False,
+        allow_raw_media_export: bool = False,
         title: str = "",
         description: str = "",
     ) -> "WorkflowBuilder":
@@ -1010,6 +1013,7 @@ class WorkflowBuilder:
                 memory=memory,
                 inject_plan=inject_plan,
                 inject_machine=inject_machine,
+                allow_raw_media_export=allow_raw_media_export,
                 title=title,
                 description=description,
             )
@@ -1028,6 +1032,7 @@ class WorkflowBuilder:
         memory: Optional[Any] = None,
         inject_plan: bool = False,
         inject_machine: bool = False,
+        allow_raw_media_export: bool = False,
         title: str = "",
         description: str = "",
     ) -> "WorkflowBuilder":
@@ -1049,6 +1054,7 @@ class WorkflowBuilder:
                 memory=memory,
                 inject_plan=inject_plan,
                 inject_machine=inject_machine,
+                allow_raw_media_export=allow_raw_media_export,
                 title=title,
                 description=description,
             )
@@ -1072,6 +1078,7 @@ class WorkflowBuilder:
         memory: Optional[Any] = None,
         inject_plan: bool = False,
         inject_machine: bool = False,
+        allow_raw_media_export: bool = False,
         title: str = "",
         description: str = "",
     ) -> "WorkflowBuilder":
@@ -1092,6 +1099,7 @@ class WorkflowBuilder:
                 memory=memory,
                 inject_plan=inject_plan,
                 inject_machine=inject_machine,
+                allow_raw_media_export=allow_raw_media_export,
                 title=title,
                 description=description,
             )
@@ -1137,6 +1145,7 @@ class WorkflowBuilder:
         inject_machine: bool = False,
         memory: Optional[Any] = None,
         model_profile: Optional[str] = None,
+        allow_raw_media_export: bool = False,
         title: str = "",
         description: str = "",
     ) -> "WorkflowBuilder":
@@ -1171,6 +1180,7 @@ class WorkflowBuilder:
                 inject_machine=inject_machine,
                 memory=memory,
                 model_profile=model_profile,
+                allow_raw_media_export=allow_raw_media_export,
                 title=title,
                 description=description,
                 wait_policy=policy.model_dump(),

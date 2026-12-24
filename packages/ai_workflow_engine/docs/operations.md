@@ -661,7 +661,8 @@ consent around the engine:
   inside its own handler, another queued step on the same lane: that one would wait for it. Do not build a
   second scheduler in product code around the engine.
 - **Raw-media export double consent** — exporting raw media requires BOTH the profile/ceiling
-  permission AND the per-node opt-in `WorkflowNode.allow_raw_media_export=True`. Neither alone exports
+  permission AND the per-node opt-in `WorkflowNode.allow_raw_media_export=True`, for every node kind that runs a
+  capability (fanout items, planned tasks, gates and evaluator fallbacks included). Neither alone exports
   raw bytes; this is a deliberate privacy gate, not a default.
 
 ## Retention

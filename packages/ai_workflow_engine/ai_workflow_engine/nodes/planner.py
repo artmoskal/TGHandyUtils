@@ -579,6 +579,11 @@ async def _invoke_plan_task(
     state: Dict[str, Any],
     plan: PlanArtifact,
 ) -> CapabilityResult:
+    from ai_workflow_engine.node_services import raw_media_denial
+
+    refused = raw_media_denial(services.runtime, node, task.capability, context)
+    if refused is not None:
+        return refused
     denial = _planned_task_denial(services, task, state, context)
     if denial:
         return CapabilityResult(

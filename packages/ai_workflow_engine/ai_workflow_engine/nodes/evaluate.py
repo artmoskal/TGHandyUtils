@@ -243,8 +243,15 @@ async def _apply_eval(
         # or injection flags. Explicit fallback binding requires an extension-lifecycle
         # schema change driven by a concrete consumer. See architecture doc
         # "Node-Context Binding Tiers".
-        fb = await services.runtime.invoke(target, _with_criticism(
-            services.compose_selected(state, node, passthrough, definition=definition), decision.criticism), context)
+        from ai_workflow_engine.node_services import raw_media_denial
+
+        fb = raw_media_denial(services.runtime, node, target, context) or await services.runtime.invoke(
+            target,
+            _with_criticism(
+                services.compose_selected(state, node, passthrough, definition=definition), decision.criticism
+            ),
+            context,
+        )
         if fb.status != "accepted":
             return {
                 "route": "halt", "status": "failed", "output_ref": passthrough,

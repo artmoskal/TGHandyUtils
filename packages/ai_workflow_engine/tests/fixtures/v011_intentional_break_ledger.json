@@ -3623,6 +3623,22 @@
   "manifest_row": "G1-G2-0150-9a1b84c1-3e76cc30-53af0c6e-8bb8397c",
   "status": "spent",
   "consumed_by_seal": "2026-11-05 G1+G2 0.15.0: 12 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.signatures.WorkflowBuilder.human",
+  "match": "exact",
+  "reason": "Review #32: every node kind that runs a capability needs its own raw-media consent, so the builder accepts allow_raw_media_export here too (additive, default False).",
+  "manifest_row": "REVIEW-32-0157",
+  "status": "spent",
+  "consumed_by_seal": "2026-12-24 review #32: 2 exact public paths, corpus 0 delta / two-run EQUAL"
+ },
+ {
+  "path_prefix": "public.signatures.WorkflowBuilder.plan",
+  "match": "exact",
+  "reason": "Review #32: every node kind that runs a capability needs its own raw-media consent, so the builder accepts allow_raw_media_export here too (additive, default False).",
+  "manifest_row": "REVIEW-32-0157",
+  "status": "spent",
+  "consumed_by_seal": "2026-12-24 review #32: 2 exact public paths, corpus 0 delta / two-run EQUAL"
  }
  ]
 }

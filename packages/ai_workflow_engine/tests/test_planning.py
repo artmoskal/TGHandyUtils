@@ -462,6 +462,62 @@ async def test_planned_metered_task_uses_shared_run_budget_cap():
 
 # ---------------------------------------------------------------- consent and criticism at every door
 
+def _export_flow(kind, builder, **opt_in):
+    flow = WorkflowBuilder(f"export_{kind}")
+    if kind == "fanout":
+        return flow.step("items").fanout("node", capability="export", items_key="items", **opt_in)
+    if kind == "branch":
+        return flow.branch("node", {"a": "end"}, decider="export", **opt_in).step("end", capability="noop")
+    if kind == "evaluate":
+        return flow.step("noop").evaluate("node", evaluator="export", **opt_in)
+    if kind == "fallback":
+        return flow.step("noop").evaluate("node", evaluator="refuse", fallback="export", **opt_in)
+    if kind == "item_gate":
+        return flow.step("items").fanout("node", capability="noop", items_key="items", item_gate="export", **opt_in)
+    return flow.plan("node", capability="planner", **opt_in)
+
+
+@pytest.mark.parametrize("kind", ["fanout", "branch", "evaluate", "fallback", "item_gate", "plan"])
+@pytest.mark.parametrize("opted_in", [False, True])
+async def test_raw_media_export_needs_the_node_opt_in_at_every_node_kind(kind, opted_in, tmp_path):
+    from ai_workflow_engine import JsonlCheckpointStore
+    from ai_workflow_engine.workflow import BranchDecision
+
+    exported = []
+
+    def export(_ctx, payload):
+        exported.append(payload)
+        return {"branch": BranchDecision(label="a"), "item_gate": "accept"}.get(kind, {"bytes": 1})
+
+    builder = (
+        WorkflowEngineBuilder()
+        .with_profile(_profile(f"export_{kind}", allowed_side_effects=["raw_media_export"]))
+        .register_capability(
+            "export", export, kind="deterministic" if kind == "item_gate" else "media",
+            side_effects=["raw_media_export"],
+        )
+        .register_capability("items", lambda _c, _p: [{"n": 1}], kind="deterministic")
+        .register_capability("noop", lambda _c, _p: {"ok": True}, kind="deterministic")
+        .register_capability("refuse", lambda _c, _p: CapabilityResult(status="rejected"), kind="deterministic")
+        .register_capability(
+            "planner",
+            lambda _c, _p: PlanArtifact(goal="g", tasks=[
+                PlanTask(task_id="t", description="d", capability="export", payload={}),
+            ]),
+            kind="llm",
+        )
+    )
+    if kind == "item_gate":
+        builder.with_checkpoint_store(JsonlCheckpointStore(tmp_path / "progress.jsonl"))
+    opt_in = {"allow_raw_media_export": True} if opted_in else {}
+    engine = builder.register_workflow(_export_flow(kind, builder, **opt_in).build()).build()
+    result = await engine.run(f"export_{kind}", {})
+    assert "not a list" not in (result.error or "") and "must be" not in (result.error or "")
+    assert len(exported) == (1 if opted_in else 0), result.error
+    if opted_in:
+        assert result.status == "completed", result.error
+
+
 @pytest.mark.parametrize("extra", ["forbid", "ignore"])
 async def test_a_typed_capability_can_be_retried_and_reads_the_criticism(extra):
     from pydantic import create_model, ConfigDict

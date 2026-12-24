@@ -280,6 +280,34 @@ def build_child_context(
     )
 
 
+def raw_media_denial(
+    runtime: Any, node: WorkflowNode, capability: str, context: CapabilityContext
+) -> Optional[CapabilityResult]:
+    """Refuse raw-media export unless THIS node opted in (the second half of double consent).
+
+    Every capability a node runs passes here: its own, a fanout item, a planned task, an item
+    gate, an evaluator fallback. The profile's half is checked at the capability door.
+    """
+
+    if context.plan is None or node.allow_raw_media_export:
+        return None
+    try:
+        spec, _handler = runtime.registry.get(capability)
+    except KeyError:
+        return None  # a missing capability is reported by its own check
+    if "raw_media_export" not in spec.side_effects:
+        return None
+    denied = ["raw_media_export:node-opt-in-required"]
+    error = f"denied by policy: {denied[0]}"
+    runtime.trace_sink.record(
+        WorkflowTraceEvent(
+            node=node.id, decision="denied", error=error,
+            metadata={"denied": denied, "capability": capability},
+        )
+    )
+    return CapabilityResult(status="rejected", error=error, metadata={"denied": denied})
+
+
 class NodeSchedulingRuntime:
     """Own the shared scheduler and active/supersession task bookkeeping."""
 
@@ -782,6 +810,9 @@ class ExecutorNodeServices:
         fanout_item_index: Optional[int] = None,
         work_binding: Optional[str] = None,
     ) -> CapabilityResult:
+        denied = raw_media_denial(self._runtime, node, capability, context)
+        if denied is not None:
+            return denied
         context = self.context_for_node(node, context, state, definition=definition)
         pending_key = None
         if self.progress_enabled and definition is not None:
@@ -976,7 +1007,7 @@ class ExecutorNodeServices:
             gate_input = {"index": index, "input": call.payload, "result": result.model_dump()}
             if isinstance(unit, _BoundPlanCall):
                 gate_input["task"] = unit.task.model_dump(mode="json")
-            gate = await self._runtime.invoke(
+            gate = raw_media_denial(self._runtime, node, node.item_gate, context) or await self._runtime.invoke(
                 node.item_gate,
                 gate_input,
                 context,
