@@ -141,16 +141,21 @@ def parse_directives(text: str, source_has_images: bool = False) -> Tuple[AnkiDi
         if d.image_policy == "auto":
             d.image_policy = "generate"
 
-    before = text[:m.start()].strip()
+    before = text[:m.start()].strip().removesuffix("[CAPTION]").strip()  # a label, not a source
     raw_after = text[m.end():]
     closing = _CLOSE_TAG_RE.search(raw_after)
     if closing:
         instruction = raw_after[:closing.start()].strip()
         after = raw_after[closing.end():].strip()
         has_instruction_block = True
+    elif "\n\n[SCREENSHOT " in raw_after:
+        # An instruction in a photo caption ends where the text read from the photo begins.
+        instruction, photo_text = (part.strip() for part in raw_after.split("\n\n[SCREENSHOT ", 1))
+        after = "[SCREENSHOT " + photo_text
+        has_instruction_block = True
     else:
         instruction = raw_after.strip()
-        after = raw_after.strip()
+        after = ""
         has_instruction_block = bool(
             _has_meaningful_source_before_tag(before) or source_has_images or d.guide_mode
         )
@@ -162,9 +167,9 @@ def parse_directives(text: str, source_has_images: bool = False) -> Tuple[AnkiDi
         d.guide_mode = bool(instruction) or d.guide_mode
         d.guide = instruction or None
         cleaned = before if _has_meaningful_source_before_tag(before) else ""
-        if closing and after:
+        if after:
             cleaned = (cleaned + " " + after).strip()
     else:
-        cleaned = (before + " " + after).strip()
+        cleaned = (before + " " + instruction).strip()
 
     return d, cleaned

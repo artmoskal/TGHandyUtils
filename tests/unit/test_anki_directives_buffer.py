@@ -141,6 +141,16 @@ def test_parse_image_source_instruction_block_to_end():
 
 
 @pytest.mark.unit
+def test_parse_caption_instruction_stops_at_the_photo_text():
+    directives, cleaned = parse_directives(
+        "Artem: [CAPTION] [i if qm] only the valve parts\n\n[SCREENSHOT TEXT]\nInlet, stem, seat\n\n",
+        source_has_images=True,
+    )
+    assert directives.guide == "only the valve parts"
+    assert cleaned == "[SCREENSHOT TEXT]\nInlet, stem, seat"
+
+
+@pytest.mark.unit
 def test_parse_card_type_flags():
     assert parse_directives("[i cloze] x")[0].card_type == "cloze"
     assert parse_directives("[i basic] x")[0].card_type == "basic"
