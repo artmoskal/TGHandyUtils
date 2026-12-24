@@ -316,8 +316,8 @@ class UnifiedRecipientRepository:
                 cursor = conn.execute('''
                     INSERT INTO auth_requests 
                     (requester_user_id, target_user_id, platform_type, recipient_name, 
-                     status, expires_at, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                     status, expires_at, created_at)
+                    VALUES (?, ?, ?, ?, 'pending', ?, CURRENT_TIMESTAMP)
                 ''', (requester_user_id, target_user_id, platform_type, recipient_name, 
                      expires_at.isoformat()))
                 
@@ -344,7 +344,7 @@ class UnifiedRecipientRepository:
                 cursor = conn.execute('''
                     SELECT id, requester_user_id, target_user_id, platform_type, 
                            recipient_name, status, expires_at, completed_recipient_id,
-                           created_at, updated_at
+                           created_at
                     FROM auth_requests
                     WHERE id = ?
                 ''', (auth_request_id,))
@@ -362,8 +362,7 @@ class UnifiedRecipientRepository:
                     status=row[5],
                     expires_at=datetime.fromisoformat(row[6]),
                     completed_recipient_id=row[7],
-                    created_at=datetime.fromisoformat(row[8]),
-                    updated_at=datetime.fromisoformat(row[9])
+                    created_at=datetime.fromisoformat(row[8])
                 )
                 
         except sqlite3.Error as e:
@@ -384,7 +383,7 @@ class UnifiedRecipientRepository:
                 cursor = conn.execute('''
                     SELECT id, requester_user_id, target_user_id, platform_type, 
                            recipient_name, status, expires_at, completed_recipient_id,
-                           created_at, updated_at
+                           created_at
                     FROM auth_requests
                     WHERE target_user_id = ? AND status = 'pending' 
                           AND expires_at > CURRENT_TIMESTAMP
@@ -402,8 +401,7 @@ class UnifiedRecipientRepository:
                         status=row[5],
                         expires_at=datetime.fromisoformat(row[6]),
                         completed_recipient_id=row[7],
-                        created_at=datetime.fromisoformat(row[8]),
-                        updated_at=datetime.fromisoformat(row[9])
+                        created_at=datetime.fromisoformat(row[8])
                     ))
                 
                 return requests
@@ -426,7 +424,7 @@ class UnifiedRecipientRepository:
                 cursor = conn.execute('''
                     SELECT id, requester_user_id, target_user_id, platform_type, 
                            recipient_name, status, expires_at, completed_recipient_id,
-                           created_at, updated_at
+                           created_at
                     FROM auth_requests
                     WHERE requester_user_id = ?
                     ORDER BY created_at DESC
@@ -443,8 +441,7 @@ class UnifiedRecipientRepository:
                         status=row[5],
                         expires_at=datetime.fromisoformat(row[6]),
                         completed_recipient_id=row[7],
-                        created_at=datetime.fromisoformat(row[8]),
-                        updated_at=datetime.fromisoformat(row[9])
+                        created_at=datetime.fromisoformat(row[8])
                     ))
                 
                 return requests
@@ -470,13 +467,13 @@ class UnifiedRecipientRepository:
                 if completed_recipient_id:
                     conn.execute('''
                         UPDATE auth_requests 
-                        SET status = ?, completed_recipient_id = ?, updated_at = CURRENT_TIMESTAMP
+                        SET status = ?, completed_recipient_id = ?
                         WHERE id = ?
                     ''', (status, completed_recipient_id, auth_request_id))
                 else:
                     conn.execute('''
                         UPDATE auth_requests 
-                        SET status = ?, updated_at = CURRENT_TIMESTAMP
+                        SET status = ?
                         WHERE id = ?
                     ''', (status, auth_request_id))
                 

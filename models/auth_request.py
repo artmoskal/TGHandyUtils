@@ -13,7 +13,6 @@ class AuthRequest:
     expires_at: datetime = None
     completed_recipient_id: Optional[int] = None
     created_at: datetime = None
-    updated_at: datetime = None
     
     def is_active(self) -> bool:
         return self.status == 'pending' and self.expires_at > datetime.utcnow()

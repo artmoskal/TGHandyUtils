@@ -46,7 +46,7 @@ class AuthRequestRepository(IAuthRequestRepository):
             with self.db_manager.get_connection() as conn:
                 cursor = conn.execute('''
                     SELECT id, requester_user_id, target_user_id, platform_type, recipient_name,
-                           status, expires_at, completed_recipient_id, created_at, updated_at
+                           status, expires_at, completed_recipient_id, created_at
                     FROM auth_requests
                     WHERE target_user_id = ? AND status = 'pending'
                 ''', (user_id,))
@@ -62,8 +62,7 @@ class AuthRequestRepository(IAuthRequestRepository):
                         status=row[5],
                         expires_at=datetime.fromisoformat(row[6]) if row[6] else None,
                         completed_recipient_id=row[7],
-                        created_at=datetime.fromisoformat(row[8]) if row[8] else None,
-                        updated_at=datetime.fromisoformat(row[9]) if row[9] else None
+                        created_at=datetime.fromisoformat(row[8]) if row[8] else None
                     ))
                 
                 return requests
@@ -80,7 +79,7 @@ class AuthRequestRepository(IAuthRequestRepository):
             with self.db_manager.get_connection() as conn:
                 cursor = conn.execute('''
                     UPDATE auth_requests 
-                    SET status = ?, updated_at = CURRENT_TIMESTAMP
+                    SET status = ?
                     WHERE id = ?
                 ''', (status, auth_request_id))
                 

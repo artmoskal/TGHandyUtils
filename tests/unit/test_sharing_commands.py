@@ -6,7 +6,11 @@ from unittest.mock import Mock, AsyncMock, patch
 from aiogram.types import Message, User, Chat
 from aiogram.fsm.context import FSMContext
 
+from composition.container import container
+from database.connection import DatabaseManager
+from database.migrations import ensure_database_ready
 from handlers_modular.commands.sharing_commands import (
+    handle_auth_credentials_input,
     handle_requests_command,
     handle_share_command
 )
@@ -90,7 +94,6 @@ class TestSharingCommands:
                     expires_at=datetime.now() + timedelta(hours=24),
                     completed_recipient_id=None,
                     created_at=datetime.now(),
-                    updated_at=datetime.now()
                 )
                 
                 sent_req = AuthRequest(
@@ -103,7 +106,6 @@ class TestSharingCommands:
                     expires_at=datetime.now() + timedelta(hours=24),
                     completed_recipient_id=None,
                     created_at=datetime.now(),
-                    updated_at=datetime.now()
                 )
                 
                 # Setup mocks
@@ -209,3 +211,59 @@ class TestSharingCommands:
         # Verify they're the correct functions
         assert requests_handler.callback.__name__ == 'handle_requests_command'
         assert share_handler.callback.__name__ == 'handle_share_command'
+
+
+@pytest.fixture
+def real_database(tmp_path):
+    """The app container on a freshly migrated database of its own."""
+    path = str(tmp_path / "sharing.db")
+    assert ensure_database_ready(path)
+    with container.database_manager.override(DatabaseManager(path)):
+        users = container.user_repository()
+        users.upsert_user(111, "alice", "Alice", "Smith")
+        users.upsert_user(222, "bob", "Bob", "Jones")
+        yield
+
+
+@pytest.mark.asyncio
+async def test_answering_a_request_adds_the_account_and_tells_the_requester(
+    real_database, mock_message, mock_state
+):
+    created = container.sharing_service().create_auth_request(111, "@bob", "todoist", "Bobs list")
+    request_id = created["auth_request"].id
+    mock_message.from_user.id = 222
+    mock_message.from_user.first_name = "Bob"
+    mock_message.text = "bobs-token"
+    mock_message.bot = Mock(send_message=AsyncMock())
+    mock_message.delete = AsyncMock()
+    mock_state.get_data = AsyncMock(return_value={"auth_request_id": request_id})
+
+    await handle_auth_credentials_input(mock_message, mock_state)
+
+    accounts = container.unified_recipient_repository().get_all_recipients(111)
+    assert [account.name for account in accounts] == ["Bobs list"]
+    request = container.unified_recipient_repository().get_auth_request_by_id(request_id)
+    assert request.status == "completed"
+    mock_message.bot.send_message.assert_awaited_once()
+    assert mock_message.bot.send_message.await_args.kwargs["chat_id"] == 111
+
+
+@pytest.mark.asyncio
+async def test_requests_lists_a_sent_request_when_none_were_received(
+    real_database, mock_message, mock_state
+):
+    container.sharing_service().create_auth_request(111, "@bob", "todoist", "Bobs list")
+    mock_message.from_user.id = 111
+
+    await handle_requests_command(mock_message, mock_state)
+
+    assert "Bobs list" in mock_message.reply.call_args.args[0]
+
+
+def test_the_second_auth_request_repository_works_on_the_real_schema(real_database):
+    repository = container.auth_request_repository()
+    request_id = repository.create_auth_request(111, 222, recipient_id=1, permissions=[])
+
+    assert [r.id for r in repository.get_pending_auth_requests_for_user(222)] == [request_id]
+    assert repository.update_auth_request_status(request_id, "cancelled")
+    assert repository.get_pending_auth_requests_for_user(222) == []

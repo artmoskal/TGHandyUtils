@@ -42,8 +42,7 @@ class TestSharingServiceUpdated:
             status="pending",
             expires_at=datetime.now() + timedelta(hours=24),
             completed_recipient_id=None,
-            created_at=datetime.now(),
-            updated_at=datetime.now()
+            created_at=datetime.now()
         )
         mock_repository.create_auth_request.return_value = mock_auth_request
         
@@ -123,8 +122,7 @@ class TestSharingServiceUpdated:
             status="pending",
             expires_at=datetime.now() + timedelta(hours=24),
             completed_recipient_id=None,
-            created_at=datetime.now(),
-            updated_at=datetime.now()
+            created_at=datetime.now()
         )
         mock_repository.create_auth_request.return_value = mock_auth_request
         

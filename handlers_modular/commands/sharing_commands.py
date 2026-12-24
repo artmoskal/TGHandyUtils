@@ -202,40 +202,6 @@ async def handle_auth_target_username(message: Message, state: FSMContext):
         await message.reply(f"❌ **Error:** {str(e)}")
         await state.clear()
 
-async def send_auth_request_notification(auth_request_id: int, requester_name: str):
-    """Send authentication request notification."""
-    try:
-        repository = container.unified_recipient_repository()
-        auth_request = repository.get_auth_request_by_id(auth_request_id)
-        
-        if not auth_request:
-            return
-        
-        keyboard = InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="🔐 Authenticate Now", callback_data=f"auth_request_{auth_request_id}")],
-            [InlineKeyboardButton(text="❌ Decline", callback_data=f"decline_auth_{auth_request_id}")]
-        ])
-        
-        from composition.container import container
-        bot = container.bot()
-        
-        await bot.send_message(
-            chat_id=auth_request.target_user_id,
-            text=f"🔐 **Authentication Request**\n\n"
-                 f"**From:** {escape_markdown(requester_name)}\n"
-                 f"**Platform:** {escape_markdown(auth_request.platform_type.title())}\n"
-                 f"**Account Name:** {escape_markdown(auth_request.recipient_name)}\n"
-                 f"**Expires:** In 24 hours\n\n"
-                 f"{escape_markdown(requester_name)} is asking you to authenticate a {escape_markdown(auth_request.platform_type.title())} account for them.\n\n"
-                 f"If you accept, you'll go through the normal account setup process, but the account will be added to their recipients list instead of yours.",
-            reply_markup=keyboard,
-            parse_mode='Markdown',
-            disable_web_page_preview=True
-        )
-        
-    except Exception as e:
-        logger.error(f"Error sending auth request notification: {e}")
-
 @router.callback_query(lambda c: c.data.startswith("auth_request_"))
 async def handle_auth_request_acceptance(callback_query: CallbackQuery, state: FSMContext):
     """Handle authentication request acceptance."""
@@ -350,7 +316,7 @@ async def handle_auth_code_for_request(message: Message, state: FSMContext):
         auth_request = repository.get_auth_request_by_id(auth_request_id)
         
         # Notify requester
-        await notify_auth_request_completed(auth_request, message.from_user.first_name)
+        await notify_auth_request_completed(message.bot, auth_request, message.from_user.first_name)
         
         await message.reply(
             "✅ **Authentication Completed!**\n\n"
@@ -397,7 +363,7 @@ async def handle_auth_credentials_input(message: Message, state: FSMContext):
         )
         
         # Notify requester
-        await notify_auth_request_completed(auth_request, message.from_user.first_name)
+        await notify_auth_request_completed(message.bot, auth_request, message.from_user.first_name)
         
         await message.reply(
             "✅ **Authentication Completed!**\n\n"
@@ -417,12 +383,9 @@ async def handle_auth_credentials_input(message: Message, state: FSMContext):
         # Clear state to prevent user from being stuck
         await state.clear()
 
-async def notify_auth_request_completed(auth_request, authenticator_name: str):
+async def notify_auth_request_completed(bot, auth_request, authenticator_name: str):
     """Notify requester that authentication is complete."""
     try:
-        from composition.container import container
-        bot = container.bot()
-        
         await bot.send_message(
             chat_id=auth_request.requester_user_id,
             text=f"✅ **Authentication Completed!**\n\n"
@@ -466,10 +429,10 @@ async def handle_requests_command(message: Message, state: FSMContext):
         
         text = "📋 **Authentication Requests**\n\n"
         keyboard = []
+        user_service = container.user_service()
         
         if received_requests:
             text += "**📥 Received Requests:**\n"
-            user_service = container.user_service()
             for req in received_requests:
                 requester_name = user_service.get_user_display_name(req.requester_user_id)
                 
