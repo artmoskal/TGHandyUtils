@@ -6876,3 +6876,52 @@ async def test_a_crash_between_two_waits_is_repaired_by_redelivery(differs):
         again.run_result.wait_handle, WaitEvent(kind="signal", event_id="next", payload="b"))
     assert done.kind == "executed" and done.run_result.status == "completed", done
     assert (await coordinator.health()).pending == 0
+
+
+@pytest.mark.parametrize("lease_seconds, executions", [(None, 2), (900, 1)])
+async def test_a_long_continuation_is_not_delivered_twice_inside_its_lease(lease_seconds, executions):
+    import asyncio
+    from datetime import timedelta
+
+    from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
+
+    now, runs, working, release = [_clock()()], [], asyncio.Event(), asyncio.Event()
+
+    async def work(context, payload):
+        runs.append(1)
+        working.set()
+        await release.wait()
+        return payload
+
+    coordinator = InMemoryWaitCoordinator(clock=lambda: now[0])
+    lease = {} if lease_seconds is None else {"lease_seconds": lease_seconds}
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: now[0], **lease)
+    builder.register_capability("gate", _ask)
+    builder.register_capability("work", work, kind="deterministic")
+    builder.register_capability("expired", lambda context, payload: payload, kind="deterministic")
+    builder.register_workflow(
+        WorkflowBuilder("long").wait("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="expired")
+        .step("work").step("expired").build())
+    engine = builder.build()
+    first = await engine.run("long", {})
+    event = WaitEvent(kind="signal", event_id="go", payload="a")
+    running = asyncio.create_task(engine.deliver_wait_event(first.wait_handle, event))
+    await asyncio.wait_for(working.wait(), 5)
+    now[0] += timedelta(seconds=400)
+
+    assert len(await coordinator.stalled(now[0])) == executions - 1
+    second = asyncio.create_task(engine.deliver_wait_event(first.wait_handle, event))
+    await asyncio.sleep(0.1)
+    release.set()
+    outcomes = await asyncio.gather(running, second, return_exceptions=True)
+
+    assert len(runs) == executions, outcomes
+
+
+@pytest.mark.parametrize("lease_seconds", [0, -1, float("inf"), float("nan")])
+async def test_a_lease_must_be_a_positive_finite_duration(lease_seconds):
+    from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
+
+    with pytest.raises(ValueError, match="lease_seconds"):
+        WorkflowEngineBuilder().with_wait_coordinator(
+            InMemoryWaitCoordinator(clock=_clock()), lease_seconds=lease_seconds)

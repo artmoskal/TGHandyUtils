@@ -1442,14 +1442,24 @@ class WorkflowEngineBuilder:
         self._notional_pricing_policy = policy
         return self
 
-    def with_wait_coordinator(self, coordinator: Any, *, clock: Any = None) -> "WorkflowEngineBuilder":
+    def with_wait_coordinator(
+        self, coordinator: Any, *, clock: Any = None, lease_seconds: float = 300.0,
+    ) -> "WorkflowEngineBuilder":
         """W2.1/W2R: the ONE composition-root seam for durable waits. Rejects objects that
         do not satisfy the WaitCoordinator protocol AND (W2R.1) sync impostors — runtime
         protocols only check method PRESENCE, so asyncness is verified explicitly.
         ``clock`` (W2R.2) is the single durable-wait time source shared by engine record
-        stamps and coordinator due/health in tests; default is UTC now."""
+        stamps and coordinator due/health in tests; default is UTC now.
+        ``lease_seconds`` is how long one delivery owns its wait. The lease is not renewed: set it
+        above the longest continuation, or ``stalled()`` lists a run that is still working and a
+        driver delivers it a second time. A crashed run is recoverable only after it."""
 
         import inspect
+        import math
+
+        if isinstance(lease_seconds, bool) or not isinstance(lease_seconds, (int, float)) or not (
+                math.isfinite(lease_seconds) and lease_seconds > 0):
+            raise ValueError(f"lease_seconds must be a positive finite number: {lease_seconds!r}")
 
         from ai_workflow_engine.waits import WaitCoordinator  # call-time (leaf discipline)
 
@@ -1487,6 +1497,7 @@ class WorkflowEngineBuilder:
             raise TypeError("wait clock must be a callable returning an aware datetime")
         self._wait_coordinator = coordinator
         self._wait_clock = clock
+        self._wait_lease_seconds = float(lease_seconds)
         return self
 
     def with_checkpoint_store(self, store: CheckpointStore) -> "WorkflowEngineBuilder":
@@ -1591,6 +1602,7 @@ class WorkflowEngineBuilder:
             engine.executor.wait_runtime = DurableWaitRuntime(
                 coordinator,
                 clock=getattr(self, "_wait_clock", None),
+                lease_seconds=self._wait_lease_seconds,
                 # W3.2: the ONLY door back into machine execution — an injected port,
                 # never an import (engine.resume accepts snapshot JSON + event).
                 resume_port=engine.resume,

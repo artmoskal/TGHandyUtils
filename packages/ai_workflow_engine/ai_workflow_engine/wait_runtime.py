@@ -154,9 +154,11 @@ class DurableWaitRuntime:
         *,
         clock: Optional[Callable[[], datetime]] = None,
         resume_port: Optional[ClaimedResumePort] = None,
+        lease_seconds: float = DEFAULT_CLAIM_LEASE_S,
     ) -> None:
         if coordinator is None:
             raise ValueError("DurableWaitRuntime requires a coordinator")
+        self._lease_seconds = lease_seconds
         self.coordinator = coordinator
         self._clock = clock
         self._resume_port = resume_port  # consumed by W3 delivery; never called in W2
@@ -285,7 +287,6 @@ class DurableWaitRuntime:
         event: Any,
         *,
         current_digest: Optional[str],
-        lease_seconds: float = 300.0,
         preflight: Optional[Callable[[Any], Awaitable[None]]] = None,
         acknowledge_uncertainty: Any = None,
     ) -> WaitDeliveryOutcome:
@@ -357,7 +358,7 @@ class DurableWaitRuntime:
                     retryable=True, detail=str(error)[:500],
                     accounting_uncertainty=error.accounting_uncertainty,
                 )
-        lease_until = self.now() + timedelta(seconds=lease_seconds)
+        lease_until = self.now() + timedelta(seconds=self._lease_seconds)
         try:
             outcome = await self.coordinator.claim_event(
                 wait_id, event, registration_id=handle.registration_id, lease_until=lease_until
@@ -616,11 +617,11 @@ class DurableWaitRuntime:
                 )
             stored_snapshot = await self.coordinator.load_snapshot(wait_id)
             stored_definition = await self.coordinator.load_definition(wait_id)
-            from ai_workflow_engine.waits import _stored_model_data
             if (stored_snapshot and stored_snapshot != request.snapshot_json
                     and _machine_position(stored_snapshot) == _machine_position(request.snapshot_json)):
                 # The same position reached again after a crash: keep the first registration.
                 request = request.model_copy(update={"snapshot_json": stored_snapshot})
+            from ai_workflow_engine.waits import _stored_model_data
 
             existing = WaitRecord.model_validate(_stored_model_data(existing))
             declared_policy = existing.policy

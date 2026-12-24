@@ -169,6 +169,8 @@ async def deliver_due(coordinator, engine, now, handle_store):
         )
         await engine.deliver_wait_event(handle, event)
 
+    # A delivery owns its wait for 300 s unless with_wait_coordinator(..., lease_seconds=...) says
+    # otherwise; set it above your longest continuation, or a run still working is listed here.
     for record in await coordinator.stalled(now):
         # Redeliver the SAME accepted event (with the persisted handle) from product
         # ingress/outbox history, or cancel a case that is deliberately abandoned.
