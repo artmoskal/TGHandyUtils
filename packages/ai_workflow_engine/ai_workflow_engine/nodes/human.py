@@ -74,17 +74,21 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
             node_status, route = "requires_user_input", "halt"
         elif clarification_status == "provisional":
             node_status, route = "partial", "continue"
-        elif result.status == "failed":
+        elif result.status != "accepted":
+            # Only an accepted answer continues: a refused or partial one is not an answer.
             node_status, route = "failed", "halt"
         else:
             node_status, route = "accepted", "continue"
+        error = result.error
+        if node_status == "failed" and not error:
+            error = f"human capability '{capability}' returned status '{result.status}'"
         cap = CapabilityResult(
             status="accepted" if node_status in ("accepted", "partial", "requires_user_input") else "failed",
             output=response,
-            error=result.error,
+            error=error,
         )
         update = services.record(
-            state, node, cap, attempts=1, input_ref=selected.ref, force_status=node_status, error=result.error
+            state, node, cap, attempts=1, input_ref=selected.ref, force_status=node_status, error=error
         )
         update["routes"] = {**state.get("routes", {}), node.id: route}
         if resuming:

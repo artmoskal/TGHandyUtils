@@ -959,3 +959,24 @@ def test_subworkflow_rejects_capability_only_context_bindings(field, value):
         "subworkflow" in error and field in error and "does not support" in error
         for error in errors
     ), f"{field} must fail at graph validation instead of being silently ignored: {errors}"
+
+
+@pytest.mark.parametrize("status", ["rejected", "partial"])
+async def test_only_an_accepted_answer_continues_past_a_human_node(status):
+    ran = []
+    engine = (
+        WorkflowEngineBuilder()
+        .with_profile(_profile("refused"))
+        .register_capability(
+            "ask", lambda _c, _p: CapabilityResult(status=status, output={"value": "no"}), kind="human"
+        )
+        .register_capability("after", lambda _c, p: ran.append(p) or {}, kind="deterministic")
+        .register_workflow(
+            WorkflowBuilder("refused").human("ask", wait_policy=LocalWaitPolicy()).step("after").build()
+        )
+        .build()
+    )
+    result = await engine.run("refused", {})
+    assert result.status == "failed"
+    assert ran == []
+    assert status in result.error
