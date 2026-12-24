@@ -67,7 +67,23 @@ async def handle_voice_message(message: Message, state: FSMContext, bot: Bot):
         # Process voice message (this can take 30+ seconds)
         transcription = await voice_service.process_voice_message(message.voice, bot)
         
-        if transcription:
+        from composition.container import container
+        from services.content import overrides
+        if transcription and not container.intent_resolver().requires_recipient_gate(user_id, overrides.peek(user_id)):
+            # Anki and Auto mode take the same way as text; only a reminder is confirmed first.
+            with _message_threads_lock:
+                message_threads[user_id].clear()
+                voice_processing[user_id] = False  # card writing is long, new texts must not wait for it
+            await processing_msg.edit_text(f"🎤 {transcription}"[:4096], parse_mode=None)
+            user_prefs = container.recipient_service().get_user_preferences(user_id)
+            from .text_handler import process_thread_with_photos
+            await process_thread_with_photos(
+                message, [*pending_messages, (message.from_user.full_name, transcription)],
+                user_prefs.owner_name if user_prefs else "User",
+                user_prefs.location if user_prefs else None,
+                user_id, intent_override=overrides.consume(user_id)
+            )
+        elif transcription:
             # Combine with any pending text messages
             combined_text = ""
             

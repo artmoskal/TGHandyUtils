@@ -94,6 +94,27 @@ async def test_auto_flow_commit_choice_unknown_token_returns_false():
 
 
 @pytest.mark.unit
+async def test_voice_message_follows_an_armed_anki_command():
+    from handlers_modular.message import message_handler
+    from services.content import overrides
+
+    overrides.arm(12, Intent.ANKI)
+    message = Mock(from_user=Mock(id=12, full_name="U"), reply=AsyncMock())
+    state = Mock(update_data=AsyncMock())
+    with patch('composition.container.container') as container, \
+         patch('composition.initialization.services') as services, \
+         patch('handlers_modular.message.text_handler.process_thread_with_photos', new=AsyncMock()) as process:
+        container.intent_resolver.return_value = _resolver("reminder")
+        services.get_voice_processing_service.return_value.process_voice_message = AsyncMock(return_value="cells")
+        await message_handler.handle_voice_message(message, state, Mock())
+
+    assert process.call_args.args[1] == [("U", "cells")]
+    assert process.call_args.kwargs["intent_override"] == Intent.ANKI
+    assert overrides.consume(12) is None  # used up, so it does not hit the next text message
+    state.update_data.assert_not_awaited()  # no "Create a task from this message?"
+
+
+@pytest.mark.unit
 def test_classifier_builds_llm_through_the_routed_factory_with_honest_labels(monkeypatch):
     """Fence (codex 2026-07-21): the behavior tests above inject ``_llm`` directly, so
     reverting the routed-door factory selection or the cost/provider labels would stay
