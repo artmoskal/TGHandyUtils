@@ -66,6 +66,10 @@ class _Claude:
         events = [
             {"type": "system", "subtype": "init", "tools": ["WebSearch", "StructuredOutput"], "mcp_servers": [],
              "apiKeySource": "none"},
+            {"type": "assistant", "message": {"content": [
+                {"type": "tool_use", "id": "t1", "name": "WebSearch", "input": {"query": "price"}}]}},
+            {"type": "user", "message": {"content": [
+                {"type": "tool_result", "tool_use_id": "t1", "content": f"price {pick * 10}"}]}},
             {"type": "rate_limit_event", "rate_limit_info": {"isUsingOverage": False}},
             {"type": "result", "subtype": "success", "is_error": False, "structured_output": {"amount": amount},
              "usage": {"input_tokens": 1, "output_tokens": 1}}]
@@ -87,12 +91,13 @@ def _engine(folder, claude: _Claude):
         done = await runner(context, CliAgentRequest(
             prompt=prompt, model=pick["model"], timeout_s=pick["timeout_s"], allowed_tools=["WebSearch"],
             json_schema={"type": "object"}, locked_subscription_run=True))
-        return CapabilityResult(status=done.status, output=done.output.parsed, error=done.error)
+        found = [use.output for use in done.output.tool_uses]
+        return CapabilityResult(status=done.status, output={**done.output.parsed, "found": found}, error=done.error)
 
     async def check(context, answer):
-        if answer["amount"] >= 0:
+        if any(f"price {answer['amount']}" in text for text in answer["found"]):
             return CapabilityResult(status="accepted", output=answer)
-        reason = "the amount is below zero"
+        reason = "the amount is not in the search results"
         return CapabilityResult(status="rejected", error=reason, metadata={
             "criticism": CriticismEnvelope(observed=reason, expected="an amount from the search results")})
 
@@ -156,7 +161,7 @@ async def test_a_rejected_answer_is_asked_once_more_with_the_reasons(tmp_path, c
     assert result.status == "completed", result
     assert claude.asked == Counter({0: 1, 1: 1, 2: 2, 3: 1, 4: 1, 5: 1})
     repairs = [r.stdin_data for r in claude.requests if "rejected" in r.stdin_data]
-    assert len(repairs) == 1 and "the amount is below zero" in repairs[0]
+    assert len(repairs) == 1 and "the amount is not in the search results" in repairs[0]
 
 
 async def test_after_a_failure_only_the_unfinished_questions_are_asked_again(tmp_path, claude):
@@ -173,3 +178,13 @@ async def test_after_a_failure_only_the_unfinished_questions_are_asked_again(tmp
     assert done.run_result.status == "completed", done
     assert [row["amount"] for row in done.run_result.read_output()] == [0, 10, 20, 30, 40, 50]
     assert claude.asked == Counter({0: 1, 1: 2, 2: 1, 3: 1, 4: 1, 5: 1})
+
+
+async def test_a_second_run_is_a_new_run_and_asks_everything_again(tmp_path, claude):
+    """Only a continuation of the paused run reuses answers; ``run()`` never does."""
+    claude.broken = {1}
+    await _engine(tmp_path, claude).run("analyze", {})
+    claude.broken = set()
+    again = await _engine(tmp_path, claude).run("analyze", {})
+    assert again.status == "completed", again
+    assert claude.asked[0] == claude.asked[2] == 2

@@ -148,7 +148,8 @@ result = await engine.run(
                 env={"BROWSER_CHANNEL": "chrome"},
             )
         ],
-        allowed_tools=["mcp__browser__navigate", "mcp__browser__screenshot"],
+        # Read is for the staged input_assets: a tool that is not listed does not exist in the run.
+        allowed_tools=["Read", "mcp__browser__navigate", "mcp__browser__screenshot"],
         input_assets=[
             EvidenceRef(role="seed", uri="memory://site-map", media_type="text/plain")
         ],
