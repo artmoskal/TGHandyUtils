@@ -89,7 +89,10 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
         response = result.output
         clarification_status = getattr(response, "status", None)
         # answered -> continue with the value; provisional -> continue (partial); pending -> pause.
-        if clarification_status == "pending":
+        if result.status in ("rejected", "failed"):
+            # The capability's own refusal wins over a status inside its answer.
+            node_status, route = "failed", "halt"
+        elif clarification_status == "pending":
             node_status, route = "requires_user_input", "halt"
         elif clarification_status == "provisional":
             node_status, route = "partial", "continue"

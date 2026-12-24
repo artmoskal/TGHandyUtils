@@ -27,6 +27,7 @@ from ai_workflow_engine import (
     WorkflowEngineBuilder,
 )
 from ai_workflow_engine.models import (
+    HumanClarificationResponse,
     ModelProfile,
     RuntimeLimits,
     SafetyPolicy,
@@ -980,6 +981,29 @@ async def test_only_an_accepted_answer_continues_past_a_human_node(status):
     assert result.status == "failed"
     assert ran == []
     assert status in result.error
+
+
+@pytest.mark.parametrize("outer, body, expected", [
+    ("rejected", "provisional", "failed"), ("failed", "provisional", "failed"),
+    ("rejected", "pending", "failed"), ("failed", "pending", "failed"),
+    ("accepted", "provisional", "goes on"), ("partial", "provisional", "goes on")])
+async def test_a_refusal_wins_over_the_status_inside_the_answer(outer, body, expected):
+    ran = []
+    reply = HumanClarificationResponse(clarification_id="c1", status=body, value="a guess")
+    engine = (
+        WorkflowEngineBuilder()
+        .with_profile(_profile("guess"))
+        .register_capability(
+            "ask", lambda _c, _p: CapabilityResult(status=outer, output=reply), kind="human"
+        )
+        .register_capability("after", lambda _c, p: ran.append(p) or {}, kind="deterministic")
+        .register_workflow(
+            WorkflowBuilder("guess").human("ask", wait_policy=LocalWaitPolicy()).step("after").build()
+        )
+        .build()
+    )
+    result = await engine.run("guess", {})
+    assert (result.status == "failed", len(ran)) == (expected == "failed", 0 if expected == "failed" else 1), result
 
 
 async def test_the_built_in_clarification_resumes_with_its_question():
