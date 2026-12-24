@@ -1,6 +1,7 @@
 """Unit tests for Anki directives, accumulation buffer, and image embedding."""
 
 import os
+import time
 from unittest.mock import Mock, AsyncMock
 
 import pytest
@@ -117,6 +118,16 @@ def test_parse_prefix_directive_ignores_thread_speaker_prefix_for_guidance_detec
     assert d.card_type == "cloze"
     assert d.guide is None
     assert content == "User: Paris is in France"
+
+
+@pytest.mark.unit
+def test_parse_many_word_colon_pairs_does_not_hang():
+    # 24 pairs took the old regex about four seconds, and every two more took four times longer.
+    started = time.monotonic()
+    directives, cleaned = parse_directives("word: " * 24 + "x [i] shorten")
+    assert time.monotonic() - started < 0.5
+    assert directives.guide == "shorten"
+    assert cleaned.endswith("x")
 
 
 @pytest.mark.unit

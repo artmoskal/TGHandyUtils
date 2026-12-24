@@ -20,7 +20,13 @@ _CLOSE_TAG_RE = re.compile(r"\[i\]", re.IGNORECASE)
 # context, and removing it here would lose who-said-what. Keeping the sender out of the *card* is the
 # LLM's job at the prompt level (the planner/render prompts must ignore speaker labels), NOT a
 # deterministic strip here. (Design decision, Artem 2026-06-22 — do not "fix" by stripping.)
-_SPEAKER_PREFIX_ONLY_RE = re.compile(r"^(?:[^:\n]{1,80}:\s*)+$")
+# Checked with a split, not a regex: the regex took exponential time on many "word: " pairs.
+def _is_speaker_prefix_only(text: str) -> bool:
+    *names, rest = text.split(":")
+    if not names or rest.strip():
+        return False
+    return all(0 < len(name.lstrip()) <= 80 and "\n" not in name.lstrip() for name in names)
+
 
 HELP_TEXT = (
     "🃏 *Anki card tags* — put `[i ...]` anywhere in your message:\n\n"
@@ -67,7 +73,7 @@ class AnkiDirectives:
 
 def _has_meaningful_source_before_tag(before: str) -> bool:
     before = before.strip()
-    return bool(before) and not _SPEAKER_PREFIX_ONLY_RE.fullmatch(before)
+    return bool(before) and not _is_speaker_prefix_only(before)
 
 
 def parse_directives(text: str, source_has_images: bool = False) -> Tuple[AnkiDirectives, str]:
