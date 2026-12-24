@@ -1,7 +1,8 @@
 """Text parsing service using LangChain and OpenAI."""
 
 from typing import Optional, Dict, Any
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone, timedelta, tzinfo
+import re
 import zoneinfo
 
 from langchain_core.prompts import PromptTemplate
@@ -88,7 +89,7 @@ class ParsingService(IParsingService):
             ],
         )
     
-    def _calculate_precise_time(self, time_phrase: str, current_local: datetime, current_utc: datetime, offset_hours: int) -> Optional[str]:
+    def _calculate_precise_time(self, time_phrase: str, current_local: datetime, current_utc: datetime, tz: tzinfo) -> Optional[str]:
         """Calculate precise time for common patterns - handles edge cases LLM struggles with."""
         import re
         
@@ -134,7 +135,7 @@ class ParsingService(IParsingService):
             # Don't push to tomorrow - user explicitly said "today"
             
             # Convert to UTC
-            target_utc = target_local - timedelta(hours=offset_hours)
+            target_utc = target_local.replace(tzinfo=tz).astimezone(timezone.utc)
             return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         
         # Pattern 2: "tomorrow X" times - flexible matching
@@ -170,7 +171,7 @@ class ParsingService(IParsingService):
             target_local = (current_local + timedelta(days=1)).replace(hour=hour, minute=minute, second=0, microsecond=0)
             
             # Convert to UTC
-            target_utc = target_local - timedelta(hours=offset_hours)
+            target_utc = target_local.replace(tzinfo=tz).astimezone(timezone.utc)
             return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         
         # Pattern 3: Relative times "in X minutes/hours/days/weeks" and "Xm/Xh from now"
@@ -241,7 +242,7 @@ class ParsingService(IParsingService):
                     target_local += timedelta(days=1)
                 
                 # Convert to UTC
-                target_utc = target_local - timedelta(hours=offset_hours)
+                target_utc = target_local.replace(tzinfo=tz).astimezone(timezone.utc)
                 return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
         
         # Pattern 6: Month/day patterns (Nov 25, Dec 1, etc.)
@@ -266,7 +267,7 @@ class ParsingService(IParsingService):
                         target_date = target_date.replace(year=current_local.year + 1)
                     
                     # Convert to UTC
-                    target_utc = target_date - timedelta(hours=offset_hours)
+                    target_utc = target_date.replace(tzinfo=tz).astimezone(timezone.utc)
                     return target_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
                 except ValueError:
                     # Invalid date (e.g., Feb 30)
@@ -294,29 +295,11 @@ class ParsingService(IParsingService):
             # Get current UTC time
             current_utc = datetime.now(timezone.utc)
             
-            # Get or calculate UTC offset
-            offset_hours = 0
-            if self.preferences_repo and user_id:
-                user_prefs = self.preferences_repo.get_preferences(user_id)
-                if user_prefs and user_prefs.utc_offset is not None:
-                    offset_hours = user_prefs.utc_offset
-                    logger.debug(f"Using cached UTC offset: {offset_hours}")
-                elif user_prefs and user_prefs.location:
-                    # Calculate from location and cache it
-                    offset_hours = self.get_timezone_offset(user_prefs.location)
-                    from models.unified_recipient import UnifiedUserPreferencesUpdate
-                    self.preferences_repo.update_preferences(
-                        user_id, 
-                        UnifiedUserPreferencesUpdate(utc_offset=offset_hours)
-                    )
-                    logger.info(f"Calculated and cached UTC offset: {offset_hours}")
-            elif location:
-                # Fallback to location-based calculation
-                offset_hours = self.get_timezone_offset(location)
-                logger.debug(f"Calculated UTC offset from location: {offset_hours}")
+            user_prefs = self.preferences_repo.get_preferences(user_id) if self.preferences_repo and user_id else None
+            tz = self._user_timezone(user_prefs, location)
             
             # Calculate user's local time (no timezone info for LLM)
-            user_local_time = current_utc + timedelta(hours=offset_hours)
+            user_local_time = current_utc.astimezone(tz)
             
             # Prepare simplified prompt variables (no timezone info)
             input_data = {
@@ -367,7 +350,8 @@ class ParsingService(IParsingService):
             
             # Convert local time from LLM to UTC
             local_due_time = datetime.fromisoformat(result['due_time'])
-            utc_due_time = local_due_time - timedelta(hours=offset_hours)
+            # The offset of the due date itself: it differs from today's across a clock change.
+            utc_due_time = local_due_time.replace(tzinfo=tz).astimezone(timezone.utc)
             result['due_time'] = utc_due_time.strftime("%Y-%m-%dT%H:%M:%SZ")
             
             # Ensure the task is at least 35 seconds in the future
@@ -392,13 +376,10 @@ class ParsingService(IParsingService):
                 
                 # Calculate local time for static patterns
                 if not 'user_local_time' in locals():
-                    if location:
-                        offset_hours = self.get_timezone_offset(location)
-                    else:
-                        offset_hours = 0
-                    user_local_time = current_utc + timedelta(hours=offset_hours)
+                    tz = self._user_timezone(None, location)
+                    user_local_time = current_utc.astimezone(tz)
                 
-                precise_time = self._calculate_precise_time(content_message, user_local_time, current_utc, offset_hours)
+                precise_time = self._calculate_precise_time(content_message, user_local_time, current_utc, tz)
                 if precise_time:
                     logger.info(f"Using static fallback for time pattern in: {content_message}")
                     # Create a minimal task with static time
@@ -419,46 +400,52 @@ class ParsingService(IParsingService):
                 logger.error(f"Static fallback failed: {fallback_e}")
                 raise ParsingError(f"Content parsing failed: {e}")
     
-    def parse_timezone_with_llm(self, location: str) -> int:
-        """Parse location string to UTC offset using LLM.
+    def _user_timezone(self, prefs, location: Optional[str]) -> tzinfo:
+        """The user's time zone: the saved one, else from the location, else the old saved offset."""
+        if prefs and prefs.timezone:
+            try:
+                return zoneinfo.ZoneInfo(prefs.timezone)
+            except Exception as e:
+                logger.error(f"Saved timezone '{prefs.timezone}' is not usable: {e}")
+        zone = self._timezone_for_location((prefs.location if prefs else None) or location)
+        if zone:
+            return zone
+        return timezone(timedelta(hours=(prefs.utc_offset if prefs else 0) or 0))
+
+    def resolve_timezone(self, location: str) -> Optional[str]:
+        """Ask the model for the IANA time zone of a location, e.g. "Europe/Lisbon" for "Portugal".
         
-        Args:
-            location: Location string (e.g. "NY", "Portugal", "London")
-            
-        Returns:
-            UTC offset in hours (e.g. -5 for NY, 0 for London)
+        Falls back to the known locations, and returns None when nothing fits.
         """
         if not location:
-            return 0
+            return None
             
         try:
-            system_prompt = """Determine the UTC timezone offset for a user-provided location.
+            system_prompt = """Name the IANA time zone of a user-provided location.
 
-IMPORTANT: Return ONLY a single number representing the UTC offset in hours.
-Consider daylight saving time if currently active.
+IMPORTANT: Return ONLY the IANA time zone name, or NONE if the text is not a place.
 
 Examples:
-- "NY" or "New York" → -5 (or -4 during DST)
-- "London" or "UK" → 0 (or 1 during BST)
-- "PT" or "Portugal" → 0 (or 1 during summer)
-- "California" or "LA" → -8 (or -7 during DST)
-- "Tokyo" → 9
-- "Sydney" → 10 (or 11 during DST)
+- "NY" or "New York" → America/New_York
+- "London" or "UK" → Europe/London
+- "PT" or "Portugal" → Europe/Lisbon
+- "California" or "LA" → America/Los_Angeles
+- "India" → Asia/Kolkata
 """
 
             user_prompt = f"""Location: {location}
-UTC offset (hours):"""
+IANA time zone:"""
 
             # Create a simple LLM call without complex parsing
             response = invoke_metered_chat(
                 self.llm,
                 [SystemMessage(content=system_prompt), HumanMessage(content=user_prompt)],
-                node="timezone_offset_parser",
+                node="timezone_parser",
                 model=self._model_name(),
                 cost_class=llm_cost_class(self._model_name(), self.config),
                 provider=llm_provider_label(self._model_name()),
             )
-            offset_str = response.content.strip()
+            name = response.content.strip().strip('"`')
             
             # Track token usage
             if hasattr(response, 'response_metadata') and 'token_usage' in response.response_metadata:
@@ -468,36 +455,27 @@ UTC offset (hours):"""
                 ParsingService._token_usage['total_tokens'] += usage.get('total_tokens', 0)
                 ParsingService._token_usage['call_count'] += 1
             
-            # Parse the response - should be a simple number
-            try:
-                offset = int(offset_str)
-                # Validate reasonable range
-                if -12 <= offset <= 14:  # Valid UTC offsets
-                    logger.info(f"LLM parsed location '{location}' to UTC offset {offset}")
-                    return offset
-                else:
-                    logger.warning(f"LLM returned invalid offset {offset} for location '{location}'")
-                    return 0
-            except ValueError:
-                logger.warning(f"LLM returned non-numeric offset '{offset_str}' for location '{location}'")
-                return 0
+            zoneinfo.ZoneInfo(name)  # raises for anything that is not a zone
+            logger.info(f"LLM parsed location '{location}' to timezone {name}")
+            return name
                 
         except Exception as e:
             logger.error(f"LLM timezone parsing failed for '{location}': {e}")
-            # Fall back to existing hardcoded method
-            return self.get_timezone_offset(location)
+            zone = self._timezone_for_location(location)
+            return zone.key if zone else None
     
-    def get_timezone_offset(self, location: Optional[str]) -> int:
-        """Get dynamic timezone offset in hours for a location (handles DST automatically)."""
+    def _timezone_for_location(self, location: Optional[str]) -> Optional[zoneinfo.ZoneInfo]:
+        """Find the time zone of a known location without a model call."""
         if not location:
-            return 0
+            return None
         
         location_lower = location.lower().strip()
         
-        # First try common location mappings for known cities/countries
+        # Common location mappings for known cities/countries
         timezone_map = {
             # Portugal/Spain/France/Germany (Central European Time)
             'portugal': 'Europe/Lisbon',
+            'pt': 'Europe/Lisbon',
             'cascais': 'Europe/Lisbon', 
             'lisbon': 'Europe/Lisbon',
             'porto': 'Europe/Lisbon',
@@ -538,24 +516,28 @@ UTC offset (hours):"""
             'uae': 'Asia/Dubai',
         }
         
-        # Find timezone identifier from known mappings
-        tz_identifier = None
-        for key, tz_id in timezone_map.items():
-            if key in location_lower:
-                tz_identifier = tz_id
-                break
-        
-        # If not found in mappings, try to guess from common timezone patterns
+        # The city first: "Perth, Australia" is not on Sydney time
+        tz_identifier = self._guess_timezone_from_location(location_lower.split(',')[0].strip())
         if not tz_identifier:
-            tz_identifier = self._guess_timezone_from_location(location_lower)
+            for key, tz_id in timezone_map.items():
+                if re.search(rf'\b{key}\b', location_lower):  # whole words: "est" is not in Budapest
+                    tz_identifier = tz_id
+                    break
         
-        if not tz_identifier:
+        try:
+            return zoneinfo.ZoneInfo(tz_identifier) if tz_identifier else None
+        except Exception as e:
+            logger.error(f"Could not load timezone {tz_identifier} for {location}: {e}")
+            return None
+    
+    def get_timezone_offset(self, location: Optional[str]) -> int:
+        """Get today's timezone offset of a location in whole hours (0 when it is not known)."""
+        tz = self._timezone_for_location(location)
+        if not tz:
             logger.warning(f"Could not determine timezone for location: {location}")
             return 0  # Default to UTC
         
         try:
-            # Get the timezone and calculate current offset
-            tz = zoneinfo.ZoneInfo(tz_identifier)
             current_utc = datetime.now(timezone.utc)
             local_time = current_utc.astimezone(tz)
             
@@ -575,7 +557,7 @@ UTC offset (hours):"""
                 logger.warning(f"Overflow in timezone calculation for {location}: {overflow_e}. Using UTC.")
                 return 0
             
-            logger.debug(f"Timezone for {location}: {tz_identifier} (offset: {offset_hours}h)")
+            logger.debug(f"Timezone for {location}: {tz} (offset: {offset_hours}h)")
             return offset_hours
             
         except Exception as e:
@@ -584,17 +566,18 @@ UTC offset (hours):"""
     
     def _guess_timezone_from_location(self, location_lower: str) -> Optional[str]:
         """Try to guess timezone identifier from location name."""
+        city = location_lower.title().replace(' ', '_')
         # Try common timezone identifier patterns
         common_zones = [
             # Try direct timezone format (e.g., "europe/paris")
             location_lower.replace(' ', '_').replace('/', '_'),
             
             # Try continent/city format
-            f"Europe/{location_lower.title()}",
-            f"America/{location_lower.title()}",
-            f"Asia/{location_lower.title()}",
-            f"Africa/{location_lower.title()}",
-            f"Australia/{location_lower.title()}",
+            f"Europe/{city}",
+            f"America/{city}",
+            f"Asia/{city}",
+            f"Africa/{city}",
+            f"Australia/{city}",
             
             # Try major city variations (using more specific patterns)
             f"America/New_York" if 'new york' in location_lower or location_lower in ['nyc', 'ny'] else None,
@@ -613,7 +596,7 @@ UTC offset (hours):"""
         
         return None
     
-    def convert_utc_to_local_display(self, utc_time_str: str, location: Optional[str]) -> str:
+    def convert_utc_to_local_display(self, utc_time_str: str, location: Optional[str], user_prefs=None) -> str:
         """Convert UTC time string to local time for display."""
         try:
             from datetime import datetime, timezone, timedelta
@@ -624,11 +607,8 @@ UTC offset (hours):"""
             if utc_time.tzinfo is None:
                 utc_time = utc_time.replace(tzinfo=timezone.utc)
             
-            # Get timezone offset
-            offset_hours = self.get_timezone_offset(location)
-            
             # Convert to local time
-            local_time = utc_time + timedelta(hours=offset_hours)
+            local_time = utc_time.astimezone(self._user_timezone(user_prefs, location))
             
             # Format for display
             if location and any(loc in location.lower() for loc in ['portugal', 'cascais', 'lisbon']):

@@ -442,9 +442,11 @@ class TestRecipientService:
         service = RecipientService(Mock(), prefs_repo, config=config)
         assert service.config is config
         with patch("services.parsing_service.ParsingService") as parsing_cls:
-            parsing_cls.return_value.parse_timezone_with_llm.return_value = 3
-            result = service.update_location(user_id=1, location="Portugal")
+            parsing_cls.return_value.resolve_timezone.return_value = "Asia/Kolkata"
+            result = service.update_location(user_id=1, location="India")
         assert result is True
+        saved = prefs_repo.update_preferences.call_args.args[1]
+        assert (saved.location, saved.timezone, saved.utc_offset) == ("India", "Asia/Kolkata", 5)
         parsing_cls.assert_called_once_with(config, prefs_repo)
 
     def test_update_location_without_config_fails_loud(self):

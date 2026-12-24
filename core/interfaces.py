@@ -93,7 +93,7 @@ class IParsingService(ABC):
         pass
     
     @abstractmethod
-    def convert_utc_to_local_display(self, utc_time_str: str, location: Optional[str]) -> str:
+    def convert_utc_to_local_display(self, utc_time_str: str, location: Optional[str], user_prefs=None) -> str:
         """Convert UTC time to local display."""
         pass
 

@@ -130,7 +130,7 @@ During your first interaction with the bot, it will ask you to choose your prefe
 **✅ Updated Setup Process (2025):**
 1. **Platform Selection**: Choose Todoist or Trello
 2. **API Configuration**: Enter your credentials securely  
-3. **Location Setup**: Set your timezone (e.g., "Portugal", "NY", "London") - AI automatically determines UTC offset
+3. **Location Setup**: Set your timezone (e.g., "Portugal", "NY", "London") - AI automatically determines the time zone, including summer time
 4. **Board/List Selection** (Trello only): Choose which board and list for tasks
 
 Your chosen platform and credentials will be securely stored in the database for future use. No need to re-enter your tokens every time you sneeze or switch platforms - we've got your back! 🔐

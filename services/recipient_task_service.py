@@ -455,11 +455,11 @@ class RecipientTaskService:
                     from services.parsing_service import ParsingService
 
                     # ParsingService owns the canonical UTC->local formatter (offset + tz name +
-                    # format). __new__ avoids needing config: convert_utc_to_local_display only uses
-                    # get_timezone_offset, which is deterministic and config-free.
+                    # format). __new__ avoids needing config: convert_utc_to_local_display only looks
+                    # up the user's time zone, which is deterministic and config-free.
                     temp_service = ParsingService.__new__(ParsingService)
                     local_time_display = temp_service.convert_utc_to_local_display(
-                        feedback_data.due_time, location
+                        feedback_data.due_time, location, user_prefs
                     )
                     if not local_time_display:
                         raise ValueError("local time conversion returned no value")

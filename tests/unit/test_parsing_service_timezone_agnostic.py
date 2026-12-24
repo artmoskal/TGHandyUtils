@@ -116,9 +116,9 @@ class TestTimezoneAgnosticParsing:
         test_cases = [
             # (location, utc_offset, local_time, expected_utc)
             ("Portugal", 1, "2025-07-14T14:00:00", "2025-07-14T13:00:00Z"),
-            ("New York", -5, "2025-07-14T14:00:00", "2025-07-14T19:00:00Z"),
+            ("New York", -5, "2025-07-14T14:00:00", "2025-07-14T18:00:00Z"),  # summer time in July
             ("Tokyo", 9, "2025-07-14T23:00:00", "2025-07-14T14:00:00Z"),  # 23:00 Tokyo = 14:00 UTC (2 hours future)
-            ("UK", 0, "2025-07-14T14:00:00", "2025-07-14T14:00:00Z"),
+            ("UK", 0, "2025-07-14T14:00:00", "2025-07-14T13:00:00Z"),  # summer time in July
         ]
         
         for location, offset, local_time, expected_utc in test_cases:
@@ -145,70 +145,37 @@ class TestTimezoneAgnosticParsing:
             assert result is not None
             assert result['due_time'] == expected_utc, f"Failed for {location}: expected {expected_utc}, got {result['due_time']}"
     
-    @freeze_time("2025-07-14 13:00:00+00:00")
-    def test_cached_utc_offset_usage(self, parsing_service):
-        """Test that UTC offset is retrieved from user preferences."""
-        # User has cached UTC offset
-        parsing_service.preferences_repo.get_preferences.return_value = UnifiedUserPreferences(
-            user_id=123,
-            location="Portugal",
-            utc_offset=1  # Cached value
-        )
-        
-        # Mock LLM response - 3 hours in future to avoid safeguard
-        mock_llm_response = Mock()
-        mock_llm_response.content = '{"title": "Task", "due_time": "2025-07-14T17:00:00", "description": "Test"}'
-        mock_llm_response.response_metadata = {}  # Add response_metadata to avoid 'Mock is not iterable' error
-        
-        with patch.object(parsing_service.llm, 'invoke', return_value=mock_llm_response):
-            # Spy on get_timezone_offset to ensure it's NOT called
-            with patch.object(parsing_service, 'get_timezone_offset') as mock_get_offset:
-                result = parsing_service.parse_content_to_task(
-                    "task at 5pm",
-                    owner_name="Test User",
-                    location="Portugal",
-                    user_id=123
-                )
-        
-        # Should use cached offset, not calculate
-        mock_get_offset.assert_not_called()
-        assert result['due_time'] == "2025-07-14T16:00:00Z"
-    
-    @freeze_time("2025-07-14 13:00:00+00:00")
-    def test_missing_offset_fallback(self, parsing_service):
-        """Test fallback when utc_offset is not set."""
-        # User has location but no cached offset
-        parsing_service.preferences_repo.get_preferences.return_value = UnifiedUserPreferences(
-            user_id=123,
-            location="Portugal",
-            utc_offset=None  # Not cached
-        )
-        
-        # Mock LLM response - 3 hours in future to avoid safeguard
-        mock_llm_response = Mock()
-        mock_llm_response.content = '{"title": "Task", "due_time": "2025-07-14T17:00:00", "description": "Test"}'
-        mock_llm_response.response_metadata = {}  # Add response_metadata to avoid 'Mock is not iterable' error
-        
-        with patch.object(parsing_service.llm, 'invoke', return_value=mock_llm_response):
-            # Should call get_timezone_offset
-            with patch.object(parsing_service, 'get_timezone_offset', return_value=1) as mock_get_offset:
-                result = parsing_service.parse_content_to_task(
-                    "task at 5pm",
-                    owner_name="Test User",
-                    location="Portugal",
-                    user_id=123
-                )
-        
-        # Should calculate offset from location
-        mock_get_offset.assert_called_once_with("Portugal")
-        
-        # Should update preferences with calculated offset
-        parsing_service.preferences_repo.update_preferences.assert_called_once()
-        update_call = parsing_service.preferences_repo.update_preferences.call_args
-        assert update_call[0][0] == 123  # user_id
-        assert update_call[0][1].utc_offset == 1  # calculated offset
-        
-        assert result['due_time'] == "2025-07-14T16:00:00Z"  # 17:00 Portugal = 16:00 UTC
+    @freeze_time("2026-12-24 10:00:00+00:00")
+    @pytest.mark.parametrize("saved, local_time, expected_utc", [
+        # Portugal saved with its summer offset: 09:00 in winter is 09:00 UTC, in July 08:00.
+        (dict(location="Portugal", utc_offset=1), "2026-12-25T09:00:00", "2026-12-25T09:00:00Z"),
+        (dict(location="Portugal", utc_offset=1), "2027-07-01T09:00:00", "2027-07-01T08:00:00Z"),
+        # The old migration stored 0 for Warsaw, and -5 for Budapest because it contains "est".
+        (dict(location="Warsaw", utc_offset=0), "2026-12-25T09:00:00", "2026-12-25T08:00:00Z"),
+        (dict(location="Budapest", utc_offset=-5), "2026-12-25T09:00:00", "2026-12-25T08:00:00Z"),
+        (dict(location="Perth, Australia", utc_offset=8), "2026-12-25T09:00:00", "2026-12-25T01:00:00Z"),
+        # A saved zone wins, half hours included.
+        (dict(location="Home", timezone="Asia/Kolkata"), "2026-12-25T09:00:00", "2026-12-25T03:30:00Z"),
+        # An unknown place keeps the offset that was saved for it.
+        (dict(location="My village", utc_offset=2), "2026-12-25T09:00:00", "2026-12-25T07:00:00Z"),
+    ])
+    def test_due_time_uses_the_zone_and_the_due_date(self, parsing_service, saved, local_time, expected_utc):
+        prefs = UnifiedUserPreferences(user_id=123, **saved)
+        parsing_service.preferences_repo.get_preferences.return_value = prefs
+        answer = Mock(content=f'{{"title": "Task", "due_time": "{local_time}", "description": "Test"}}')
+        answer.response_metadata = {}
+        with patch.object(parsing_service.llm, 'invoke', return_value=answer):
+            result = parsing_service.parse_content_to_task("task", user_id=123)
+
+        assert result["due_time"] == expected_utc
+        shown = parsing_service.convert_utc_to_local_display(expected_utc, prefs.location, prefs)
+        assert "at 09:00" in shown
+
+    @pytest.mark.parametrize("answer, zone", [("Asia/Kolkata", "Asia/Kolkata"), ("5.5", None), ("NONE", None)])
+    def test_location_becomes_an_iana_zone_or_nothing(self, parsing_service, answer, zone):
+        reply = Mock(content=answer, response_metadata={})
+        with patch.object(parsing_service.llm, 'invoke', return_value=reply):
+            assert parsing_service.resolve_timezone("My village") == zone
     
     def test_offset_calculation_on_location_update(self, parsing_service):
         """Test UTC offset is calculated when location changes."""

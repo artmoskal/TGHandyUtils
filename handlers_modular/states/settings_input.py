@@ -1,5 +1,7 @@
 """Settings input state handlers."""
 
+import asyncio
+
 from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 
@@ -10,6 +12,8 @@ from composition.container import container
 from core.logging import get_logger
 
 logger = get_logger(__name__)
+
+LOCATION_TIMEOUT_SECONDS = 60
 
 
 @router.message(RecipientState.waiting_for_owner_name)
@@ -96,7 +100,10 @@ async def handle_location_input(message: Message, state: FSMContext):
     
     try:
         recipient_service = container.recipient_service()
-        success = recipient_service.update_location(user_id, location)
+        # The time zone lookup calls the model, so it must not run on the event loop.
+        success = await asyncio.wait_for(
+            asyncio.to_thread(recipient_service.update_location, user_id, location), LOCATION_TIMEOUT_SECONDS
+        )
         
         if success:
             await state.clear()
@@ -110,7 +117,7 @@ async def handle_location_input(message: Message, state: FSMContext):
                 disable_web_page_preview=True
             )
         else:
-            await message.reply("❌ Failed to update location. Please try again.", disable_web_page_preview=True)
+            await message.reply("❌ I could not find the time zone of that place. Please try the nearest big city.", disable_web_page_preview=True)
         
         await state.clear()
         

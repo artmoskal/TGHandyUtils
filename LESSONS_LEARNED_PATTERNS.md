@@ -166,8 +166,8 @@ def parse_task():
 
 # GOOD: Update immediately
 def update_location(location):
-    offset = parse_timezone_with_llm(location)
-    save_offset(offset)
+    timezone_name = resolve_timezone(location)
+    save_timezone(timezone_name)
 ```
 
 ### **LESSON 2: LLM Timezone Confusion**

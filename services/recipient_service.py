@@ -1,6 +1,8 @@
 """Clean unified recipient service - no ID prefixing, no hardcoded names."""
 
+from datetime import datetime
 from typing import List, Optional
+from zoneinfo import ZoneInfo
 from models.unified_recipient import (
     UnifiedRecipient, UnifiedRecipientCreate, UnifiedRecipientUpdate,
     UnifiedUserPreferences, UnifiedUserPreferencesCreate, UnifiedUserPreferencesUpdate
@@ -219,7 +221,7 @@ class RecipientService:
             return self.preferences_repo.create_preferences(user_id, new_prefs)
     
     def update_location(self, user_id: int, location: str) -> bool:
-        """Update user's location and calculate timezone offset."""
+        """Update user's location and find its time zone. False when the place has no known one."""
         from services.parsing_service import ParsingService
         
         if self.config is None:
@@ -227,18 +229,22 @@ class RecipientService:
                 "RecipientService.update_location needs config for timezone parsing; "
                 "inject it via the composition root."
             )
-        # Calculate UTC offset for the new location using LLM
+        # Find the time zone of the new location using LLM
         parsing_service = ParsingService(self.config, self.preferences_repo)
-        utc_offset = parsing_service.parse_timezone_with_llm(location)
+        timezone_name = parsing_service.resolve_timezone(location)
+        if not timezone_name:
+            return False
+        # Older versions of the bot read only this whole-hour offset.
+        utc_offset = int(datetime.now(ZoneInfo(timezone_name)).utcoffset().total_seconds() // 3600)
         
         prefs = self.preferences_repo.get_preferences(user_id)
         
         if prefs:
-            # Update location and UTC offset together
-            updates = UnifiedUserPreferencesUpdate(location=location, utc_offset=utc_offset)
+            # Update location and time zone together
+            updates = UnifiedUserPreferencesUpdate(location=location, timezone=timezone_name, utc_offset=utc_offset)
             return self.preferences_repo.update_preferences(user_id, updates)
         else:
-            new_prefs = UnifiedUserPreferencesCreate(location=location, utc_offset=utc_offset)
+            new_prefs = UnifiedUserPreferencesCreate(location=location, timezone=timezone_name, utc_offset=utc_offset)
             return self.preferences_repo.create_preferences(user_id, new_prefs)
     
     def delete_all_user_data(self, user_id: int) -> bool:

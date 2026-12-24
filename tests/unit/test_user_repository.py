@@ -208,3 +208,16 @@ class TestUserRepository:
         # Neither name - falls back to display_name
         user = UserFactory(first_name=None, last_name=None, username="johndoe")
         assert user.full_name == "@johndoe"
+
+def test_user_timezone_is_stored_and_read_back(tmp_path):
+    from database.migrations import DatabaseMigrator
+    from database.user_preferences_repository import UserPreferencesRepository
+    from models.unified_recipient import UnifiedUserPreferencesCreate, UnifiedUserPreferencesUpdate
+
+    path = str(tmp_path / "bot.db")
+    assert DatabaseMigrator(path).ensure_database_ready()
+    repo = UserPreferencesRepository(DatabaseManager(path))
+    repo.create_preferences(1, UnifiedUserPreferencesCreate(location="Portugal", utc_offset=1))
+    assert repo.get_preferences(1).timezone is None  # an existing user until they set a location
+    repo.update_preferences(1, UnifiedUserPreferencesUpdate(timezone="Europe/Lisbon"))
+    assert repo.get_preferences(1).timezone == "Europe/Lisbon"
