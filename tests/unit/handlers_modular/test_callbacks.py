@@ -114,6 +114,24 @@ class TestRecipientCallbacks:
                 mock_callback_query.message.edit_text.assert_called_once()
 
 
+@pytest.mark.asyncio
+async def test_create_task_saves_the_text_when_parsing_fails():
+    from handlers_modular.states import task_creation
+
+    message = Mock(from_user=Mock(id=5), chat=Mock(id=6), message_id=7, text="Call the bank", reply=AsyncMock())
+    state = Mock(get_data=AsyncMock(return_value={}), clear=AsyncMock())
+    with patch.object(task_creation, "container") as container, \
+         patch("composition.initialization.services") as services, \
+         patch("helpers.task_responses.handle_task_creation_response", AsyncMock()):
+        services.get_parsing_service.return_value.parse_content_to_task.return_value = None
+        container.recipient_service.return_value.get_enabled_recipients.return_value = [Mock(id=1)]
+        await task_creation.handle_task_creation(message, state)
+
+    saved = container.recipient_task_service.return_value.create_task_for_recipients.call_args.kwargs
+    assert (saved["title"], saved["description"]) == ("Call the bank", "Call the bank")
+    assert "T09:00:00" in saved["due_time"]
+
+
 class TestTaskCallbacks:
     """Test task action callbacks."""
     

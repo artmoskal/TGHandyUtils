@@ -1,6 +1,7 @@
 """Task creation state handlers."""
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from aiogram.types import Message
 from aiogram.fsm.context import FSMContext
 
@@ -56,10 +57,11 @@ async def handle_task_creation(message: Message, state: FSMContext):
         except Exception as e:
             logger.warning(f"Failed to parse task description '{task_description}' for user {user_id}: {e}")
             # Fallback: all tasks without time go to tomorrow 9AM UTC
+            tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
             task_data = TaskCreate(
+                title=task_description[:100],
                 description=task_description,
-                owner=user_prefs.owner_name if user_prefs else "User",
-                location=user_prefs.location if user_prefs else None
+                due_time=tomorrow.replace(hour=9, minute=0, second=0, microsecond=0).isoformat()
             )
         
         # Get recipients for the task
