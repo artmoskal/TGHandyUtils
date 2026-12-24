@@ -161,7 +161,9 @@ async def confirm_transcription(callback_query: CallbackQuery, state: FSMContext
                 title=parsed_task_dict['title'],
                 description=transcribed_text,  # Keep full transcribed text
                 due_time=parsed_task_dict['due_time'],
-                specific_recipients=None  # Use default recipients
+                specific_recipients=None,  # Use default recipients
+                chat_id=callback_query.message.chat.id,
+                message_id=callback_query.message.message_id
             )
             
             # Extract ServiceResult components
@@ -181,7 +183,9 @@ async def confirm_transcription(callback_query: CallbackQuery, state: FSMContext
                 title=transcribed_text[:100],  # Truncate for title
                 description=transcribed_text,
                 due_time=due_time,
-                specific_recipients=None
+                specific_recipients=None,
+                chat_id=callback_query.message.chat.id,
+                message_id=callback_query.message.message_id
             )
             
             # Extract ServiceResult components

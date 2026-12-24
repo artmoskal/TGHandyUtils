@@ -233,3 +233,23 @@ class TestNavigationCallbacks:
                 mock_callback_query.message.edit_text.assert_called_once()
                 args = mock_callback_query.message.edit_text.call_args[0]
                 assert "Your Settings" in args[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("parsed", [{"title": "Call", "due_time": "2030-01-01T09:00:00Z"}, None])
+async def test_voice_task_keeps_the_chat_its_reminder_goes_to(parsed):
+    callback = Mock(from_user=Mock(id=5))
+    callback.message.chat.id = 77
+    callback.message.message_id = 88
+    callback.message.edit_text = AsyncMock()
+    state = Mock(clear=AsyncMock(), get_data=AsyncMock(return_value={"transcribed_text": "call mum"}))
+
+    with patch.object(actions, "container") as container, \
+         patch("composition.initialization.services") as services, \
+         patch("helpers.task_responses.handle_task_creation_response", new=AsyncMock()):
+        services.get_parsing_service.return_value.parse_content_to_task.return_value = parsed
+        await actions.confirm_transcription(callback, state)
+
+    create = container.recipient_task_service.return_value.create_task_for_recipients
+    assert create.call_args.kwargs["chat_id"] == 77
+    assert create.call_args.kwargs["message_id"] == 88
