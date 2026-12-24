@@ -1193,3 +1193,11 @@ async def test_a_finish_cut_at_the_length_limit_is_not_the_final_answer():
     decision = await planner.next_step(_context(), AgentRunRequest(prompt="Describe it"), [])
     assert decision.action == "fail"
     assert "cut off" in decision.rationale
+
+
+def test_evidence_without_a_media_type_is_not_an_image():
+    planner = _planner(ScriptedLLM(), image_loader=lambda _ref: b"")
+    ref = EvidenceRef(ref_id="log-1", role="log", uri="memory://log-1")
+
+    assert planner._images_from_output(ref) == []
+    assert planner._images_from_output({"log": ref}) == []

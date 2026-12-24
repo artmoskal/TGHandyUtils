@@ -348,7 +348,7 @@ class LLMAgentPlanner:
         if isinstance(value, ImageInput):
             return [value]
         if isinstance(value, EvidenceRef):
-            if value.media_type.startswith("image/") and self.image_loader is not None:
+            if (value.media_type or "").startswith("image/") and self.image_loader is not None:
                 return [ImageInput.from_evidence(value, self.image_loader)]
             return []
         if isinstance(value, Mapping):
