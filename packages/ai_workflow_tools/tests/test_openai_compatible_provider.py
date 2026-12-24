@@ -643,3 +643,14 @@ async def test_public_engine_agent_runs_real_http_tool_round_trip():
     assert len(result.usage.events) == 2
     assert all(event.provider == "test-provider" for event in result.usage.events)
     assert all(event.cost_class == "metered" for event in result.usage.events)
+
+
+def test_a_key_read_from_a_file_with_a_line_break_is_cleaned():
+    assert ApiKeyAuth(api_key=SecretStr("  sk-key\n")).api_key.get_secret_value() == "sk-key"
+
+
+@pytest.mark.parametrize("key", ["sk-one\nsk-two", "sk-\x00key", " \n"])
+def test_a_key_that_cannot_be_a_header_is_refused_without_quoting_it(key):
+    with pytest.raises(ValueError) as refused:
+        ApiKeyAuth(api_key=SecretStr(key))
+    assert "sk-" not in str(refused.value)

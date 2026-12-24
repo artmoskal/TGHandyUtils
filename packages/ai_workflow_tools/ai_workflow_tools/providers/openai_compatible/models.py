@@ -31,6 +31,21 @@ ProviderLabel = Annotated[
 ]
 
 
+def _header_secret(value: SecretStr, name: str) -> SecretStr:
+    """A secret sent as an HTTP header: no surrounding whitespace, no control characters.
+
+    A key read from a file often ends with a line break. The HTTP client would refuse such a
+    header with an error that quotes the whole value.
+    """
+
+    text = value.get_secret_value().strip()
+    if not text:
+        raise ValueError(f"{name} must be nonblank")
+    if not text.isprintable():
+        raise ValueError(f"{name} contains a line break or another control character")
+    return SecretStr(text)
+
+
 class ApiKeyAuth(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -40,9 +55,7 @@ class ApiKeyAuth(BaseModel):
     @field_validator("api_key")
     @classmethod
     def _nonblank_key(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value().strip():
-            raise ValueError("api_key must be nonblank")
-        return value
+        return _header_secret(value, "api_key")
 
 
 class NoAuth(BaseModel):
@@ -128,9 +141,7 @@ class OpenAICompatibleProviderConfig(BaseModel):
                 or re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", key) is None
             ):
                 raise ValueError(f"default_headers contains invalid or reserved name {name!r}")
-            if "\r" in secret.get_secret_value() or "\n" in secret.get_secret_value():
-                raise ValueError(f"default_headers[{name!r}] contains a line break")
-            normalized[key] = secret
+            normalized[key] = _header_secret(secret, f"default_headers[{name!r}]")
         return normalized
 
     @model_validator(mode="after")
