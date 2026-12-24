@@ -1603,3 +1603,11 @@ def test_bundle_accepts_one_gate_checkout_serving_test_and_smoke(tmp_path: Path)
         manifest["reproducibility"]["second_build"]["working_directory"],
     }
     contract.verify_bundle(bundle, "release-manifest.json", "SHA256SUMS")
+
+
+def test_packages_require_the_python_version_whose_features_they_use():
+    """asyncio.timeout, asyncio.Task.cancelling and datetime.UTC style features need 3.11."""
+
+    for name in ("ai_workflow_engine", "ai_workflow_tools", "ai_workflow_viewer"):
+        text = (_PACKAGE_ROOT.parent / name / "pyproject.toml").read_text(encoding="utf-8")
+        assert tomllib.loads(text)["project"]["requires-python"] == ">=3.11", name

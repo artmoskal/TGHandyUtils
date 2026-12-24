@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "ai-workflow-tools"
 version = "0.7.26"
 description = "Reusable provider, agent, and media adapters for ai-workflow-engine."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # The latest-only tools line targets the engine 0.12.x contract.
     "ai-workflow-engine>=0.15.0,<0.16",

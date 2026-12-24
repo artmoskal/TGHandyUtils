@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "ai-workflow-viewer"
 version = "0.4.26"
 description = "Standalone observability viewer for ai-workflow-engine observation bundles."
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     # Downstream-only: the viewer reads engine artifacts; the engine NEVER depends on the viewer.
     "ai-workflow-engine>=0.15.0,<0.16",
