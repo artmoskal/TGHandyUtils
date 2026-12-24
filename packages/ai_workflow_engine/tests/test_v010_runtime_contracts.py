@@ -29,6 +29,30 @@ from ai_workflow_engine.models import (
 pytestmark = [pytest.mark.asyncio, pytest.mark.unit]
 
 
+@pytest.fixture
+def nearly_spent_run(monkeypatch):
+    """A 60 s run with a first step that leaves 0.3 s of it, on a clock of its own.
+
+    With a real 0.3 s limit the engine keeps about 50 ms for its own work, and a loaded machine
+    misses that. Here the run limit is as tight, and the engine's fail-safe is 60 s away.
+    """
+    from ai_workflow_engine.run_session import WorkflowRunSession
+
+    now = [0.0]
+    start_window = WorkflowRunSession.start_execution_window
+    monkeypatch.setattr(
+        WorkflowRunSession,
+        "start_execution_window",
+        lambda session, **kwargs: start_window(session, **{**kwargs, "clock": lambda: now[0]}),
+    )
+
+    async def spend(_ctx, payload):
+        now[0] = 57.7  # the run keeps 2 s of its 60 for cleanup
+        return payload
+
+    return spend
+
+
 def _profile(workflow_type: str, *, timeout_s: float | None = None) -> WorkflowProfile:
     return WorkflowProfile(
         workflow_type=workflow_type,
@@ -128,7 +152,7 @@ async def test_partial_task_metadata_that_leaks_bytes_fails_loudly():
     assert "byte" in str(exc.value).lower() or "bytes" in str(exc.value).lower()
 
 
-async def test_run_timeout_actually_bounds_slow_async_work(caplog):
+async def test_run_timeout_actually_bounds_slow_async_work(caplog, nearly_spent_run):
     """Defect 2: ``RuntimeLimits.timeout_s`` is a declared contract — a run whose async
     capability exceeds it must be stopped and reported honestly, not allowed to run to
     completion as if no limit existed."""
@@ -139,16 +163,17 @@ async def test_run_timeout_actually_bounds_slow_async_work(caplog):
 
     engine = (
         WorkflowEngineBuilder()
-        .with_profile(_profile("bounded", timeout_s=0.3))
+        .with_profile(_profile("bounded", timeout_s=60.0))
+        .register_capability("spend", nearly_spent_run, kind="deterministic")
         .register_capability("slow", slow, kind="deterministic")
-        .register_workflow(WorkflowBuilder("bounded").step("slow").build())
+        .register_workflow(WorkflowBuilder("bounded").step("spend").step("slow").build())
         .build()
     )
 
     result = await engine.run("bounded", {})
 
     assert result.status != "completed", (
-        "RuntimeLimits(timeout_s=0.3) must bound a 1.5s capability — v0.9.2 declared the "
+        "the 0.3 s left of the run must bound a 1.5s capability — v0.9.2 declared the "
         "limit but never enforced it, so the run completed"
     )
     # the timeout is truthful PARTIAL machine data, not an anonymous failure
@@ -222,7 +247,9 @@ async def test_snapshot_active_elapsed_duration_is_strict_finite_and_non_negativ
             MachineSnapshot(**common, active_elapsed_s=invalid)
 
 
-async def test_timeout_bounds_are_recomputed_from_run_remaining_across_a_capability_limit():
+async def test_timeout_bounds_are_recomputed_from_run_remaining_across_a_capability_limit(
+    nearly_spent_run,
+):
     """Phase 2.2: the run-remaining budget and the capability limit intersect — the tighter
     of the two bounds the work, and a run near its deadline stops sooner than the cap limit."""
 
@@ -232,16 +259,17 @@ async def test_timeout_bounds_are_recomputed_from_run_remaining_across_a_capabil
         await asyncio.sleep(1.0)
         return {"done": True}
 
-    # capability limit is generous (5s) but the run limit is tight (0.3s) → run limit wins
+    # capability limit is generous (5s) but the run has 0.3s left → run limit wins
     from ai_workflow_engine import CapabilitySpec
 
     engine = (
         WorkflowEngineBuilder()
-        .with_profile(_profile("bounded_by_run", timeout_s=0.3))
+        .with_profile(_profile("bounded_by_run", timeout_s=60.0))
+        .register_capability("spend", nearly_spent_run, kind="deterministic")
         .register_capability(
             "slow", slow, spec=CapabilitySpec(name="slow", kind="deterministic", timeout_s=5.0)
         )
-        .register_workflow(WorkflowBuilder("bounded_by_run").step("slow").build())
+        .register_workflow(WorkflowBuilder("bounded_by_run").step("spend").step("slow").build())
         .build()
     )
     result = await engine.run("bounded_by_run", {})
@@ -1274,7 +1302,7 @@ async def test_bounded_async_that_raises_its_own_error_is_a_normal_failure_not_a
     assert "real bug" in (result.error or "")
 
 
-async def test_async_callable_object_is_bounded_not_escaped_as_none():
+async def test_async_callable_object_is_bounded_not_escaped_as_none(nearly_spent_run):
     """Phase 2R #4: a capability that is an OBJECT with async __call__ must be classified
     async (cooperative), so a run window actually bounds it — not defaulted to none and escaped."""
 
@@ -1286,9 +1314,10 @@ async def test_async_callable_object_is_bounded_not_escaped_as_none():
 
     engine = (
         WorkflowEngineBuilder()
-        .with_profile(_profile("callable_obj", timeout_s=0.3))
+        .with_profile(_profile("callable_obj", timeout_s=60.0))
+        .register_capability("spend", nearly_spent_run, kind="deterministic")
         .register_capability("worker", AsyncWorker(), kind="deterministic")
-        .register_workflow(WorkflowBuilder("callable_obj").step("worker").build())
+        .register_workflow(WorkflowBuilder("callable_obj").step("spend").step("worker").build())
         .build()
     )
     result = await engine.run("callable_obj", {})
