@@ -1,6 +1,6 @@
 """Unit tests for the typed Anki generation graph."""
 
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -239,6 +239,51 @@ def test_content_source_preserves_image_analysis_and_bytes():
     assert source.images[0].file_id == "f1"
     assert source.images[0].image_data == b"img"
     assert source.location == "Lisbon"
+
+
+@pytest.mark.unit
+async def test_provider_errors_are_not_shown_to_the_user(tmp_path):
+    from types import SimpleNamespace
+
+    from services.content.anki_processor import AnkiProcessor
+
+    planner = FakeCardSetPlanner(
+        CardBuildPlan(
+            card_kind="visual_basic",
+            image_policy="generate",
+            source_facts=["The valve controls flow"],
+            study_goal="Remember the valve visually",
+            visual_rationale="A visual might help",
+            fallback_kind="basic",
+        )
+    )
+    scenario = VisualCardScenario(
+        source_content="Valve controls fluid flow",
+        question_text="What controls the flow?",
+        answer_text="The valve",
+        visual_prompt="A valve",
+    )
+    generator = FakeImageGenerator()
+    generator.generate = AsyncMock(side_effect=RuntimeError("Invalid header value b'secret-key'"))
+    svc = Mock(config=SimpleNamespace(WORKFLOW_DEBUG_TRACE_ENABLED=True))
+    svc.extract_cards.return_value = [AnkiCard(question="Q", answer="A")]
+    graph = AnkiGenerationGraph(
+        svc,
+        card_set_planner=planner,
+        visual_scenario_planner=FakeScenarioPlanner(scenario),
+        image_generator=generator,
+        enable_image_generation=True,
+        enable_auto_image_generation=True,
+        generated_media_root=str(tmp_path),
+    )
+    rendered = await graph.run(build_content_source([("U", "Valve controls fluid flow")], user_id=10, owner_name="U"))
+    message = Mock(reply=AsyncMock())
+    await AnkiProcessor(svc, anki_graph=graph)._send_debug_trace(message)
+
+    assert rendered.fallback_used is True
+    assert rendered.fallback_reason == "a step failed, the log has the details"
+    assert "engine trace" in message.reply.call_args_list[0].args[0]
+    assert "secret-key" not in str(message.reply.call_args_list)
 
 
 @pytest.mark.unit

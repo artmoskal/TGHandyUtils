@@ -1815,7 +1815,7 @@ class AnkiGenerationGraph:
         except Exception as exc:
             logger.warning("Anki voice generation failed: %s", exc)
             return {
-                "rendered": self._with_voice_fallback_note(rendered, str(exc)),
+                "rendered": self._with_voice_fallback_note(rendered, "voice generation failed, the log has the details"),
                 "validation_error": "",
                 "retry_counts": retry_counts,
             }
@@ -2170,6 +2170,9 @@ class AnkiGenerationGraph:
         plan = state.get("build_plan")
         if plan and "visual_downgraded_unavailable" in plan.user_constraints_applied:
             return self._image_generation_unavailable_reason(state.get("directives"))
+        if reason and any(event.error == reason for event in state.get("trace", [])):
+            # The text of an exception goes to the log only: a provider's error can quote its key.
+            return "a step failed, the log has the details"
         if reason:
             return reason
         return "text fallback"

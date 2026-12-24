@@ -166,6 +166,20 @@ def test_application_config_direct_env_reads_are_secrets_or_deployment_knobs():
     assert direct_env_keys == allowed
 
 
+def test_gemini_key_is_used_without_stray_spaces():
+    root = str(Path(__file__).resolve().parents[2])
+    env = {**os.environ, "PYTHON_DOTENV_DISABLED": "1", "PYTHONPATH": os.pathsep.join([root, os.environ.get("PYTHONPATH", "")])}
+    env.update({"GEMINI_API_KEY": " key\n"})
+    script = (
+        "from config import Config; print(repr(Config.GEMINI_API_KEY))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True, check=False
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "'key'"
+
+
 def _pytest_mark_names(node):
     if isinstance(node, ast.Attribute):
         value = node.value

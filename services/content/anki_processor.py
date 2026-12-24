@@ -306,6 +306,8 @@ class AnkiProcessor(IContentProcessor):
             return
         from ai_workflow_engine import format_trace_events
 
+        # The text of an error stays in the log: a provider's error can quote its key.
+        events = [e.model_copy(update={"error": "failed, see the log"}) if e.error else e for e in events]
         try:
             text = format_trace_events(
                 events,

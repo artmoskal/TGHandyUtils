@@ -211,7 +211,7 @@ class Config(IConfig):
     # Optional OpenAI-compatible base URL (e.g. ollama at http://host:11434/v1) for local/offline
     # testing. When set, create_chat_llm points the chat client here and skips the OpenAI key/cache.
     LLM_BASE_URL: str = os.getenv('LLM_BASE_URL', '')
-    GEMINI_API_KEY: str = os.getenv('GEMINI_API_KEY', '')
+    GEMINI_API_KEY: str = os.getenv('GEMINI_API_KEY', '').strip()
     # Optional OpenAI prompt-cache routing hint. Prompt layout remains provider-neutral; this only
     # improves cache affinity for OpenAI-backed chat calls.
     OPENAI_PROMPT_CACHE_KEY_PREFIX: str = os.getenv(
