@@ -64,6 +64,11 @@ WORKFLOW_OVERRIDE_MAP = {
     "MAX_IMAGE_CALLS_PER_RUN": ("settings", "workflow_max_image_calls_per_run"),
     "MAX_VOICE_CALLS_PER_RUN": ("settings", "workflow_max_voice_calls_per_run"),
     "MAX_ESTIMATED_USD_PER_RUN": ("settings", "workflow_max_estimated_usd_per_run"),
+    "DEBUG_TRACE_ENABLED": ("settings", "workflow_debug_trace_enabled"),
+    "CLAUDE_P_TIMEOUT_SECONDS": ("settings", "anki_claude_p_timeout_seconds"),
+    "CODEX_TIMEOUT_SECONDS": ("settings", "anki_codex_timeout_seconds"),
+    "CHATGPT_BROWSER_TIMEOUT_SECONDS": ("settings", "anki_chatgpt_browser_timeout_seconds"),
+    "CHATGPT_BROWSER_RATE_WAIT_MAX_SECONDS": ("settings", "anki_chatgpt_browser_rate_wait_max_seconds"),
     "DATABASE_TIMEOUT": ("settings", "database_timeout"),
     "DEFAULT_TASK_PLATFORM": ("settings", "default_task_platform"),
     "SCHEDULER_INTERVAL": ("settings", "scheduler_interval"),
@@ -86,6 +91,14 @@ def _load_workflow_bundle() -> WorkflowConfigBundle:
 
 
 WORKFLOW_CONFIG = _load_workflow_bundle()
+
+# Read directly from the environment below, so the loader does not know them.
+_DIRECT_ENV_NAMES = ("ANKI_OBSERVATION_CAPTURE", "ANKI_OBSERVATION_DIR", "ANKI_OBSERVATION_HISTORY_LIMIT")
+
+
+def config_warnings() -> List[str]:
+    """Settings that have no effect, to be logged at start."""
+    return [w for w in WORKFLOW_CONFIG.warnings if not w.endswith(_DIRECT_ENV_NAMES)]
 
 
 def _setting(name: str, default: Any = None) -> Any:
@@ -321,7 +334,7 @@ class Config(IConfig):
     WORKFLOW_SHOW_USAGE_IN_REPLY: bool = _bool_setting('workflow_show_usage_in_reply', True)
     # When true, send a separate debug message with the engine trace (key flow, decisions, LLM
     # outputs, timings, cost) after delivery. Configurable via WORKFLOW_DEBUG_TRACE_ENABLED.
-    WORKFLOW_DEBUG_TRACE_ENABLED: bool = _bool_setting('workflow_debug_trace_enabled', True)
+    WORKFLOW_DEBUG_TRACE_ENABLED: bool = _bool_setting('workflow_debug_trace_enabled', False)
     WORKFLOW_MAX_TEXT_CALLS_PER_RUN: int = _int_setting('workflow_max_text_calls_per_run', 16)
     WORKFLOW_MAX_IMAGE_CALLS_PER_RUN: int = _int_setting('workflow_max_image_calls_per_run', 1)
     # 0 disables USD budget enforcement. Token/image-call caps still apply.

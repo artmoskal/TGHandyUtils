@@ -42,6 +42,9 @@ if not ensure_database_ready(config.DATABASE_PATH):
 logger.info("Database ready and schema verified")
 
 # Log configuration
+from config import config_warnings
+for warning in config_warnings():
+    logger.warning(f"Configuration: {warning}")
 config = services.get_config()
 logger.info(f"Using default task platform: {config.DEFAULT_TASK_PLATFORM}")
 logger.info(f"Scheduler interval: {config.SCHEDULER_INTERVAL} seconds")

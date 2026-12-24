@@ -68,6 +68,33 @@ def test_application_config_reads_non_secret_defaults_from_yaml():
     assert data["max_text_calls"] == 16
 
 
+def test_documented_switches_work_and_ignored_names_are_reported():
+    names = ("CLAUDE_P", "CODEX", "CHATGPT_BROWSER")
+    script = (
+        "import json; from config import Config, config_warnings; "
+        "print(json.dumps([Config.WORKFLOW_DEBUG_TRACE_ENABLED, Config.ANKI_CLAUDE_P_TIMEOUT_SECONDS, "
+        "Config.ANKI_CODEX_TIMEOUT_SECONDS, Config.ANKI_CHATGPT_BROWSER_TIMEOUT_SECONDS, "
+        "Config.ANKI_CHATGPT_BROWSER_RATE_WAIT_MAX_SECONDS, config_warnings()]))"
+    )
+
+    def probe(**extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("ANKI_", "WORKFLOW_"))}
+        root = str(Path(__file__).resolve().parents[2])
+        env.update(PYTHON_DOTENV_DISABLED="1", PYTHONPATH=os.pathsep.join([root, env.get("PYTHONPATH", "")]), **extra)
+        result = subprocess.run([sys.executable, "-c", script], cwd=root, env=env, capture_output=True, text=True)
+        assert result.returncode == 0, result.stderr
+        return json.loads(result.stdout)
+
+    assert probe() == [False, 240, 240, 340, 1200, []]
+    assert probe(
+        WORKFLOW_DEBUG_TRACE_ENABLED="true",
+        ANKI_CHATGPT_BROWSER_RATE_WAIT_MAX_SECONDS="9",
+        ANKI_OBSERVATION_DIR="elsewhere",
+        ANKI_NO_SUCH_SETTING="1",
+        **{f"ANKI_{name}_TIMEOUT_SECONDS": "7" for name in names},
+    ) == [True, 7, 7, 7, 9, ["Unsupported env override ignored: ANKI_NO_SUCH_SETTING"]]
+
+
 def test_application_config_accepts_product_transition_and_generic_overrides():
     data = _run_config_probe(
         {
