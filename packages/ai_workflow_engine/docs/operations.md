@@ -427,11 +427,13 @@ distributed lease service. Wait registration/snapshot/definition/receipt and cla
 commit atomically under one file lock. Native progress writes use that **same** lock to validate
 the current claim/version before appending a cursor. Lease expiry permits atomic reclaim; it is
 not an extra execution timeout. Once reclaimed, the old version cannot write.
+
 One delivery owns its wait for 300 seconds and the lease is not renewed. If a continuation can work
 longer, pass `with_wait_coordinator(coordinator, clock=clock, lease_seconds=...)` with more than its
 longest run. Otherwise `stalled()` lists a run that is still working, and redelivering it does the
-work twice (with a fenced store most second runs are refused). A crashed run waits that long too. Do not wire an unfenced raw store
-beside it for durable recovery. Other stores remain available through the existing ports, but
+work twice (with a fenced store most second runs are refused). A crashed run waits that long too.
+
+Do not wire an unfenced raw store beside it for durable recovery. Other stores remain available through the existing ports, but
 must supply equivalent claim-transaction fencing; separate process-local locks are not sufficient.
 
 The JSON coordinator rewrites compact wait-control metadata; registered bodies and committed
