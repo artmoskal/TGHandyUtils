@@ -7182,3 +7182,76 @@ async def test_an_ordinary_time_out_can_be_continued_and_the_step_gets_its_own_i
     assert continued.kind == "executed", continued
     assert continued.run_result.status == "completed", continued.run_result.error
     assert case.received[before:] == [expected]
+
+
+@pytest.mark.asyncio
+async def test_g1_adopts_a_child_whose_attempt_limit_was_raised(tmp_path, monkeypatch):
+    import shutil
+
+    root = tmp_path / "store"
+    shutil.copytree(_G1_FIXTURES / "legacy_fbfab1e_time_recovery" / "store", root)
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8, state_tail=_G1_TAIL)
+    request = dict(goal=case.goal, amendment=case.amendment)
+    child = next(record for record in await case.build().wait_coordinator.stalled(_clock(root))
+                 if record.time_recovery is not None)
+    amended = await case.build().amend_wait_recovery_policy(
+        case.amendment, workflow_id="time-exhausted", amendment=dict(
+            command_id="raise", expected_version=child.version, reason="raise the limit",
+            expected_max_resume_attempts=child.policy.max_resume_attempts, new_max_resume_attempts=9))
+
+    source = await case.build().saved_run_adoption_source("time-exhausted", case.payload, **request)
+    pair = dict(source_revision=source.source_revision, source_digest=source.source_digest)
+    receipt = await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair)
+    assert await case.build().adopt_saved_run("time-exhausted", case.payload, **request, **pair) == receipt
+
+    successor = await case.build().wait_coordinator.get(receipt.target.wait_id)
+    assert successor.policy.max_resume_attempts == 9
+    assert successor.recovery_policy_changes == amended.recovery_policy_changes
+    done = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+
+
+@pytest.mark.asyncio
+async def test_g1_adopted_run_is_recorded_as_the_next_segment(tmp_path, monkeypatch):
+    """Observation on: the child died in segment 2, so the adopted run is another attempt of segment 2."""
+    import shutil
+
+    from ai_workflow_engine.observation_bundle import ObservationSegment, open_observation_run_bundle
+    from ai_workflow_engine.segment_lifecycle import attempt_segment_id, commit_attempt
+    from ai_workflow_viewer import FileEventSource
+
+    root = tmp_path / "store"
+    shutil.copytree(_G1_FIXTURES / "legacy_fbfab1e_time_recovery" / "store", root)
+    # The fixture ran without observation: give the child and its last row the numbers it would have had.
+    rows = (root / "progress.jsonl").read_text().splitlines()
+    head = json.loads(rows[-1])
+    head["data"]["machine"]["segment_index"] = 2
+    head["metadata"]["content_sha256"] = CompiledProgressJournal._digest(head["data"])
+    (root / "progress.jsonl").write_text("\n".join([*rows[:-1], json.dumps(head)]) + "\n")
+    control = json.loads((root / "coordinator.json").read_text())
+    child = next(record for record in control["records"].values() if record.get("time_recovery"))
+    child["origin_segment_index"] = 1
+    (root / "coordinator.json").write_text(json.dumps(control))
+
+    case = await _time_exhausted_case(root, monkeypatch, prepared=False, state_bytes=8, state_tail=_G1_TAIL,
+                                      observation=True)
+    request = dict(goal=case.goal, amendment=case.amendment)
+    engine = case.build()
+    definition, bundles = engine.workflows["time-exhausted"], root / "observation"
+    run_id = child["run_id"]
+    open_observation_run_bundle(bundles, run_id).finalize(definition, status="requires_user_input")
+    first = attempt_segment_id(run_id, 1, 1)
+    open_observation_run_bundle(bundles, run_id, segment=ObservationSegment(
+        segment_id=first, segment_index=1, kind="resume", attempt=1,
+        definition_digest=definition.definition_digest())).finalize(definition, status="failed")
+    assert commit_attempt(bundles, run_id, first)
+
+    source = await engine.saved_run_adoption_source("time-exhausted", case.payload, **request)
+    await engine.adopt_saved_run("time-exhausted", case.payload, **request,
+                                 source_revision=source.source_revision, source_digest=source.source_digest)
+    done = await case.build().continue_time_exhausted("time-exhausted", case.payload, **request)
+
+    assert done.run_result.status == "completed" and done.terminal_observation == "recorded", done
+    group = FileEventSource(bundles).read_group(run_id)
+    assert [segment.segment_index for segment in group.segments] == [0, 1, 2]
+    assert group.segments[-1].data.meta.status == "completed"

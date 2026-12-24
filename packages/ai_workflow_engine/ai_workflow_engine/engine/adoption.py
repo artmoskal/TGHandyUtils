@@ -658,6 +658,8 @@ async def adopt_saved_run(engine: Any, workflow_id: str, payload: Any, *, goal: 
     values = RunValues(store, run_id, durable=True)
     converted = await convert_head(head, definition=definition, values=values, get=get, durable_wait_id=successor_id)
     snapshot, progress, position, fresh_link = reentry(journal, head, child.time_recovery, converted)
+    # The successor's delivery is another attempt of the segment the lost child was writing.
+    snapshot = snapshot.model_copy(update={"segment_index": child.origin_segment_index})
     adoption_command = AdoptionCommand(source=AdoptionCommandSource(
         workflow_id=workflow_id, run_id=run_id, amendment=command, wait_id=child.wait_id,
         registration_id=resolved["child_receipt"].registration_id, wait_version=child.version,
@@ -766,7 +768,9 @@ def _successor(child: Any, successor_id: str, engine: Any) -> Any:
     node, definition, segment, correlation) as an ORDINARY pending registration (P2 B2 table)."""
 
     return child.model_copy(update={
-        "wait_id": successor_id, "status": "pending", "version": 1, "resolution_kind": None,
+        "wait_id": successor_id, "status": "pending", "resolution_kind": None,
+        # Policy changes name the versions they followed, so such a child keeps its own.
+        "version": child.version if child.recovery_policy_changes else 1,
         "created_at": engine.executor.wait_runtime.now(), "registration_attempt_id": "adopt-" + child.wait_id,
         "time_recovery": None, "failure_kind": None, "failure_detail": None,
     })
