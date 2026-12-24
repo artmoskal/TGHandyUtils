@@ -89,6 +89,15 @@ def test_get_oauth_code(mock_db_manager):
     assert conn.execute.call_count == 2  # SELECT + DELETE
     conn.commit.assert_called_once()
 
+def test_google_login_link_needs_nothing_the_last_step_does_not_have():
+    from services.google_oauth_service import GoogleOAuthService
+
+    state_manager = Mock(create_pending_request=Mock(return_value="123_abcd1234"))
+    url = GoogleOAuthService("id", "secret", state_manager).get_authorization_url(123)
+
+    assert "state=123_abcd1234" in url
+    assert "code_challenge" not in url
+
 def test_get_oauth_code_not_found(mock_db_manager):
     """Test retrieving OAuth code when none exists."""
     manager = OAuthStateManager(mock_db_manager)

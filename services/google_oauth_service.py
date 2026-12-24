@@ -40,7 +40,9 @@ class GoogleOAuthService:
         flow = Flow.from_client_config(
             self.client_secrets_config,
             scopes=self.scopes,
-            state=state
+            state=state,
+            # The code is exchanged by another Flow object, which would not know the verifier.
+            autogenerate_code_verifier=False
         )
         
         flow.redirect_uri = 'urn:ietf:wg:oauth:2.0:oob'
