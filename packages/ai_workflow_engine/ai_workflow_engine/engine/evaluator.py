@@ -100,6 +100,14 @@ class EvaluationController:
                 fallback_payload = self._payload_with_criticism(payload, decision.criticism)
                 fallback = await self.runtime.invoke(target, fallback_payload, context)
                 history.append(fallback)
+                if fallback.status != "accepted":
+                    return WorkflowLoopResult(
+                        status="failed",
+                        output=fallback.output,
+                        decisions=decisions,
+                        capability_results=history,
+                        error=fallback.error or f"fallback '{target}' returned status '{fallback.status}'",
+                    )
                 return WorkflowLoopResult(status="completed", output=fallback.output, decisions=decisions, capability_results=history)
             if decision.action == "retry_capability":
                 target = decision.target_capability or current_name

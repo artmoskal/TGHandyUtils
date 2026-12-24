@@ -241,8 +241,11 @@ async def _apply_eval(
         # "Node-Context Binding Tiers".
         fb = await services.runtime.invoke(target, _with_criticism(
             services.compose_selected(state, node, passthrough, definition=definition), decision.criticism), context)
-        if fb.status == "failed":
-            return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": fb.error or "fallback failed"}
+        if fb.status != "accepted":
+            return {
+                "route": "halt", "status": "failed", "output_ref": passthrough,
+                "error": fb.error or f"fallback '{target}' returned status '{fb.status}'",
+            }
         return {
             "route": "accept",
             "status": "accepted",

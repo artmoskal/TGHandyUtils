@@ -1308,3 +1308,48 @@ def test_s1_admission_byte_checks_each_models_persisted_projection(shape):
     else:
         with pytest.raises(ValueAdmissionError, match="raw bytes"):
             owner.publish(models[shape](), node="custom", slot="output")
+
+
+# ---------------------------------------------------------------- evaluator routes and fallbacks
+
+def _gate_engine(decision, on_reject=None, fallback=None, **capabilities):
+    builder = WorkflowEngineBuilder().register_capability("draft", lambda _c, _p: {"v": 1}, kind="deterministic")
+    builder.register_capability("gate", lambda _c, _p: decision, kind="deterministic")
+    for name, handler in capabilities.items():
+        builder.register_capability(name, handler, kind="deterministic")
+    return builder.register_workflow(
+        WorkflowBuilder("gated").step("first", capability="draft").step("draft")
+        .evaluate("gate", on_reject=on_reject, fallback=fallback).build()
+    ).build()
+
+
+@pytest.mark.parametrize("status", ["rejected", "partial"])
+async def test_a_fallback_that_was_not_accepted_fails_the_run(status):
+    engine = _gate_engine(
+        CapabilityResult(status="rejected", error="bad"), fallback="spare",
+        spare=lambda _c, _p: CapabilityResult(status=status),
+    )
+    result = await engine.run("gated", {})
+    assert result.status == "failed"
+    assert result.node("gate").status == "failed"
+
+
+async def test_the_evaluation_controller_does_not_complete_on_a_refused_fallback():
+    from ai_workflow_engine.engine.evaluator import EvaluationController
+    from ai_workflow_engine.models import (
+        CapabilityContext, EvaluationDecision, WorkflowGoal, WorkflowRunContext,
+    )
+
+    registry = CapabilityRegistry()
+    registry.register(CapabilitySpec(name="work", kind="deterministic"), lambda _c, _p: {"v": 1})
+    registry.register(
+        CapabilitySpec(name="spare", kind="deterministic"),
+        lambda _c, _p: CapabilityResult(status="rejected", error="denied"),
+    )
+    evaluator = SimpleNamespace(evaluate=lambda *_a: EvaluationDecision(action="fallback", target_capability="spare"))
+    context = CapabilityContext(
+        goal=WorkflowGoal(workflow_type="t", objective="x"),
+        run_context=WorkflowRunContext(workflow_id="w", workflow_type="t"),
+    )
+    result = await EvaluationController(CapabilityRuntime(registry), evaluator).run("work", {}, context)
+    assert (result.status, result.error) == ("failed", "denied")
