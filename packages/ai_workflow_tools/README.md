@@ -206,7 +206,8 @@ To check an answer yourself and ask once more with the reasons, put `.evaluate("
 on_reject=Retry(1))` after the step and read `context.metadata["criticism"]` when you build the prompt.
 `StructuredLLMNode` does not fit here: its console client has no tools and no lock.
 `tests/test_analyzer_shape.py` shows this with four questions side by side, and how to continue after a
-failure without asking the finished questions again.
+failure without asking the finished questions again. Mark accepted answers in a step after the
+check, as it does: a fan-out's list can still hold an answer that stayed wrong after the repair try.
 
 ## Console Quickstart
 

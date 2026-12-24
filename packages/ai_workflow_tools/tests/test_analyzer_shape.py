@@ -48,6 +48,7 @@ class _Claude:
         self.running = self.most = 0
         self.broken: set[int] = set()
         self.wrong_once: set[int] = set()
+        self.always_wrong: set[int] = set()
 
     async def __call__(self, context, request):
         pick = json.loads(request.stdin_data.splitlines()[0])["pick"]
@@ -61,7 +62,7 @@ class _Claude:
                 raise RuntimeError("the process could not start")
         finally:
             self.running -= 1
-        amount = -1 if pick in self.wrong_once else pick * 10
+        amount = -1 if pick in self.wrong_once | self.always_wrong else pick * 10
         self.wrong_once.discard(pick)
         events = [
             {"type": "system", "subtype": "init", "tools": ["WebSearch", "StructuredOutput"], "mcp_servers": [],
@@ -101,6 +102,9 @@ def _engine(folder, claude: _Claude):
         return CapabilityResult(status="rejected", error=reason, metadata={
             "criticism": CriticismEnvelope(observed=reason, expected="an amount from the search results")})
 
+    async def approved(context, answer):
+        return {**answer, "checked": True}
+
     async def accept(context, row):
         return "accept" if row["result"]["status"] == "accepted" else "interrupt"
 
@@ -108,7 +112,9 @@ def _engine(folder, claude: _Claude):
         return {"picks": PICKS}
 
     async def route(context, rows):
-        return BranchDecision(label="ready" if len(rows) == len(PICKS) else "pending")
+        # A refused answer can still be in the list, so counting the rows is not enough.
+        ready = len(rows) == len(PICKS) and all(row.get("checked") for row in rows)
+        return BranchDecision(label="ready" if ready else "pending")
 
     async def pause(context, payload):
         return Reply(status="answered" if context.metadata.get("resume_event") else "pending")
@@ -122,11 +128,12 @@ def _engine(folder, claude: _Claude):
     coordinator = FileWaitCoordinator(folder, clock=now)
     builder = (WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=now)
                .with_checkpoint_store(coordinator.checkpoint_store(JsonlCheckpointStore(folder / "progress.jsonl"))))
-    for name, handler in {"ask": ask, "check": check, "accept": accept, "offers": offers, "route": route,
+    for name, handler in {"ask": ask, "check": check, "approved": approved, "accept": accept, "offers": offers, "route": route,
                           "pause": pause, "again": again, "report": report}.items():
         builder.register_capability_spec(
             CapabilitySpec(name=name, kind="agent" if name == "ask" else "deterministic"), handler)
-    builder.register_workflow(WorkflowBuilder("verdict").step("ask").evaluate("check", on_reject=Retry(1)).build())
+    builder.register_workflow(
+        WorkflowBuilder("verdict").step("ask").evaluate("check", on_reject=Retry(1)).step("approved").build())
     flow = (WorkflowBuilder("analyze").step("offers")
             .fanout("verdicts", capability="verdict", item_gate="accept", items_key="offers.picks", max_parallel=4)
             .branch("route", {"ready": "report", "pending": "pause"}, decider="route")
@@ -162,6 +169,13 @@ async def test_a_rejected_answer_is_asked_once_more_with_the_reasons(tmp_path, c
     assert claude.asked == Counter({0: 1, 1: 1, 2: 2, 3: 1, 4: 1, 5: 1})
     repairs = [r.stdin_data for r in claude.requests if "rejected" in r.stdin_data]
     assert len(repairs) == 1 and "the amount is not in the search results" in repairs[0]
+
+
+async def test_an_answer_that_stays_wrong_is_asked_twice_and_not_accepted(tmp_path, claude):
+    claude.always_wrong = {2}
+    result = await _engine(tmp_path, claude).run("analyze", {})
+    assert result.status == "requires_user_input", result
+    assert claude.asked[2] == 2
 
 
 async def test_after_a_failure_only_the_unfinished_questions_are_asked_again(tmp_path, claude):
