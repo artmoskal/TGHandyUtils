@@ -6818,3 +6818,61 @@ async def test_progress_without_a_claim_is_refused_while_a_wait_is_open(tmp_path
     foreign = head.model_copy(update={"data": {**head.data, "delivery": {}}})
     with pytest.raises(NativeProgressError, match="requires its native claim"):
         engine.checkpoint_store.save(foreign)
+
+
+@pytest.mark.parametrize("differs", ["elapsed", "usage"])
+async def test_a_crash_between_two_waits_is_repaired_by_redelivery(differs):
+    """No checkpoint store: the second wait is registered, then the process dies before the first is closed."""
+
+    from datetime import timedelta
+
+    from ai_workflow_engine import InMemoryWaitCoordinator, WorkflowEngineBuilder
+    from ai_workflow_engine.models import RuntimeLimits, WorkflowProfile, WorkflowUsageEvent
+    from ai_workflow_engine.usage_events import record_usage_event
+
+    now = [_clock()()]
+
+    class DiesOnce(InMemoryWaitCoordinator):
+        died = False
+
+        async def complete(self, *args, **kwargs):
+            if not self.died:
+                self.died = True
+                raise RuntimeError("process died")
+            return await super().complete(*args, **kwargs)
+
+    async def ask(context, payload):
+        return _ask(context, payload)
+
+    async def work(context, payload):
+        if differs == "usage":
+            record_usage_event(WorkflowUsageEvent(node="work", operation="chat", total_tokens=1))
+        return payload
+
+    coordinator = DiesOnce(clock=lambda: now[0])
+    builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: now[0])
+    if differs == "elapsed":
+        builder.with_profile(WorkflowProfile(workflow_type="chained", limits=RuntimeLimits(timeout_s=600)))
+    for name in ("first", "second"):
+        builder.register_capability(name, ask, kind="deterministic")
+    builder.register_capability("work", work, kind="deterministic")
+    builder.register_capability("expired", work, kind="deterministic")
+    policy = DurableWaitPolicy(timeout_s=6000)
+    builder.register_workflow(
+        WorkflowBuilder("chained").wait("first", wait_policy=policy, timeout_to="expired").step("work")
+        .wait("second", wait_policy=policy, timeout_to="expired").step("expired").build())
+    engine = builder.build()
+    first = await engine.run("chained", {})
+    assert first.status == "requires_user_input", first
+    event = WaitEvent(kind="signal", event_id="go", payload="a")
+    with pytest.raises(RuntimeError, match="process died"):
+        await engine.deliver_wait_event(first.wait_handle, event)
+    now[0] += timedelta(seconds=301)
+
+    again = await engine.deliver_wait_event(first.wait_handle, event)
+
+    assert again.kind == "executed" and again.run_result.status == "requires_user_input", again.run_result.error or again
+    done = await engine.deliver_wait_event(
+        again.run_result.wait_handle, WaitEvent(kind="signal", event_id="next", payload="b"))
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    assert (await coordinator.health()).pending == 0

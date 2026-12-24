@@ -11,6 +11,7 @@ timer, or poll. This is not a second runtime; it never executes a machine itself
 from __future__ import annotations
 
 import asyncio
+import json
 import uuid
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
@@ -125,6 +126,23 @@ class WaitRegistrationOutcome(BaseModel):
     deadline_at: AwareDatetime
     adapter_id: Optional[str] = None
     registration_id: Optional[str] = None
+
+
+DEFAULT_CLAIM_LEASE_S = 300.0
+
+
+def _machine_position(snapshot_json: str) -> Any:
+    """What a saved machine IS: everything but the time and usage spent reaching it.
+
+    Two attempts at the same position never agree on those two, so a repeated registration
+    is recognized by the rest.
+    """
+
+    wire = json.loads(snapshot_json)
+    machine = wire["snapshot"] if "snapshot" in wire else wire  # portable or compact form
+    machine.pop("active_elapsed_s", None)
+    machine.pop("usage", None)
+    return wire
 
 
 class DurableWaitRuntime:
@@ -599,6 +617,10 @@ class DurableWaitRuntime:
             stored_snapshot = await self.coordinator.load_snapshot(wait_id)
             stored_definition = await self.coordinator.load_definition(wait_id)
             from ai_workflow_engine.waits import _stored_model_data
+            if (stored_snapshot and stored_snapshot != request.snapshot_json
+                    and _machine_position(stored_snapshot) == _machine_position(request.snapshot_json)):
+                # The same position reached again after a crash: keep the first registration.
+                request = request.model_copy(update={"snapshot_json": stored_snapshot})
 
             existing = WaitRecord.model_validate(_stored_model_data(existing))
             declared_policy = existing.policy
