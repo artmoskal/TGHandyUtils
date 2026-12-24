@@ -4,16 +4,29 @@ import pytest
 from datetime import datetime, timedelta
 
 from composition.container import container
+from database.connection import DatabaseManager
+from database.migrations import ensure_database_ready
 from models.user import User
 from models.auth_request import AuthRequest
+
+
+# No outside calls: runs in the everyday tier.
+pytestmark = pytest.mark.unit
 
 
 class TestUsernameDiscovery:
     """Test username discovery functionality end-to-end."""
     
     @pytest.fixture
-    def setup_test_data(self):
-        """Setup test data in database."""
+    def setup_test_data(self, tmp_path):
+        """Setup test data in a database of its own, never in the app's data/db."""
+        path = str(tmp_path / "users.db")
+        assert ensure_database_ready(path)
+        with container.database_manager.override(DatabaseManager(path)):
+            yield self._insert_users()
+
+    @staticmethod
+    def _insert_users():
         # Get services from container
         user_repo = container.user_repository()
         user_service = container.user_service()

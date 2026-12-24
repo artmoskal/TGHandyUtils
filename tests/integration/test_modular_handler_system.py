@@ -9,6 +9,10 @@ import os
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 
+# No outside calls: runs in the everyday tier.
+pytestmark = pytest.mark.unit
+
+
 class TestModularHandlerIntegration:
     """Test modular handler system integration."""
     

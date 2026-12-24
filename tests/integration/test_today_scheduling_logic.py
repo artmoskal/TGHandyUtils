@@ -17,7 +17,14 @@ class TestTodaySchedulingLogic:
         if not config.OPENAI_API_KEY or config.OPENAI_API_KEY == "test_key_not_used":
             pytest.skip("OpenAI API key not configured")
         return ParsingService(config)
+
+    @pytest.fixture
+    def offline_parsing_service(self, monkeypatch):
+        """For tests that never call the model, so they must not skip without a key."""
+        monkeypatch.setattr(Config, "OPENAI_API_KEY", "unused-offline")
+        return ParsingService(Config())
     
+    @pytest.mark.integration
     def test_today_future_times_real_time(self, parsing_service):
         """
         Test 'today X' where X is in the future from current time.
@@ -62,6 +69,7 @@ class TestTodaySchedulingLogic:
             assert abs(due_time.hour - expected_utc_hour) <= 1, \
                 f"Expected around hour {expected_utc_hour} UTC, got {due_time.hour}"
     
+    @pytest.mark.integration
     def test_today_past_times_real_time(self, parsing_service):
         """
         Test 'today X' where X is in the past from current time.
@@ -100,6 +108,7 @@ class TestTodaySchedulingLogic:
         # Should be tomorrow (more than 12 hours away typically)
         assert time_diff_hours > 12, "Should be scheduled for tomorrow (past time today)"
     
+    @pytest.mark.integration
     def test_explicit_today_morning_times(self, parsing_service):
         """
         Test explicit morning times with 'today'.
@@ -159,9 +168,10 @@ class TestTodaySchedulingLogic:
                 else:
                     print(f"  ✅ Scheduled for: {due_time.date()}")
     
-    def test_prompt_template_contains_midnight_rule(self, parsing_service):
+    @pytest.mark.unit
+    def test_prompt_template_contains_midnight_rule(self, offline_parsing_service):
         """Verify the prompt template has time handling rules."""
-        prompt_template = parsing_service.prompt_template.template
+        prompt_template = offline_parsing_service.prompt_template.template
         
         # Check for critical time handling features that actually exist
         # Note: "PARSING RULES" was removed from the prompt template
@@ -169,7 +179,7 @@ class TestTodaySchedulingLogic:
             "Prompt should mention local time handling"
         assert "Current Time:" in prompt_template or "current_local_time" in prompt_template, \
             "Prompt should reference current time"
-        assert "is_late_night" in parsing_service.prompt_template.input_variables, \
+        assert "is_late_night" in offline_parsing_service.prompt_template.input_variables, \
             "Prompt should have late night handling"
         
         print("✅ Prompt template contains time handling features")

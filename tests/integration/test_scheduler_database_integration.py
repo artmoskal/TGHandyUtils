@@ -16,6 +16,10 @@ from scheduler import _check_and_process_due_tasks, _process_task_reminder, _sen
 from composition.container import ApplicationContainer
 
 
+# No outside calls: runs in the everyday tier.
+pytestmark = pytest.mark.unit
+
+
 class TestSchedulerDatabaseIntegration:
     """Test scheduler with real database to catch schema mismatches."""
     

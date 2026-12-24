@@ -158,9 +158,35 @@ def _pytest_mark_names(node):
     return set()
 
 
-def test_test_files_do_not_mix_unit_and_integration_markers():
-    """A test item selected by both tiers makes wrapper results untrustworthy."""
+def _tests_with_marks(source: str) -> list[tuple[str, set[str]]]:
+    """Every test in a module, inside classes too, with all the marks that apply to it."""
 
+    found: list[tuple[str, set[str]]] = []
+
+    def visit(body, inherited: set[str], prefix: str) -> None:
+        marks = set(inherited)
+        for node in body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets
+            ):
+                marks.update(_pytest_mark_names(node.value))
+        for node in body:
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            own = set(marks)
+            for decorator in node.decorator_list:
+                own.update(_pytest_mark_names(decorator))
+            if isinstance(node, ast.ClassDef):
+                if node.name.startswith("Test"):
+                    visit(node.body, own, f"{prefix}{node.name}::")
+            elif node.name.startswith("test_"):
+                found.append((f"{prefix}{node.name}", own))
+
+    visit(ast.parse(source).body, set(), "")
+    return found
+
+
+def _all_tests_with_marks() -> list[tuple[str, set[str]]]:
     repo_root = Path(__file__).resolve().parents[2]
     roots = [
         repo_root / "tests",
@@ -168,24 +194,46 @@ def test_test_files_do_not_mix_unit_and_integration_markers():
         repo_root / "packages" / "ai_workflow_tools" / "tests",
         repo_root / "packages" / "ai_workflow_viewer" / "tests",
     ]
-    offenders = []
-    for root in roots:
-        for path in sorted(root.rglob("test_*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            module_marks = set()
-            for node in tree.body:
-                if not isinstance(node, ast.Assign):
-                    continue
-                if any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets):
-                    module_marks.update(_pytest_mark_names(node.value))
-            for node in tree.body:
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                marks = set(module_marks)
-                for decorator in node.decorator_list:
-                    marks.update(_pytest_mark_names(decorator))
-                if {"unit", "integration"} <= marks:
-                    offenders.append(f"{path.relative_to(repo_root)}::{node.name}")
+    return [
+        (f"{path.relative_to(repo_root)}::{name}", marks)
+        for root in roots
+        for path in sorted(root.rglob("test_*.py"))
+        for name, marks in _tests_with_marks(path.read_text(encoding="utf-8"))
+    ]
+
+
+def test_tier_guards_see_tests_inside_classes():
+    source = """
+import pytest
+
+class TestPlain:
+    def test_unmarked(self): ...
+
+    @pytest.mark.unit
+    def test_marked(self): ...
+
+@pytest.mark.integration
+class TestDecorated:
+    def test_inherits(self): ...
+
+class TestAssigned:
+    pytestmark = pytest.mark.unit
+
+    @pytest.mark.integration
+    def test_both(self): ...
+"""
+    assert _tests_with_marks(source) == [
+        ("TestPlain::test_unmarked", set()),
+        ("TestPlain::test_marked", {"unit"}),
+        ("TestDecorated::test_inherits", {"integration"}),
+        ("TestAssigned::test_both", {"unit", "integration"}),
+    ]
+
+
+def test_test_files_do_not_mix_unit_and_integration_markers():
+    """A test item selected by both tiers makes wrapper results untrustworthy."""
+
+    offenders = [name for name, marks in _all_tests_with_marks() if {"unit", "integration"} <= marks]
 
     assert not offenders, "tests marked as both unit and integration:\n" + "\n".join(offenders)
 
@@ -194,34 +242,8 @@ def test_every_test_carries_a_tier_marker():
     """The OTHER half of the marker hazard (bit us 2026-07-03): a test with NO tier
     marker is silently deselected from BOTH tiers and never runs anywhere."""
 
-    repo_root = Path(__file__).resolve().parents[2]
-    roots = [
-        repo_root / "tests",
-        repo_root / "packages" / "ai_workflow_engine" / "tests",
-        repo_root / "packages" / "ai_workflow_tools" / "tests",
-        repo_root / "packages" / "ai_workflow_viewer" / "tests",
-    ]
     tier_marks = {"unit", "integration", "api"}
-    offenders = []
-    for root in roots:
-        for path in sorted(root.rglob("test_*.py")):
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            module_marks = set()
-            for node in tree.body:
-                if not isinstance(node, ast.Assign):
-                    continue
-                if any(isinstance(target, ast.Name) and target.id == "pytestmark" for target in node.targets):
-                    module_marks.update(_pytest_mark_names(node.value))
-            for node in tree.body:
-                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    continue
-                if not node.name.startswith("test_"):
-                    continue
-                marks = set(module_marks)
-                for decorator in node.decorator_list:
-                    marks.update(_pytest_mark_names(decorator))
-                if not (tier_marks & marks):
-                    offenders.append(f"{path.relative_to(repo_root)}::{node.name}")
+    offenders = [name for name, marks in _all_tests_with_marks() if not (tier_marks & marks)]
 
     assert not offenders, (
         "tests with NO tier marker (never selected by any tier):\n" + "\n".join(offenders)

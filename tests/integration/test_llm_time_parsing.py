@@ -23,7 +23,14 @@ class TestLLMTimeParsingEdgeCases:
             pytest.skip("OpenAI API key not configured in .env file")
         return ParsingService(config)
 
-    def test_no_static_pattern_formats_identified(self, parsing_service):
+    @pytest.fixture
+    def offline_parsing_service(self, monkeypatch):
+        """For tests that never call the model, so they must not skip without a key."""
+        monkeypatch.setattr(Config, "OPENAI_API_KEY", "unused-offline")
+        return ParsingService(Config())
+
+    @pytest.mark.unit
+    def test_no_static_pattern_formats_identified(self, offline_parsing_service):
         """Test that edge case formats don't match static patterns."""
         current_local = datetime(2025, 7, 5, 18, 30, 0)
         current_utc = current_local - timedelta(hours=1)
@@ -50,7 +57,7 @@ class TestLLMTimeParsingEdgeCases:
         
         for time_phrase in edge_cases:
             # Verify these don't match static patterns
-            precise_time = parsing_service._calculate_precise_time(
+            precise_time = offline_parsing_service._calculate_precise_time(
                 time_phrase, current_local, current_utc, 1
             )
             assert precise_time is None, f"'{time_phrase}' should not match static patterns but got: {precise_time}"
@@ -234,6 +241,7 @@ class TestLLMTimeParsingEdgeCases:
         assert due_time.tzinfo is not None or due_time.tzinfo == timezone.utc
 
 
+    @pytest.mark.unit
     def test_integration_test_setup_verification(self):
         """Verify that integration tests are properly set up to make real LLM calls."""
         # This test ensures our integration tests are not accidentally mocked
