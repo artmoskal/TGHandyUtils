@@ -153,6 +153,7 @@ def test_application_config_direct_env_reads_are_secrets_or_deployment_knobs():
         "ANKI_OBSERVATION_DIR",
         "OBSERVATION_DIR",
         "LLM_BASE_URL",
+        "LLM_API_KEY",
         # Deployment knob: per-deployment endpoint of the ChatGPT-browser service on the
         # always-on box (Tailscale address). No default — selecting the provider without
         # it fails loudly.

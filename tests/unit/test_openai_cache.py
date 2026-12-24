@@ -30,6 +30,16 @@ def test_openai_prompt_cache_kwargs_disabled_without_prefix():
     assert openai_prompt_cache_kwargs(config, model="gpt-5.4-mini") == {}
 
 
+@pytest.mark.parametrize("own_key, sent", [("", "local-no-key"), ("server-key", "server-key")])
+def test_the_openai_key_is_not_sent_to_another_server(own_key, sent):
+    from services.llm_factory import create_openai_client
+
+    config = SimpleNamespace(OPENAI_API_KEY="real-key", LLM_BASE_URL="http://host:11434/v1", LLM_API_KEY=own_key)
+
+    assert create_chat_llm(config).openai_api_key.get_secret_value() == sent
+    assert create_openai_client(config, api_key="real-key").api_key == sent
+
+
 def test_create_chat_llm_passes_openai_prompt_cache_kwargs(monkeypatch):
     captured = {}
 

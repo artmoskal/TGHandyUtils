@@ -28,6 +28,11 @@ DEFAULT_MODEL = "gpt-5.4-mini"
 _FIXED_TEMPERATURE_PREFIXES = ("gpt-5", "o1", "o3", "o4")
 
 
+def _local_endpoint_key(config: IConfig) -> str:
+    """Key for the LLM_BASE_URL server. The real OpenAI key must never be sent there."""
+    return getattr(config, "LLM_API_KEY", "") or "local-no-key"
+
+
 def create_chat_llm(config: IConfig, model: str = DEFAULT_MODEL, temperature: float = 0.0) -> ChatOpenAI:
     """Build a configured ChatOpenAI client.
 
@@ -40,7 +45,7 @@ def create_chat_llm(config: IConfig, model: str = DEFAULT_MODEL, temperature: fl
         return ChatOpenAI(
             model=model,
             base_url=base_url,
-            openai_api_key=(config.OPENAI_API_KEY or "local-no-key"),
+            openai_api_key=_local_endpoint_key(config),
             temperature=temperature,
         )
 
@@ -65,7 +70,7 @@ def create_openai_client(config: IConfig, api_key: str = "") -> AsyncOpenAI:
     key = api_key or getattr(config, "OPENAI_API_KEY", None)
     base_url = getattr(config, "LLM_BASE_URL", "") or ""
     if base_url:
-        return AsyncOpenAI(api_key=(key or "local-no-key"), base_url=base_url)
+        return AsyncOpenAI(api_key=_local_endpoint_key(config), base_url=base_url)
     if not key:
         raise ValueError("OpenAI API key is required to construct an OpenAI client")
     return AsyncOpenAI(api_key=key)

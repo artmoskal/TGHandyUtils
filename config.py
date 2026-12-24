@@ -206,6 +206,8 @@ class Config(IConfig):
     
     # OpenAI Configuration
     OPENAI_API_KEY: str = os.getenv('OPENAI_API_KEY', '')
+    # Optional key for the LLM_BASE_URL server below, which never gets OPENAI_API_KEY.
+    LLM_API_KEY: str = os.getenv('LLM_API_KEY', '')
     # Optional OpenAI-compatible base URL (e.g. ollama at http://host:11434/v1) for local/offline
     # testing. When set, create_chat_llm points the chat client here and skips the OpenAI key/cache.
     LLM_BASE_URL: str = os.getenv('LLM_BASE_URL', '')
