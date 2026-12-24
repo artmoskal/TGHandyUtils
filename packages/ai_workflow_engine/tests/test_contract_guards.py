@@ -793,7 +793,7 @@ def _run_simple_tier_subprocess() -> list[str]:
         capture_output=True,
         text=True,
         timeout=120,
-        env={"PYTHONPATH": package_parent, "PATH": "/usr/bin:/bin"},
+        env={"PYTHONPATH": package_parent, "PATH": "/usr/bin:/bin", "PYTHONDONTWRITEBYTECODE": "1"},
     )
     assert proc.returncode == 0, f"simple-tier subprocess failed:\n{proc.stderr[-2000:]}"
     return json.loads(proc.stdout.strip().splitlines()[-1])
