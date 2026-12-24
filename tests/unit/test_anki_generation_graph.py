@@ -1876,3 +1876,19 @@ def test_engine_limits_cross_typed_boundary_with_zero_meaning_no_cap():
     budget = budget_from_limits(limits)
     assert budget.max_text_calls == 16
     assert budget.max_estimated_usd is None
+
+
+@pytest.mark.unit
+async def test_card_writers_do_not_run_on_the_event_loop():
+    import threading
+
+    writer_threads = []
+
+    def write_cards(*_args):
+        writer_threads.append(threading.current_thread())
+        return [AnkiCard(question="Q", answer="A")]
+
+    source = build_content_source([("U", "Valve controls fluid flow")], user_id=10, owner_name="U")
+    await AnkiGenerationGraph(Mock(extract_cards=write_cards)).run(source)
+
+    assert writer_threads and threading.current_thread() not in writer_threads

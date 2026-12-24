@@ -5,6 +5,7 @@ card materialization behavior by reusing AnkiCardService.extract_cards(), while 
 image asset decisions, validation, fallback, and tracing explicit.
 """
 
+import asyncio
 import inspect
 import json
 import os
@@ -556,7 +557,10 @@ class AnkiGenerationGraph:
             state = _typed_state(state)
             start = time.monotonic()
             try:
-                update = fn(state)
+                if inspect.iscoroutinefunction(fn):
+                    update = fn(state)
+                else:  # the card writers wait for the model, so they must not run on the event loop
+                    update = await asyncio.to_thread(fn, state)
                 if inspect.isawaitable(update):
                     update = await update
                 update = update or {}
