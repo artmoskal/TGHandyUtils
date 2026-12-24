@@ -249,4 +249,9 @@ class RecipientService:
     
     def delete_all_user_data(self, user_id: int) -> bool:
         """Delete all user data for GDPR compliance."""
+        from services.content.anki_buffer import delete_user_content
+        from services.content.anki_processor import BUFFER_MEDIA_DIR
+        
+        records_root = getattr(self.config, "ANKI_OBSERVATION_DIR", "data/observations")
+        delete_user_content(user_id, BUFFER_MEDIA_DIR, records_root)
         return self.repository.delete_all_user_data(user_id)

@@ -148,7 +148,8 @@ async def confirm_delete_data_callback(callback_query: CallbackQuery, state: FSM
         "• All connected accounts (Todoist, Trello)\n"
         "• All shared recipients\n"
         "• All preferences and settings\n"
-        "• All task history associations\n\n"
+        "• All task history associations\n"
+        "• All flashcards, their images and their run records\n\n"
         "*THIS CANNOT BE UNDONE!*\n\n"
         "Are you absolutely sure?",
         reply_markup=keyboard,

@@ -6,6 +6,9 @@ user can export them as a single deck instead of importing one .apkg per message
 """
 
 import os
+import re
+import shutil
+from pathlib import Path
 from typing import Dict, List, Tuple
 
 from models.anki import AnkiCard
@@ -58,3 +61,14 @@ def clear(user_id: int) -> None:
                 os.remove(p)
             except OSError:
                 pass
+
+
+def delete_user_content(user_id: int, media_root: str, records_root: str) -> None:
+    """Delete everything kept about a user's cards: the deck, media files and run records."""
+    clear(user_id)
+    shutil.rmtree(Path(media_root) / str(int(user_id)), ignore_errors=True)
+    # A run record is a folder of files, and the user's id is inside them.
+    owner = re.compile(rb'user_id\\*":\s*\\*"?%d\b' % user_id)
+    for record in Path(records_root).glob("*/"):
+        if any(owner.search(file.read_bytes()) for file in record.rglob("*") if file.is_file()):
+            shutil.rmtree(record)

@@ -455,3 +455,35 @@ class TestRecipientService:
         service = RecipientService(Mock(), Mock())  # config defaults to None
         with pytest.raises(RuntimeError, match="config"):
             service.update_location(user_id=1, location="Portugal")
+
+
+async def test_delete_all_data_removes_cards_media_and_run_records(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from models.anki import AnkiCard
+    from services.content import anki_buffer
+    from services.content.anki_generation_graph import AnkiGenerationGraph
+    from services.content.anki_source import build_content_source
+
+    records = tmp_path / "records"
+    cards = Mock()
+    cards.extract_cards.return_value = [AnkiCard(question="Q", answer="A")]
+    graph = AnkiGenerationGraph(cards, observation_bundle_dir=str(records), capture_observation_detail_text=True)
+    kept = []
+    for user_id in (31, 310):
+        await graph.run(build_content_source([("U", "private text")], user_id=user_id, owner_name="U"))
+        kept.append(graph.last_observation_bundle_path())
+        media = tmp_path / "data/temp_cache/anki" / str(user_id) / "photo.jpg"
+        media.parent.mkdir(parents=True)
+        media.write_bytes(b"x")
+        anki_buffer.add(user_id, [AnkiCard(question="Q", answer="A")], [])
+
+    monkeypatch.chdir(tmp_path)
+    service = RecipientService(Mock(), Mock(), config=SimpleNamespace(ANKI_OBSERVATION_DIR=str(records)))
+    service.delete_all_user_data(31)
+
+    [left] = records.iterdir()
+    assert kept[1].startswith(str(left))  # the other user's record, although 310 starts with 31
+    assert [path.name for path in (tmp_path / "data/temp_cache/anki").iterdir()] == ["310"]
+    assert (anki_buffer.count(31), anki_buffer.count(310)) == (0, 1)
+    anki_buffer.clear(310)
