@@ -157,6 +157,29 @@ class TestTaskCallbacks:
         mock_callback_query.answer.assert_called_once_with("✅ Done!")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode, name, personal", [
+    ("user_platform", "My Trello", True), ("shared_recipient", "Shared Trello", False),
+])
+async def test_trello_setup_saves_the_account_at_its_last_step(mode, name, personal):
+    from handlers_modular.callbacks.recipient import management
+    from services.recipient_service import RecipientService
+
+    repository = Mock()
+    repository.get_all_recipients.return_value = []
+    callback = Mock(data="trello_list_L1", from_user=Mock(id=5), answer=AsyncMock())
+    callback.message.edit_text = AsyncMock()
+    data = {"credentials": "key:token", "board_id": "B1", "mode": mode}
+    state = Mock(get_data=AsyncMock(return_value=data), clear=AsyncMock())
+    with patch.object(management, "container") as container:
+        container.recipient_service.return_value = RecipientService(repository, Mock())
+        await management.handle_trello_list_selection(callback, state)
+
+    user_id, saved = repository.add_recipient.call_args.args
+    assert (user_id, saved.name, saved.is_personal) == (5, name, personal)
+    assert saved.platform_config == {"board_id": "B1", "list_id": "L1"}
+
+
 class TestSettingsCallbacks:
     """Test settings callbacks."""
     

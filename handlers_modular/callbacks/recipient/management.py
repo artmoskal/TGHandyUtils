@@ -13,6 +13,7 @@ from keyboards.recipient import (
     get_recipient_selection_keyboard
 )
 from composition.container import container
+from models.parameter_objects import RecipientCreationData, SharedRecipientCreationData
 from core.logging import get_logger
 from helpers.ui_helpers import escape_markdown
 
@@ -138,22 +139,20 @@ async def handle_trello_list_selection(callback_query: CallbackQuery, state: FSM
         
         if mode == "shared_recipient":
             # Create shared recipient
-            success = recipient_service.add_shared_recipient(
-                user_id=user_id,
+            success = recipient_service.add_shared_recipient(user_id, SharedRecipientCreationData(
                 name=recipient_name or "Shared Trello",
                 platform_type="trello",
                 credentials=credentials,
                 platform_config=platform_config
-            )
+            ))
         else:
             # Create personal recipient (default)
-            success = recipient_service.add_personal_recipient(
-                user_id=user_id,
+            success = recipient_service.add_personal_recipient(user_id, RecipientCreationData(
                 name=recipient_name or "My Trello",
                 platform_type="trello",
                 credentials=credentials,
                 platform_config=platform_config
-            )
+            ))
         
         if success:
             # Add navigation after success
