@@ -18,6 +18,7 @@ START_INDEX=0
 SHOW_HELP=false
 PYTEST_ARGS=""
 PYTEST_EXTRA_ARGS=()
+SERIAL=false
 
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
@@ -33,6 +34,10 @@ while [[ $# -gt 0 ]]; do
         --start)
             START_INDEX="$2"
             shift 2
+            ;;
+        --serial)
+            SERIAL=true
+            shift
             ;;
         --help|-h)
             SHOW_HELP=true
@@ -70,6 +75,7 @@ Test Types:
 Options:
   --batch SIZE       Run test files in batches of SIZE (default: all at once)
   --start INDEX      Start from test file INDEX (default: 0, use with --batch)
+  --serial           Run a whole unit run in one process (default: one worker per core)
   --help, -h         Show this help message
   --                 Everything after -- is passed to pytest
 
@@ -101,8 +107,11 @@ Advanced Examples (with pytest args):
   # Show only failed tests from last run
   ./test.sh unit -- --lf
   
-  # Run tests in parallel (if pytest-xdist installed)
-  ./test.sh unit -- -n auto
+  # Whole unit runs use one worker per core; choose another number of workers
+  ./test.sh unit -- -n 4
+
+  # Named files run in one process; run them in parallel
+  ./test.sh unit -- -n auto packages/ai_workflow_engine/tests/
 
 Common pytest flags:
   -x              Stop on first failure
@@ -215,6 +224,10 @@ run_tests() {
     local batch_label="$2"
     
     local extra_args=("${PYTEST_EXTRA_ARGS[@]}")
+    # The paid tiers stay in one process: they share accounts and rate limits.
+    if [ "$TEST_TYPE" = "unit" ] && [ "$SERIAL" = false ] && [ -n "$test_files" ]; then
+        extra_args=(-n auto --dist worksteal "${extra_args[@]}")
+    fi
     local coverage_suffix=""
     local coverage_html_dir="htmlcov"
     if [ -n "$batch_label" ]; then

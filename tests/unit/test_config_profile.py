@@ -384,6 +384,25 @@ def test_test_wrapper_refuses_a_test_path_without_the_separator(tmp_path: Path):
     assert trace.read_text(encoding="utf-8") == ""
 
 
+@pytest.mark.parametrize(
+    ("wrapper_args", "parallel"),
+    [
+        (("unit",), True),
+        (("unit", "--serial"), False),
+        (("unit", "--", "tests/unit/test_core.py"), False),
+        (("integration",), False),
+    ],
+)
+def test_test_wrapper_runs_only_whole_unit_runs_in_parallel(tmp_path: Path, monkeypatch, wrapper_args, parallel):
+    monkeypatch.setenv("ALLOW_PAID_TESTS", "1")  # docker-compose is a fake here; nothing runs
+    completed, trace = _invoke_copied_test_wrapper(tmp_path, *wrapper_args)
+
+    assert completed.returncode == 0, completed.stderr
+    calls = trace.with_name(trace.name + ".calls").read_text(encoding="utf-8")
+    assert "targets=" in calls
+    assert ("-n auto --dist worksteal" in calls) is parallel
+
+
 def test_test_wrapper_help_still_succeeds(tmp_path: Path):
     completed, _trace = _invoke_copied_test_wrapper(tmp_path, "--help")
 
