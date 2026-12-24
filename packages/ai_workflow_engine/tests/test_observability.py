@@ -618,3 +618,35 @@ async def test_an_untyped_step_after_a_provider_call_does_not_lose_the_run(tmp_p
 
     result = await engine.run("two", {})
     assert result.status == "completed" and result.read_output() == {"used": "done"}
+
+
+async def test_a_broken_character_in_tool_arguments_does_not_lose_the_run(tmp_path):
+    from ai_workflow_engine import ObservationConfig, WorkflowEngineBuilder
+    from ai_workflow_engine import AgentCapability, LLMAgentPlanner, ToolSpec
+    from ai_workflow_engine.models import AgentRunRequest
+    from ai_workflow_engine.llm_protocol import LLMResponse, ToolCallRequest
+    from ai_workflow_viewer import FileEventSource
+
+    replies = iter([
+        LLMResponse(text="", model="unit", tool_calls=[
+            ToolCallRequest(call_id="c1", name="echo", arguments={"text": "a\ud83d", "\ud83d": 1})]),
+        LLMResponse(text="done", model="unit"),
+    ])
+
+    async def model(request):
+        return next(replies)
+
+    engine = WorkflowEngineBuilder().with_observation(
+        ObservationConfig(enabled=True, bundle_dir=str(tmp_path), capture="full")).build()
+    engine.register_capability("echo", lambda context, payload: {"ok": True}, kind="deterministic")
+    planner = LLMAgentPlanner(llm=model, tool_specs={"echo": ToolSpec(name="echo", description="Echo.")},
+                              trace_sink=engine.runtime.trace_sink, detail_sink=engine.runtime.detail_sink,
+                              capture_detail_text=True)
+    engine.register_capability("agent", AgentCapability(planner, engine.runtime))
+    engine.register_workflow(WorkflowBuilder("agentic").step("agent").build())
+
+    result = await engine.run("agentic", AgentRunRequest(prompt="go", allowed_tools=["echo"]))
+    assert result.status == "completed", result
+    run = FileEventSource(result.observation_bundle_path).read()
+    assert [event.phase for event in run.trace_events if (event.phase or "").startswith("llm:")] == [
+        "llm:request", "llm:response"] * 2

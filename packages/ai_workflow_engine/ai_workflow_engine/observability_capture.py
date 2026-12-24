@@ -329,7 +329,7 @@ def byte_free(value: Any, *, field_name: str | None = None) -> Any:
             for name, field in type(value).model_fields.items()
         }
     if isinstance(value, dict):
-        return {str(key): byte_free(item, field_name=str(key)) for key, item in value.items()}
+        return {_storable_text(str(key)): byte_free(item, field_name=str(key)) for key, item in value.items()}
     if isinstance(value, set):
         return [byte_free(item) for item in sorted(value, key=repr)]
     if isinstance(value, (list, tuple)):
@@ -337,10 +337,16 @@ def byte_free(value: Any, *, field_name: str | None = None) -> Any:
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, str):
-        return _redact_encoded_binary_string(value, field_name=field_name)
+        return _redact_encoded_binary_string(_storable_text(value), field_name=field_name)
     if value is None or isinstance(value, (int, float, bool)):
         return value
     return repr(value)
+
+
+def _storable_text(value: str) -> str:
+    """UTF-8 has no form for half of a surrogate pair, which model JSON may contain: spell it out."""
+
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
 
 
 def _langchain_message_payload(message: Any) -> dict[str, Any]:
