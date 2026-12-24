@@ -37,6 +37,7 @@ async def anki_export(callback_query: CallbackQuery, state: FSMContext):
         await callback_query.message.answer_document(
             FSInputFile(out_path, filename="deck.apkg"),
             caption=_export_caption(len(cards), len(media), deck),
+            parse_mode=None,  # a deck name may contain any character
         )
     except Exception as e:
         logger.error(f"Anki export failed for {user_id}: {e}")

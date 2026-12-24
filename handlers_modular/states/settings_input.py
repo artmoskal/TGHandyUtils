@@ -72,10 +72,10 @@ async def handle_anki_deck_input(message: Message, state: FSMContext):
             await state.clear()
             keyboard = get_back_to_settings_keyboard()
             await message.reply(
-                f"✅ *Anki Deck Updated*\n\n"
-                f"New flashcards will import into: *{deck_name}*",
+                f"✅ Anki Deck Updated\n\n"
+                f"New flashcards will import into: {deck_name}",
                 reply_markup=keyboard,
-                parse_mode='Markdown',
+                parse_mode=None,  # a deck name may contain any character
                 disable_web_page_preview=True
             )
         else:

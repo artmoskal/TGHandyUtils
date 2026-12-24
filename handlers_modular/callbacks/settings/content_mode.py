@@ -1,5 +1,7 @@
 """Content mode settings callbacks (reminder / anki / auto)."""
 
+from html import escape
+
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, InlineKeyboardButton
 from aiogram.fsm.context import FSMContext
 
@@ -29,18 +31,18 @@ async def content_mode_settings(callback_query: CallbackQuery, state: FSMContext
         deck = recipient_service.get_anki_deck_name(user_id)
 
         text = (
-            "🧠 *Content Mode*\n\n"
+            "🧠 <b>Content Mode</b>\n\n"
             "What should I do with the content you send me?\n\n"
-            "📝 *Reminders/Tasks* — create a reminder (default)\n"
-            "🃏 *Anki Flashcards* — generate flashcards and send an .apkg file\n"
-            "🤖 *Auto* — decide per message (you can override with /tasks or /anki)\n\n"
-            f"Current: *{_MODE_LABELS.get(current, current)}*\n"
-            f"Anki deck: *{deck}* (cards import here)"
+            "📝 <b>Reminders/Tasks</b> — create a reminder (default)\n"
+            "🃏 <b>Anki Flashcards</b> — generate flashcards and send an .apkg file\n"
+            "🤖 <b>Auto</b> — decide per message (you can override with /tasks or /anki)\n\n"
+            f"Current: <b>{_MODE_LABELS.get(current, current)}</b>\n"
+            f"Anki deck: <b>{escape(deck)}</b> (cards import here)"
         )
         await callback_query.message.edit_text(
             text,
             reply_markup=get_content_mode_keyboard(current, deck),
-            parse_mode='Markdown',
+            parse_mode='HTML',
             disable_web_page_preview=True
         )
         await callback_query.answer()
