@@ -436,14 +436,16 @@ async def test_engine_invocation_window_narrows_transport_timeout():
                 "model": "local",
                 "choices": [{"message": {"content": "late"}, "finish_reason": "stop"}],
             },
-            delay_s=0.5,
+            delay_s=3.0,
         )
     ) as server:
-        async with _client(server.base_url, timeout_s=2.0) as client:
+        # The window ends the call well before the client's own limit or the server's answer would,
+        # and leaves a slow machine time to deliver the request first.
+        async with _client(server.base_url, timeout_s=10.0) as client:
             now = time.monotonic()
             token = publish_invocation_window(
-                soft_deadline_monotonic=now + 0.05,
-                hard_deadline_monotonic=now + 0.1,
+                soft_deadline_monotonic=now + 1.0,
+                hard_deadline_monotonic=now + 1.5,
             )
             started = time.monotonic()
             try:
@@ -454,7 +456,7 @@ async def test_engine_invocation_window_narrows_transport_timeout():
                 reset_invocation_window(token)
 
     assert raised.value.failure_kind == "timeout"
-    assert elapsed_s < 0.4
+    assert elapsed_s < 3.0
     assert len(server.requests) == 1
 
 
