@@ -269,26 +269,17 @@ def _assert_group_lineage_sane(
                     f"wait_terminal segment {segment.segment_id} is not last — nothing can "
                     "continue a terminally failed wait"
                 )
-    recomputed = {
-        segment.segment_id: segment.data.definition.definition_digest()
-        for segment in [*segments, *non_canonical]
-    }
-    distinct = sorted(set(recomputed.values()))
+    # Each digest was checked against the saved definition bytes when its segment was read.
+    # The loaded model is not hashed again: fields added since would change the digest.
+    distinct = sorted({
+        segment.data.meta.definition_digest for segment in [*segments, *non_canonical]
+    })
     if len(distinct) > 1:
         _fail(
-            f"segments carry DIFFERENT actual workflow definitions (recomputed digests "
+            f"segments carry DIFFERENT actual workflow definitions (saved digests "
             f"{distinct}) — one logical run executes one machine"
         )
-    group_digest = distinct[0] if distinct else None
-    for segment in [*segments, *non_canonical]:
-        claimed = segment.data.meta.definition_digest
-        if group_digest and claimed != group_digest:
-            _fail(
-                f"segment {segment.segment_id} meta claims digest {claimed!r} but the "
-                f"group's actual definition digest is {group_digest!r} — forged or stale "
-                "metadata is rejected"
-            )
-    return group_digest
+    return distinct[0] if distinct else None
 
 
 def _usage_totals_from_events(events: list[WorkflowUsageEvent], *, scope: str) -> dict:

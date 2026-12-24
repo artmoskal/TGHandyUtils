@@ -3484,3 +3484,21 @@ def test_symlinked_child_bundles_are_refused_on_every_viewer_surface(tmp_path):
     alias.symlink_to(clean_root)
     group = FileEventSource(alias).read_group("logical-run")
     assert group.status == "completed" and len(group.segments) == 2
+
+
+def test_read_group_accepts_a_definition_saved_before_newer_fields(tmp_path):
+    import hashlib
+
+    from ai_workflow_viewer import FileEventSource
+
+    definition = WorkflowBuilder("older").step("gate").build()
+    saved = definition.model_dump_json(
+        exclude={"execution_bindings": True, "nodes": {"__all__": {"item_gate"}}}).encode("utf-8")
+    digest = hashlib.sha256(saved).hexdigest()[:16]
+    assert digest != definition.definition_digest()
+    _write_bundle(tmp_path, "older-run", definition,
+                  meta_extra=_segment_meta("older-run", "older-run", 0, digest=digest))
+    (_segment_path(tmp_path, "older-run") / "definition.json").write_bytes(saved)
+
+    group = FileEventSource(tmp_path).read_group("older-run")
+    assert [segment.segment_id for segment in group.segments] == ["older-run"]
