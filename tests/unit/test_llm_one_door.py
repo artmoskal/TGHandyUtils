@@ -229,6 +229,17 @@ def test_codex_exec_backend_routes_with_subscription_facts():
     assert llm_provider_label("codex") == "openai"
 
 
+def test_codex_exec_may_run_in_a_temporary_folder(tmp_path):
+    from types import SimpleNamespace
+
+    from ai_workflow_tools.cli_agents.console import _build_console_invocation
+    from services.llm_factory import create_anki_chat_model, create_anki_text_llm
+
+    for client in (create_anki_text_llm(SimpleNamespace(), "codex-exec"), create_anki_chat_model(SimpleNamespace(), "codex-exec")):
+        argv = _build_console_invocation(client.flavor, "question", tmp_path, client.extra_argv).argv
+        assert "--skip-git-repo-check" in argv
+
+
 def test_codex_exec_cost_class_is_explicit_when_api_key_backed():
     """Cost honesty: codex exec may run from ChatGPT-plan auth or OPENAI_API_KEY auth.
     The latter is metered spend, so products must be able to mark it as metered."""

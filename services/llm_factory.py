@@ -264,11 +264,16 @@ register_llm_backend(
 # codex is actually metered — the CLI does not report which, so keep plan auth or expect
 # the ledger to show plan-covered for what is really metered spend.
 
+# The CLI runs in a temporary folder, and codex refuses to start outside a git repository.
+_CODEX_ARGV = ("--skip-git-repo-check",)
+
+
 def _build_codex_exec_text(config: IConfig):
     from ai_workflow_tools.cli_agents import ConsoleLLMClient, codex_exec
 
     return ConsoleLLMClient(
         codex_exec,
+        extra_argv=_CODEX_ARGV,
         timeout_s=float(getattr(config, "ANKI_CODEX_TIMEOUT_SECONDS", 240)),
         subscription_mode=_codex_cost_class(config) == "subscription_notional",
     )
@@ -279,6 +284,7 @@ def _build_codex_exec_chat(config: IConfig):
 
     return ConsoleChatModel(
         codex_exec,
+        extra_argv=_CODEX_ARGV,
         timeout_s=float(getattr(config, "ANKI_CODEX_TIMEOUT_SECONDS", 240)),
     )
 
