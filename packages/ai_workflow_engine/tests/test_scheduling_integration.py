@@ -374,14 +374,14 @@ def _gated_work():
 
 
 async def _start(engine, order, payload):
+    """Start a run and wait until its step has a scheduling decision (or already works)."""
     task = asyncio.create_task(engine.run("flow", payload))
-    for _ in range(500):
-        await asyncio.sleep(0.001)
-        if payload in order or any(
+    async with asyncio.timeout(10):
+        while payload not in order and not any(
             (e.decision or "").startswith("schedule:") and e.decision != "schedule:promote"
             for e in engine.trace_sink.events[_start.seen:]
         ):
-            break
+            await asyncio.sleep(0.001)
     _start.seen = len(engine.trace_sink.events)
     await _settle()
     return task
