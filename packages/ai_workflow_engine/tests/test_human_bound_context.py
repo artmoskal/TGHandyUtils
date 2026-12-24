@@ -980,3 +980,29 @@ async def test_only_an_accepted_answer_continues_past_a_human_node(status):
     assert result.status == "failed"
     assert ran == []
     assert status in result.error
+
+
+async def test_the_built_in_clarification_resumes_with_its_question():
+    from ai_workflow_engine import HumanClarificationCapability, InMemoryHumanClarificationChannel
+    from ai_workflow_engine.models import HumanClarificationResponse
+
+    channel = InMemoryHumanClarificationChannel()
+    question = {"clarification_id": "q1", "question": "Which one?"}
+    builder = WorkflowEngineBuilder().with_profile(WorkflowProfile(
+        workflow_type="ask", safety=SafetyPolicy(allowed_side_effects=["notification"])))
+    builder.register_capability("prepare", lambda _c, _p: question, kind="deterministic")
+    ask = HumanClarificationCapability(channel)
+    builder.register_capability_spec(ask.spec, ask)
+    builder.register_capability("after", lambda _c, p: {"answer": p.value}, kind="deterministic",
+                                input_model=HumanClarificationResponse)
+    builder.register_workflow(WorkflowBuilder("ask").step("prepare")
+                              .human("ask_user", wait_policy=LocalWaitPolicy()).step("after").build())
+    engine = builder.build()
+
+    paused = await engine.run("ask", {})
+    assert paused.status == "requires_user_input", paused.error
+    channel.submit_answer("q1", "the first")
+    resumed = await engine.resume(paused.snapshot, {"text": "the first"})
+
+    assert resumed.status == "completed", resumed.error
+    assert resumed.read_output() == {"answer": "the first"}

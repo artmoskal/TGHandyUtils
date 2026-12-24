@@ -5,9 +5,19 @@ Mechanical split of the executor god-file (spec §2c#5). Handlers receive a narr
 """
 from __future__ import annotations
 from typing import Any, Dict
-from ai_workflow_engine.models import CapabilityContext, CapabilityResult, WorkflowTraceEvent
+from ai_workflow_engine.models import (
+    CapabilityContext, CapabilityResult, HumanClarificationRequest, WorkflowTraceEvent,
+)
 from ai_workflow_engine.workflow import WorkflowDefinition, WorkflowNode
 from ai_workflow_engine._runtime_state import CONTEXT
+
+
+def _takes_a_question(services, capability: str) -> bool:
+    registry = services.runtime.registry
+    if capability not in registry.names():
+        return False
+    model = registry.get(capability)[0].input_model
+    return isinstance(model, type) and issubclass(model, HumanClarificationRequest)
 
 
 def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNode):
@@ -16,12 +26,21 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
     async def human_fn(state: Dict[str, Any]) -> Dict[str, Any]:
         context: CapabilityContext = state[CONTEXT]
         selected = services.select_input(state, node, definition=definition)
-        payload = selected.value
+        payload, input_ref = selected.value, selected.ref
         resuming = (
             state.get("resume_event") is not None
             and state.get("resume_suspended_node") == node.id
             and not state.get("machine_replay_done")
         )
+        if resuming and not node.input_key and _takes_a_question(services, capability):
+            # The running payload is this node's own "pending" reply. A custom gate reads its
+            # state from it; the built-in clarification needs its question again.
+            asked = state.get("node_inputs", {}).get(node.id)
+            if asked is not None:
+                rows = state.get("node_results") or []
+                visit = next((i for i in range(len(rows) - 1, -1, -1) if rows[i].node_id == node.id), None)
+                payload = services.compose_selected(state, node, asked, definition=definition, before=visit)
+                input_ref = asked
         # R2: the event was published at delivery (continuation_state). Only the resumed node
         # decodes it, privately: a handler mutation never reaches the caller's object or the
         # claimed delivery event.
@@ -88,7 +107,7 @@ def build_human_node(services, definition: WorkflowDefinition, node: WorkflowNod
             error=error,
         )
         update = services.record(
-            state, node, cap, attempts=1, input_ref=selected.ref, force_status=node_status, error=error
+            state, node, cap, attempts=1, input_ref=input_ref, force_status=node_status, error=error
         )
         update["routes"] = {**state.get("routes", {}), node.id: route}
         if resuming:
