@@ -805,7 +805,8 @@ def _flatten_request(request: LLMRequest) -> str:
 
 def _flatten_message(message: ChatMessage) -> list[str]:
     parts: list[str] = []
-    if message.content:
+    # The memory renderers repeat a tool result as the message text; send it once.
+    if message.content and all(message.content != result.content for result in message.tool_results):
         parts.append(f"{message.role}: {message.content}")
     for call in message.tool_calls:
         parts.append(f"assistant tool_call {call.name}: {call.arguments}")

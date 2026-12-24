@@ -678,3 +678,36 @@ async def test_an_empty_answer_cut_at_the_length_limit_keeps_its_usage_and_reaso
     assert error.usage_error is None
     assert error.model == "local"
     assert "length" in str(error)
+
+
+def _replayed_tool_turn():
+    from ai_workflow_engine.memory import AgentMemoryRenderContext, render_full_replay_messages
+    from ai_workflow_engine.models import AgentToolCall, AgentToolStep
+
+    step = AgentToolStep(call=AgentToolCall(tool_name="probe", payload={}), status="accepted", output="tool-text-7")
+    return render_full_replay_messages(
+        AgentRunRequest(prompt="go", allowed_tools=["probe"]),
+        [step],
+        AgentMemoryRenderContext(tool_content=lambda s: s.output, images_from_output=lambda _v: [], system_prompt=None),
+    )
+
+
+def test_a_tool_result_is_sent_once():
+    from ai_workflow_tools.cli_agents.console import _flatten_request
+    from ai_workflow_tools.providers.openai_compatible.mapping import _conversation_messages
+
+    messages = _replayed_tool_turn()
+
+    assert _conversation_messages(messages)[-1]["content"] == "tool-text-7"
+    assert _flatten_request(LLMRequest(messages=messages)).count("tool-text-7") == 1
+
+
+def test_a_note_beside_a_tool_result_is_still_sent():
+    from ai_workflow_tools.cli_agents.console import _flatten_request
+    from ai_workflow_tools.providers.openai_compatible.mapping import _conversation_messages
+
+    messages = _replayed_tool_turn()
+    messages[-1] = messages[-1].model_copy(update={"content": "a note"})
+
+    assert _conversation_messages(messages)[-1]["content"] == "a note\ntool-text-7"
+    assert "a note" in _flatten_request(LLMRequest(messages=messages))

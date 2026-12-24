@@ -262,10 +262,13 @@ def _tool_messages(message: ChatMessage, *, index: int) -> list[dict[str, Any]]:
         raise ValueError(f"messages[{index}] tool message cannot carry images/tool calls")
     if not message.tool_results:
         raise ValueError(f"messages[{index}] tool message requires tool_results")
+    note = message.content or ""
+    if note == message.tool_results[0].content:
+        note = ""  # the memory renderers repeat the result as the message text; send it once
     return [
         _tool_result_message(
             result,
-            prefix=(message.content or "") if result_index == 0 else "",
+            prefix=note if result_index == 0 else "",
         )
         for result_index, result in enumerate(message.tool_results)
     ]
