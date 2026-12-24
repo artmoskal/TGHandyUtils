@@ -568,3 +568,22 @@ async def test_bound_invocation_with_no_usage_events_reports_model_used_none():
     assert failed.status == "failed"
     failed_binding = next(e for e in failed.trace if e.decision == "model_binding")
     assert failed_binding.metadata["model_profile_requested"] == "p"
+
+
+async def test_a_factory_node_takes_a_profile_after_a_run_without_one():
+    node = _factory_node("step_node")
+
+    async def step(_context, _payload):
+        return await node.run({"what": "work"})
+
+    builder = WorkflowEngineBuilder().with_model_profile(STRONG)
+    builder.register_capability("work", step, kind="llm")
+    builder.register_workflow(WorkflowBuilder("plain").step("work").build())
+    builder.register_workflow(WorkflowBuilder("profiled").step("work", model_profile="strong_planner").build())
+    engine = builder.build()
+
+    assert (await engine.run("plain", {})).status == "completed"
+    result = await engine.run("profiled", {})
+
+    assert result.status == "completed", result.error
+    assert node._built_models == ["default-model", "gpt-5.5"]

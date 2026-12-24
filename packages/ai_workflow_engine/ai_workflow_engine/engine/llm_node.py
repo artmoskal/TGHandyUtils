@@ -96,6 +96,7 @@ class StructuredLLMNode:
         self.default_model = default_model
         self.temperature = temperature
         self._llm = llm
+        self._llm_built = False  # True once the factory made self._llm
         self._llm_factory = llm_factory
         self.validator = validator
         # Weak-model output hygiene: optional cleaner applied to raw text before every parse
@@ -171,6 +172,7 @@ class StructuredLLMNode:
                 raise ValueError("StructuredLLMNode requires either llm or llm_factory")
             model = self._model_name()
             self._llm = self._llm_factory(self.config, model, self.temperature)
+            self._llm_built = True
         return self._llm
 
     @property
@@ -183,7 +185,7 @@ class StructuredLLMNode:
         (RC1), never a silent preference.
         """
 
-        if self._llm is None:
+        if self._llm is None or self._llm_built:
             return self._llm_factory is not None
         from ai_workflow_engine.llm_protocol import is_plain_llm_callable
 
