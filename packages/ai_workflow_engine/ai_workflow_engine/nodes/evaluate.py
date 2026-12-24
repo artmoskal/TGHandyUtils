@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from typing import Any, Dict, Optional
 from ai_workflow_engine.models import CapabilityContext, CapabilityResult, CriticismEnvelope, EvaluationDecision, WorkflowTraceEvent
 from ai_workflow_engine.planning import PlanArtifact
-from ai_workflow_engine.workflow import Fallback, Replan, Retrace, Retry, WorkflowDefinition, WorkflowNode
+from ai_workflow_engine.workflow import END, Fallback, Replan, Retrace, Retry, WorkflowDefinition, WorkflowNode
 from ai_workflow_engine._runtime_state import CONTEXT
 
 
@@ -162,6 +162,10 @@ async def _apply_eval(
         return services.compose_slot(state, slot, ref, definition=definition, before=visit)
     action = decision.action
 
+    undeclared = _undeclared_route(definition, node, decision)
+    if undeclared:
+        return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": undeclared}
+
     # Bound retry/retrace/replan by the ONE declared rule the graph step guard also budgets
     # (workflow.evaluator_round_bounds); exhaustion downgrades to fallback (if any) else fail.
     max_retry, max_retrace, max_replans = evaluator_round_bounds(node.on_reject, limits)
@@ -256,6 +260,32 @@ async def _apply_eval(
     if action == "ask_user":
         return {"route": "halt", "status": "requires_user_input", "output_ref": passthrough, "error": decision.rationale}
     return {"route": "halt", "status": "failed", "output_ref": passthrough, "error": decision.rationale or "evaluation failed"}
+
+def _undeclared_route(
+    definition: WorkflowDefinition, node: WorkflowNode, decision: EvaluationDecision
+) -> Optional[str]:
+    """Why this decision has no declared way back in the graph (None == it has one).
+
+    An evaluator may return its own EvaluationDecision. The graph can only follow the corrective
+    edge that ``on_reject`` declared; any other one would end the run without the correction.
+    """
+
+    label = {
+        "retry_capability": "retry", "repair": "retry", "retrace_to": "retrace", "replan": "replan",
+    }.get(decision.action)
+    if label is None:
+        return None
+    edge = next(
+        (t for t in definition.outgoing(node.id) if t.policy == "on_reject" and t.label == label), None
+    )
+    if edge is None or edge.target == END:
+        return f"evaluator chose '{label}', but node '{node.id}' declares no {label} route (on_reject)"
+    if label != "retry" and decision.retrace_to and decision.retrace_to != edge.target:
+        return (
+            f"evaluator chose {label} to '{decision.retrace_to}', but node '{node.id}' declares "
+            f"{label} to '{edge.target}'"
+        )
+    return None
 
 def _with_criticism(payload: Any, criticism: Optional[CriticismEnvelope]) -> Any:
     if not criticism:

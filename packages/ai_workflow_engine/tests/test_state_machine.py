@@ -1353,3 +1353,17 @@ async def test_the_evaluation_controller_does_not_complete_on_a_refused_fallback
     )
     result = await EvaluationController(CapabilityRuntime(registry), evaluator).run("work", {}, context)
     assert (result.status, result.error) == ("failed", "denied")
+
+
+@pytest.mark.parametrize(
+    "action, target, on_reject",
+    [("retry_capability", None, None), ("retrace_to", "first", None), ("replan", "first", None),
+     ("retrace_to", "first", Retrace("draft"))],
+)
+async def test_an_evaluator_route_the_graph_does_not_declare_fails(action, target, on_reject):
+    from ai_workflow_engine.models import EvaluationDecision
+
+    engine = _gate_engine(EvaluationDecision(action=action, retrace_to=target), on_reject=on_reject)
+    result = await engine.run("gated", {})
+    assert result.status == "failed"
+    assert "declares" in result.error
