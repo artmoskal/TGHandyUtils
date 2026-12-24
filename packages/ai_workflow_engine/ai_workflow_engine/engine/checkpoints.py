@@ -833,7 +833,7 @@ class CompiledProgressJournal:
             )
         return summary
 
-    def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None, time_recovery: Any = None, values_incarnation: Any = None) -> None:
+    def record(self, definition: Any, snapshot: Any, *, position: str = "after", fanout_progress: Any = None, pending_invocations: Any = None, delivery: Any = None, limits: Any = None, time_recovery: Any = None, values_incarnation: Any = None, pending_retrace: Any = None) -> None:
         from ai_workflow_engine.byte_safety import assert_byte_safe
         from pydantic import TypeAdapter
 
@@ -863,6 +863,11 @@ class CompiledProgressJournal:
             snapshot, previous, identity=identity, values_incarnation=prior_incarnation or values_incarnation,
             position=position, fanout_progress=fanout_progress, pending_invocations=pending_invocations,
             delivery=delivery, limits=limits, time_recovery=time_recovery)
+        if pending_retrace is not None:  # the step it names has not run yet
+            data["pending_retrace"] = {
+                "target": pending_retrace["target"],
+                "provenance": jsonable_checkpoint_data(pending_retrace["provenance"]),
+            }
         self._save(run_id, definition.workflow_id, data, status=status)
 
     def _manifest_data(self, snapshot: Any, previous: Any, *, identity: dict, values_incarnation: Any,

@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any, Dict, Optional
 
 from ai_workflow_engine._runtime_state import CONTEXT, RUNNING_PAYLOAD
-from ai_workflow_engine.models import CapabilityContext, WorkflowArtifact, WorkflowUsageSummary
+from ai_workflow_engine.models import CapabilityContext, RetraceProvenance, WorkflowArtifact, WorkflowUsageSummary
 
 __all__ = ["fresh_state", "waiting_state", "continuation_state", "progress_refs"]
 
@@ -104,6 +104,7 @@ def continuation_state(
     event_payload: Any,
     fanout_progress: Optional[Dict[str, Any]] = None,
     pending_invocations: Optional[Dict[str, Any]] = None,
+    pending_retrace: Optional[Dict[str, Any]] = None,
     cursor_position: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Continue a suspended position: fast-forward replay to the suspended node, which runs
@@ -149,6 +150,11 @@ def continuation_state(
         state["fanout_progress"] = fanout_progress
     if pending_invocations is not None:
         state["pending_invocations"] = pending_invocations
+    if pending_retrace is not None:
+        state["pending_retrace_provenance"] = {
+            "target": pending_retrace["target"],
+            "provenance": RetraceProvenance.model_validate(pending_retrace["provenance"]),
+        }
     if cursor_position is not None:
         state["resume_cursor_position"] = cursor_position
     return state

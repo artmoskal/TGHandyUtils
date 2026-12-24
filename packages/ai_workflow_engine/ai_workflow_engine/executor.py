@@ -402,6 +402,7 @@ class WorkflowExecutor:
                 limits=state[CONTEXT].limits,
                 time_recovery=getattr(session, "_time_recovery", None),
                 values_incarnation=getattr(session.values, "incarnation", None),
+                pending_retrace=state.get("pending_retrace_provenance"),
             )
 
     @property
@@ -709,7 +710,7 @@ class WorkflowExecutor:
             return self._results.failed(definition, binding_error)
         compiled = self.compile(definition)
         values = self._resume_values(snapshot, context)
-        fanout_progress = pending_invocations = cursor_position = None
+        fanout_progress = pending_invocations = cursor_position = pending_retrace = None
         if self.checkpoint_store is not None and context.run_context.workflow_id == snapshot.run_context.workflow_id:
             from ai_workflow_engine.engine.checkpoints import CompiledProgressJournal
 
@@ -718,6 +719,7 @@ class WorkflowExecutor:
             saved = journal.restore_progress(definition, snapshot)
             fanout_progress = saved.data.get("fanout_progress", {})
             pending_invocations = saved.data.get("pending_invocations", {})
+            pending_retrace = saved.data.get("pending_retrace")
             delivery = context.metadata.get("wait_delivery")
             if delivery and saved.data.get("delivery", {}).get("wait_id") == delivery.get("wait_id"):
                 cursor_position = saved.data["cursor"]["position"]
@@ -737,6 +739,7 @@ class WorkflowExecutor:
                 event_payload=event_payload,
                 fanout_progress=fanout_progress,
                 pending_invocations=pending_invocations,
+                pending_retrace=pending_retrace,
                 cursor_position=cursor_position,
             )
         except Exception:

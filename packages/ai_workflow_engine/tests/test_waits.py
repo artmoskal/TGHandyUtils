@@ -6925,3 +6925,63 @@ async def test_a_lease_must_be_a_positive_finite_duration(lease_seconds):
     with pytest.raises(ValueError, match="lease_seconds"):
         WorkflowEngineBuilder().with_wait_coordinator(
             InMemoryWaitCoordinator(clock=_clock()), lease_seconds=lease_seconds)
+
+
+@pytest.mark.parametrize("lost_at", ["evaluator_after", "target_before"])
+async def test_a_retraced_step_still_knows_it_was_sent_back_after_a_crash(tmp_path, lost_at):
+    from datetime import timedelta
+
+    from ai_workflow_engine import (
+        CapabilityResult, CapabilitySpec, FileWaitCoordinator, Retrace, WorkflowEngineBuilder)
+    from ai_workflow_engine.engine.checkpoints import JsonlCheckpointStore
+
+    now, seen, lose = [_clock()()], [], [True]
+
+    class ProcessLost(BaseException):
+        pass
+
+    class LosesProcess(JsonlCheckpointStore):
+        def save(self, checkpoint):
+            super().save(checkpoint)
+            data = checkpoint.data
+            wanted = ({"node_id": "review", "position": "after"} if lost_at == "evaluator_after"
+                      else {"node_id": "draft", "position": "before"})
+            if lose[0] and data.get("cursor") == wanted and "review" in data["machine"]["routes"]:
+                lose[0] = False
+                raise ProcessLost()
+
+    def draft(context, payload):
+        seen.append(context.retrace_provenance)
+        return {"draft": len(seen)}
+
+    def review(context, payload):
+        value = payload.get("output", payload) if isinstance(payload, dict) else payload
+        if value["draft"] == 1:
+            return CapabilityResult(status="rejected", error="too short")
+        return CapabilityResult(status="accepted", output=value)
+
+    def build():
+        coordinator = FileWaitCoordinator(tmp_path, clock=lambda: now[0])
+        builder = WorkflowEngineBuilder().with_wait_coordinator(coordinator, clock=lambda: now[0])
+        builder.with_checkpoint_store(coordinator.checkpoint_store(LosesProcess(tmp_path / "progress.jsonl")))
+        for name, handler in {"gate": _ask, "draft": draft, "review": review,
+                              "expired": lambda context, payload: payload}.items():
+            builder.register_capability_spec(
+                CapabilitySpec(name=name, kind="deterministic", recovery="safe_retry"), handler)
+        builder.register_workflow(
+            WorkflowBuilder("retraced").wait("gate", wait_policy=DurableWaitPolicy(timeout_s=60), timeout_to="expired")
+            .step("draft", input_key="gate").evaluate("review", on_reject=Retrace("draft")).step("expired").build())
+        return builder.build()
+
+    first = await build().run("retraced", {})
+    event = WaitEvent(kind="signal", event_id="go", payload="a")
+    with pytest.raises(ProcessLost):
+        await build().deliver_wait_event(first.wait_handle, event)
+    now[0] += timedelta(seconds=301)
+
+    done = await build().deliver_wait_event(first.wait_handle, event)
+
+    assert done.kind == "executed" and done.run_result.status == "completed", done
+    assert seen[0] is None and seen[-1] is not None
+    assert (seen[-1].round, seen[-1].evaluator_node, seen[-1].target_node) == (1, "review", "draft")
+    assert seen[-1].criticism.observed == "too short"
