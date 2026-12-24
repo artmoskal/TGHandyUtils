@@ -9,6 +9,7 @@ from .models import (
     CliAgentRequest,
     CliAgentResult,
     CliFlavor,
+    CliToolUse,
     McpServerConfig,
 )
 
@@ -21,6 +22,7 @@ __all__ = [
     "CliAgentRequest",
     "CliAgentResult",
     "CliFlavor",
+    "CliToolUse",
     "McpServerConfig",
     "build_cli_agent_invocation",
     "resolve_effective_tools",

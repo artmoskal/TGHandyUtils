@@ -165,6 +165,48 @@ Codex counters are priced by the engine's versioned public/proxy catalog. If usa
 rate is unavailable, `notional_pricing.source="unknown"` carries a closed reason instead of a fake
 zero. This is API-equivalent plan value, not billed subscription spend.
 
+For `claude_p`, a non-empty `allowed_tools` is a limit as well as a permission: other built-in tools
+do not exist in that run. MCP tools come from `mcp_servers`.
+
+### Locked subscription run
+
+`locked_subscription_run=True` (`claude_p` only) runs a question on the Claude subscription without
+this machine's settings, plugins, MCP servers and environment:
+
+```python
+result = await claude(context, CliAgentRequest(
+    prompt=question,
+    model="sonnet",
+    timeout_s=420,
+    allowed_tools=["WebSearch"],              # required; [] means no tools
+    json_schema=answer_schema,                # optional; the answer is in result.output.parsed
+    extra_argv=["--system-prompt", rules],    # also --append-system-prompt and --effort
+    locked_subscription_run=True,
+))
+```
+
+- It does not start when the environment names another way to pay (`ANTHROPIC_API_KEY` and similar),
+  or when `claude auth status` shows anything but a claude.ai subscription. A successful sign-in check
+  is remembered for the process.
+- It is stopped when it has other tools than asked for, an MCP server or an API key.
+- It fails and gives no answer when it reports paid overage, or does not clearly say that it is off.
+  Its usage is still recorded.
+- `tool_uses` holds the searches and what they returned; `weekly_utilization` is the used part of the
+  weekly limit (0.7 = 70%).
+
+**The overage check detects a paid call; it does not prevent one.** In the one stream seen, the report
+came after the model's answer. `isUsingOverage: true` was never seen, so it is an assumption that a
+paid call reports it. To prevent paid calls, switch overage off in the account.
+
+Claude Code still tells the model the account's e-mail address. A search that contains it has already
+been sent when your code can see it in `tool_uses`.
+
+To check an answer yourself and ask once more with the reasons, put `.evaluate("check",
+on_reject=Retry(1))` after the step and read `context.metadata["criticism"]` when you build the prompt.
+`StructuredLLMNode` does not fit here: its console client has no tools and no lock.
+`tests/test_analyzer_shape.py` shows this with four questions side by side, and how to continue after a
+failure without asking the finished questions again.
+
 ## Console Quickstart
 
 Use `ConsoleLLMClient` when the job is a simple structured LLM call and does not need MCP tools,

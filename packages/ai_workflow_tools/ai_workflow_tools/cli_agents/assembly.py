@@ -24,6 +24,8 @@ def resolve_effective_tools(flavor: CliFlavor, request: CliAgentRequest) -> tupl
     """
 
     if flavor.name == codex_exec.name:
+        if request.locked_subscription_run:
+            raise ValueError("codex_exec does not support locked_subscription_run")
         if request.allowed_tools is not None:
             raise ValueError(
                 "codex_exec governs its tool surface via --sandbox; allowed_tools cannot "
@@ -148,7 +150,25 @@ def claude_tools_argv(allowed_tools: "list[str] | tuple[str, ...]") -> list[str]
     return [*argv, "--allowedTools", *allowed_tools] if allowed_tools else argv
 
 
+def _build_locked_claude_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
+    """The command only. ``CliAgentCapability`` checks the sign-in, the environment and the stream."""
+
+    argv = [
+        *flavor.base_argv,
+        *claude_control_argv(request.model, request.cli_max_budget_usd, request.extra_argv),
+        *claude_tools_argv(request.allowed_tools or ()),
+        "--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+        "--no-chrome", "--no-session-persistence", "--permission-mode", "dontAsk",
+        "--output-format", "stream-json", "--verbose",
+    ]
+    if request.json_schema is not None:
+        argv.extend(["--json-schema", json.dumps(request.json_schema)])
+    return CliAgentInvocation(argv=[*argv, *request.extra_argv], stdin_data=request.prompt)
+
+
 def _build_claude_p_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
+    if request.locked_subscription_run:
+        return _build_locked_claude_invocation(flavor, request)
     workspace = _ensure_workspace(request.workspace_dir)
     # mkstemp: readable by this user only from the start, and its own file per episode, so
     # deleting it never touches another episode in the same workspace.

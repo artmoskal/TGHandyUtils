@@ -10,7 +10,7 @@ from ai_workflow_engine.usage_contract import (
     ProviderInvocationId,
     UsageError,
 )
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class CliFlavor(BaseModel):
@@ -33,6 +33,10 @@ class McpServerConfig(BaseModel):
     command: str
     args: List[str] = Field(default_factory=list)
     env: Dict[str, str] = Field(default_factory=dict)
+
+
+# What a locked run may still take as raw arguments, each followed by its value.
+LOCKED_RUN_EXTRA_FLAGS = ("--system-prompt", "--append-system-prompt", "--effort")
 
 
 class CliAgentRequest(BaseModel):
@@ -64,9 +68,48 @@ class CliAgentRequest(BaseModel):
     cli_max_budget_usd: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     extra_argv: List[str] = Field(default_factory=list)
     subscription_mode: bool = True
+    # claude_p only. The run starts only on a Claude subscription sign-in, without this machine's
+    # settings, plugins, MCP servers and environment, with exactly ``allowed_tools`` (required).
+    # It gives an error and no answer when it had other tools or did not clearly say that it is
+    # not on paid overage. That is known only after the model worked: it detects, not prevents.
+    locked_subscription_run: bool = False
+    # JSON Schema for the answer (claude --json-schema); locked runs only. ``parsed`` holds it.
+    json_schema: Optional[Dict[str, Any]] = None
     expect_json_result: bool = True
     metadata: Dict[str, Any] = Field(default_factory=dict)
     invocation_id: Optional[ProviderInvocationId] = None
+
+    @model_validator(mode="after")
+    def _keep_the_lock_closed(self) -> "CliAgentRequest":
+        if not self.locked_subscription_run:
+            if self.json_schema is not None:
+                raise ValueError("json_schema works only with locked_subscription_run=True")
+            return self
+        if self.allowed_tools is None:
+            raise ValueError("a locked subscription run needs allowed_tools; [] means no tools")
+        if self.mcp_servers or any(tool.startswith("mcp__") for tool in self.allowed_tools):
+            raise ValueError("a locked subscription run has no MCP servers")
+        if not self.subscription_mode:
+            raise ValueError("a locked subscription run cannot be booked with subscription_mode=False")
+        flags, values = self.extra_argv[::2], self.extra_argv[1::2]
+        if (
+            len(flags) != len(values)
+            or any(flag not in LOCKED_RUN_EXTRA_FLAGS for flag in flags)
+            or any(value.startswith("-") for value in values)
+        ):
+            raise ValueError(
+                "extra_argv of a locked subscription run takes only "
+                f"{', '.join(LOCKED_RUN_EXTRA_FLAGS)}, each with its value as the next item"
+            )
+        return self
+
+
+class CliToolUse(BaseModel):
+    """One tool call of a run and what the tool returned (None: no result was seen)."""
+
+    name: str
+    input: Dict[str, Any] = Field(default_factory=dict)
+    output: Optional[str] = None
 
 
 class CliAgentResult(BaseModel):
@@ -96,6 +139,10 @@ class CliAgentResult(BaseModel):
     notional_cost_usd: Optional[float] = None
     returncode: Optional[int] = None
     stderr_tail: str = ""
+    # Locked subscription runs only: the tool calls, and how much of the weekly limit is used
+    # (0.7 = 70%), as the provider reported it.
+    tool_uses: List[CliToolUse] = Field(default_factory=list)
+    weekly_utilization: Optional[float] = None
 
 
 class CliAgentInvocation(BaseModel):

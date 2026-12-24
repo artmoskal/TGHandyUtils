@@ -37,6 +37,7 @@ from ai_workflow_tools.toolsets import BASH_SIDE_EFFECTS, bash_in_tools
 
 from .assembly import build_cli_agent_invocation, resolve_effective_tools
 from .models import CliAgentRequest, CliAgentResult, CliFlavor
+from .subscription import LockedClaudeStream, SubscriptionRunRefused, locked_child_environment
 from .usage import (
     ParsedCliOutput,
     parse_cli_process_output,
@@ -166,6 +167,17 @@ class CliAgentCapability:
                     metadata={"flavor": self.flavor.name, "pre_spawn_denial": True},
                 )
 
+        locked_env: dict[str, str] | None = None
+        if request.locked_subscription_run:
+            try:
+                locked_env = await locked_child_environment(self.flavor)
+            except SubscriptionRunRefused as refusal:
+                return CapabilityResult(
+                    status="failed",
+                    error=str(refusal),
+                    metadata={"flavor": self.flavor.name, "pre_spawn_denial": True},
+                )
+
         # v0.10 Phase 3: the engine's execution window drives the subprocess. Resolve the
         # effective bound (engine soft window, narrowed — never enlarged — by any explicit
         # request timeout) BEFORE spawning; a missing bound fails loudly, never runs unbounded.
@@ -192,11 +204,17 @@ class CliAgentCapability:
         input_fingerprints = self._stage_input_assets(workspace, effective_request)
         snapshot = self._snapshot_salvage(workspace, effective_request.salvage_globs)
         invocation = build_cli_agent_invocation(self.flavor, effective_request)
-        usage_accumulator = usage_accumulator_for(self.flavor)
+        locked = LockedClaudeStream(effective_request) if locked_env is not None else None
+        usage_accumulator = locked or usage_accumulator_for(self.flavor)
+        if locked_env is not None:
+            child_env = {**locked_env, **invocation.env}
+        else:
+            # A given env replaces the inherited one, so the extra values go on top of it.
+            child_env = {**os.environ, **invocation.env} if invocation.env else {}
         started = time.monotonic()
         try:
             self._record_provider_request(effective_request, input_fingerprints)
-            external = await self.external_runner(
+            process = self.external_runner(
                 context,
                 ExternalProcessRequest(
                     command=invocation.argv,
@@ -204,8 +222,7 @@ class CliAgentCapability:
                     timeout_s=bound.timeout_s,
                     stdin_data=invocation.stdin_data,
                     result_file=invocation.result_file,
-                    # A given env replaces the inherited one, so the extra values go on top of it.
-                    env={**os.environ, **invocation.env} if invocation.env else {},
+                    env=child_env,
                     kill_grace_s=bound.kill_grace_s,
                     stdout_observer=(
                         usage_accumulator.feed if usage_accumulator is not None else None
@@ -218,6 +235,7 @@ class CliAgentCapability:
                     },
                 ),
             )
+            external = await (process if locked is None else locked.supervise(process))
         except asyncio.CancelledError:
             elapsed_ms = int((time.monotonic() - started) * 1000)
             parsed_cancelled = (
@@ -255,6 +273,8 @@ class CliAgentCapability:
             if usage_accumulator is not None
             else parse_cli_process_output(self.flavor, output)
         )
+        if locked is not None:
+            external = _settle_locked_run(locked, external, output)
         evidence_refs, workflow_artifacts, new_count = self._salvage_artifacts(
             workspace,
             request.salvage_globs,
@@ -289,7 +309,11 @@ class CliAgentCapability:
             status=result_status,
             invocation_id=str(effective_request.invocation_id),
             text=parsed_output.text,
-            parsed=self._parse_lenient_json(parsed_output.text) if request.expect_json_result else None,
+            parsed=(
+                locked.structured_output
+                if locked is not None and request.json_schema is not None
+                else self._parse_lenient_json(parsed_output.text) if request.expect_json_result else None
+            ),
             artifacts=evidence_refs,
             new_artifact_count=new_count,
             input_fingerprints=input_fingerprints,
@@ -308,6 +332,8 @@ class CliAgentCapability:
             usage_diagnostic=parsed_output.usage_diagnostic,
             returncode=_safe_int_or_none(output.get("returncode")),
             stderr_tail=stderr[-800:],
+            tool_uses=locked.tool_uses if locked is not None else [],
+            weekly_utilization=locked.weekly_utilization if locked is not None else None,
         )
         agent_metadata = {
             "flavor": self.flavor.name,
@@ -326,6 +352,9 @@ class CliAgentCapability:
         if isinstance(process_io, dict):
             agent_metadata["process_io"] = process_io
         agent_metadata.update(failure_metadata)
+        if locked is not None:
+            # The raw stream can hold the account's address; ``result`` has what was read from it.
+            output = {key: value for key, value in output.items() if key not in ("stdout", "result")}
         self._record_provider_result(
             effective_request,
             status=capability_status,
@@ -685,6 +714,25 @@ def _safe_int_or_none(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _settle_locked_run(
+    stream: LockedClaudeStream, external: CapabilityResult, output: dict[str, Any]
+) -> CapabilityResult:
+    """The stream decides whether there is an answer; the process keeps its own failures."""
+
+    problem = stream.problem
+    finished = external.status == "accepted" or (
+        # Only the kept copy of stdout was cut: the stream itself was read to its end.
+        external.status == "partial"
+        and output.get("returncode") == 0
+        and "killed_after_grace" not in external.metadata
+    )
+    if problem is None and finished and not stream.answered:
+        problem = "locked subscription run: claude ended without a result"
+    if problem is not None:
+        return external.model_copy(update={"status": "failed", "error": problem})
+    return external.model_copy(update={"status": "accepted", "error": None}) if finished else external
 
 
 def _agent_failure_projection(

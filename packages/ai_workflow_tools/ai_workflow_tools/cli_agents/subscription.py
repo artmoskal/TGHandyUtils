@@ -1,0 +1,234 @@
+"""The locked-down subscription run of ``claude -p`` (``CliAgentRequest.locked_subscription_run``).
+
+It fails closed: another way to pay in the environment, another sign-in, other tools than asked
+for, or a run that does not clearly say it is not on paid overage gives an error and no answer.
+
+Overage is DETECTED, not prevented. The one stream seen so far reported it after the model's
+answer, and ``isUsingOverage: true`` itself was never seen. Prevention is overage switched off in
+the account.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import replace
+import json
+import os
+import subprocess
+import threading
+from typing import Any, Awaitable, Callable
+
+from ai_workflow_engine.models import CapabilityResult
+
+from .assembly import claude_builtin_tools
+from .models import CliAgentRequest, CliFlavor, CliToolUse
+from .usage import (
+    ParsedCliOutput,
+    _BoundedJsonLineAccumulator,
+    _parse_claude_envelope_value,
+    _strict_optional_float,
+    _stringify_text,
+)
+
+REFUSED_ENVIRONMENT = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+)
+CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR")
+SIGN_IN_TIMEOUT_S = 30
+# After an overage report the result, with its usage, normally follows at once. A run that goes
+# on working instead is stopped.
+OVERAGE_GRACE_S = 5.0
+MAX_EVENT_BYTES = 4 * 1024 * 1024
+
+_signed_in: set[tuple[str, ...]] = set()
+_sign_in_lock = threading.Lock()
+
+
+class SubscriptionRunRefused(RuntimeError):
+    """The run did not start: it might not be on the subscription."""
+
+
+async def locked_child_environment(flavor: CliFlavor) -> dict[str, str]:
+    """The child's whole environment, after both checks that must pass before a start."""
+
+    found = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name)]
+    if found:
+        raise SubscriptionRunRefused(
+            f"locked subscription run refused: {', '.join(found)} is set, so the call might be paid"
+        )
+    env = {name: os.environ[name] for name in CHILD_ENVIRONMENT if name in os.environ}
+    program = tuple(item for item in flavor.base_argv if item != "-p")
+    await asyncio.to_thread(_check_sign_in, program, env)
+    return env
+
+
+def _check_sign_in(program: tuple[str, ...], env: dict[str, str]) -> None:
+    """Accept only a Claude subscription sign-in. A success is remembered for this process."""
+
+    with _sign_in_lock:
+        if program in _signed_in:
+            return
+        try:
+            done = subprocess.run(
+                [*program, "auth", "status"],
+                env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=SIGN_IN_TIMEOUT_S,
+            )
+            said = json.loads(done.stdout)
+        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+            raise SubscriptionRunRefused(
+                f"locked subscription run refused: the sign-in is unknown ({type(exc).__name__})"
+            ) from None
+        if not (
+            isinstance(said, dict)
+            and said.get("loggedIn") is True
+            and said.get("authMethod") == "claude.ai"
+            and said.get("apiProvider") == "firstParty"
+            and said.get("subscriptionType")
+        ):
+            raise SubscriptionRunRefused(
+                "locked subscription run refused: Claude is not signed in with a subscription"
+            )
+        _signed_in.add(program)
+
+
+class LockedClaudeStream(_BoundedJsonLineAccumulator):
+    """Reads ``stream-json`` events and says what is wrong with the run (``problem``)."""
+
+    def __init__(self, request: CliAgentRequest) -> None:
+        super().__init__(max_partial_line_bytes=MAX_EVENT_BYTES)
+        self._tools = set(claude_builtin_tools(request.allowed_tools or ()))
+        self._schema = request.json_schema is not None
+        self._started = self._not_overage = False
+        self._result: dict[str, Any] | None = None
+        self._outputs: dict[str, str] = {}
+        self._uses: list[tuple[str, str, dict[str, Any]]] = []
+        self._stop: Callable[[float], None] | None = None
+        self.problem: str | None = None
+        self.weekly_utilization: float | None = None
+
+    @property
+    def answered(self) -> bool:
+        return self._result is not None
+
+    @property
+    def structured_output(self) -> dict[str, Any] | None:
+        value = None if self.problem or self._result is None else self._result.get("structured_output")
+        return value if value is None or isinstance(value, dict) else {"value": value}
+
+    @property
+    def tool_uses(self) -> list[CliToolUse]:
+        return [CliToolUse(name=name, input=value, output=self._outputs.get(call)) for call, name, value in self._uses]
+
+    async def supervise(self, run: Awaitable[CapabilityResult]) -> CapabilityResult:
+        """Await the process, and stop it when the stream shows that it must not go on."""
+
+        task = asyncio.ensure_future(run)
+        loop = asyncio.get_running_loop()
+        timers: list[asyncio.TimerHandle] = []
+        self._stop = lambda delay: timers.append(loop.call_later(delay, task.cancel))
+        try:
+            return await task
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if self.problem is None or (current is not None and current.cancelling()):
+                raise
+            return CapabilityResult(status="failed", error=self.problem, output={})
+        finally:
+            self._stop = None
+            for timer in timers:
+                timer.cancel()
+
+    def finish(self) -> ParsedCliOutput:
+        self._finish_line()
+        if self._result is None:
+            return ParsedCliOutput(text="", usage_error="usage_event_missing")
+        parsed = _parse_claude_envelope_value(self._result)
+        if not self._started:
+            self._refuse("the run did not report its tools and key source")
+        elif not self._not_overage:
+            self._refuse("the run did not say whether it was paid overage")
+        elif self._schema and not parsed.provider_failed and self._result.get("structured_output") is None:
+            self._refuse("the run gave no answer in the asked schema")
+        if self.problem:
+            return replace(parsed, text="")
+        if self._schema:
+            return replace(parsed, text=json.dumps(self._result.get("structured_output"), ensure_ascii=False))
+        return parsed
+
+    def _refuse(self, problem: str, *, stop_after_s: float | None = None) -> None:
+        if self.problem is None:
+            self.problem = f"locked subscription run: {problem}"
+        if stop_after_s is not None and self._stop is not None:
+            self._stop(stop_after_s)
+
+    def _record_oversized_line(self) -> None:
+        self._refuse(f"an event was longer than {self.max_partial_line_bytes} bytes")
+
+    def _consume_line(self, raw: bytes) -> None:
+        if not raw.strip():
+            return
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            event = None
+        if not isinstance(event, dict):
+            self._refuse("an event could not be read")
+            return
+        kind = event.get("type")
+        if kind == "system" and event.get("subtype") == "init":
+            self._check_start(event)
+        elif kind == "rate_limit_event":
+            self._check_overage(event.get("rate_limit_info"))
+        elif kind in ("assistant", "user"):
+            self._keep_tool_use(event.get("message"))
+        elif kind == "result":
+            self._result = event
+
+    def _check_start(self, event: dict[str, Any]) -> None:
+        self._started = True
+        reported = event.get("tools")
+        tools = {str(tool) for tool in reported} if isinstance(reported, list) else None
+        expected = self._tools | ({"StructuredOutput"} if self._schema else set())
+        if tools != expected:
+            self._refuse(
+                f"the run has the tools {sorted(tools) if tools is not None else 'unknown'}, "
+                f"not {sorted(expected)}", stop_after_s=0,
+            )
+        elif event.get("mcp_servers") != []:
+            self._refuse("the run has MCP servers, or does not say", stop_after_s=0)
+        elif event.get("apiKeySource") != "none":
+            self._refuse("the run uses an API key, or does not say", stop_after_s=0)
+
+    def _check_overage(self, info: Any) -> None:
+        info = info if isinstance(info, dict) else {}
+        if info.get("isUsingOverage") is not False:
+            self._refuse("the run reports paid overage, or does not say", stop_after_s=OVERAGE_GRACE_S)
+            return
+        self._not_overage = True
+        windows = info.get("unifiedWindows")
+        week = windows.get("seven_day") if isinstance(windows, dict) else None
+        figure = _strict_optional_float(week.get("utilization")) if isinstance(week, dict) else None
+        if figure is not None:
+            self.weekly_utilization = figure
+
+    def _keep_tool_use(self, message: Any) -> None:
+        parts = message.get("content") if isinstance(message, dict) else None
+        for part in parts if isinstance(parts, list) else []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "tool_use" and part.get("name") != "StructuredOutput":
+                value = part.get("input")
+                value = value if isinstance(value, dict) else {"value": value}
+                self._uses.append((str(part.get("id")), str(part.get("name")), value))
+            elif part.get("type") == "tool_result":
+                self._outputs[str(part.get("tool_use_id"))] = _stringify_text(part.get("content"))
+
+
+__all__ = [
+    "CHILD_ENVIRONMENT",
+    "LockedClaudeStream",
+    "REFUSED_ENVIRONMENT",
+    "SubscriptionRunRefused",
+    "locked_child_environment",
+]
