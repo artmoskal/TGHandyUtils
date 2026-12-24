@@ -179,7 +179,6 @@ class OpenAIService(IOpenAIService):
                             output_tokens,
                             input_details,
                             output_details,
-                            config=self.config,
                         ),
                         request_id=getattr(response, "_request_id", None),
                         elapsed_ms=int((time.monotonic() - start) * 1000),

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ai_workflow_engine.usage_events import capture_usage_events
 from services.llm_factory import create_chat_llm
 from services.openai_service import OpenAIService
 from services.openai_cache import openai_prompt_cache_kwargs
@@ -65,7 +66,15 @@ async def test_openai_service_image_analysis_passes_prompt_cache_kwargs():
             captured.update(kwargs)
             return SimpleNamespace(
                 choices=[SimpleNamespace(message=SimpleNamespace(content="TEXT EXTRACTED:\n\nSUMMARY:\nimage"))],
-                usage=None,
+                usage=SimpleNamespace(
+                    model_dump=lambda: {
+                        "prompt_tokens": 120,
+                        "completion_tokens": 30,
+                        "total_tokens": 150,
+                        "prompt_tokens_details": {"cached_tokens": 20},
+                        "completion_tokens_details": {"reasoning_tokens": 10},
+                    }
+                ),
                 model=kwargs["model"],
             )
 
@@ -81,14 +90,24 @@ async def test_openai_service_image_analysis_passes_prompt_cache_kwargs():
             OPENAI_PROMPT_CACHE_KEY_PREFIX="tghandyutils",
             OPENAI_PROMPT_CACHE_RETENTION="24h",
             OPENAI_VISION_MODEL="gpt-5.4-mini",
-            WORKFLOW_USAGE_TRACKING_ENABLED=False,
+            WORKFLOW_USAGE_TRACKING_ENABLED=True,
         ),
     )
     service.client = FakeClient()
 
-    result = await service.analyze_image(b"fake-image")
+    with capture_usage_events() as usage_events:
+        result = await service.analyze_image(b"fake-image")
 
     assert "SUMMARY" in result
     assert captured["prompt_cache_key"] == "tghandyutils:gpt-5.4-mini:image_analyzer"
     assert captured["prompt_cache_retention"] == "24h"
     assert captured["max_completion_tokens"] == 1000
+    assert len(usage_events) == 1
+    usage_event = usage_events[0]
+    assert usage_event.success is True
+    assert usage_event.input_tokens == 120
+    assert usage_event.output_tokens == 30
+    assert usage_event.total_tokens == 150
+    assert usage_event.input_token_details == {"cached_tokens": 20}
+    assert usage_event.output_token_details == {"reasoning_tokens": 10}
+    assert usage_event.estimated_usd is not None
