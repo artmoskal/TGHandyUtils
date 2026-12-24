@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import Any, BinaryIO, Literal
+import uuid
 
 from ai_workflow_engine.observation_contract import canonical_json_bytes, canonical_json_chunks
 
@@ -286,6 +287,38 @@ def _fsync_directory(path: Path) -> None:
         os.close(fd)
 
 
+def saved_json(path: Path) -> Any:
+    """The saved JSON value, or None when the file is absent or a crash left it half written."""
+
+    try:
+        return json.loads(path.read_bytes())
+    except (FileNotFoundError, ValueError):
+        return None
+
+
+def write_json_atomic(path: Path, payload: Any) -> None:
+    write_text_atomic(path, json.dumps(payload, sort_keys=True, indent=2))
+
+
+def write_text_atomic(path: Path, text: str) -> None:
+    """Commit one file with an fsynced sibling temp and atomic replace."""
+
+    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with temporary.open("x", encoding="utf-8") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        directory_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 __all__ = [
     "INLINE_BODY_MAX_BYTES",
     "OBSERVATION_BODY_CODEC",
@@ -299,4 +332,7 @@ __all__ = [
     "canonical_text_chunks",
     "persist_observation_body",
     "render_observation_body_text",
+    "saved_json",
+    "write_json_atomic",
+    "write_text_atomic",
 ]

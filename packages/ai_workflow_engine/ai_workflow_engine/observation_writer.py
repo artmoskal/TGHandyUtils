@@ -7,11 +7,9 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 import re
 from typing import Any, Iterable, Literal, Optional
-import uuid
 
 from ai_workflow_engine.engine.capabilities import (
     DetailSink,
@@ -50,7 +48,7 @@ from ai_workflow_engine.observation_finalization import (
     sum_optional_cost,
 )
 from ai_workflow_engine.observation_retention import prune_observation_bundles
-from ai_workflow_engine.observation_values import RunValueStore
+from ai_workflow_engine.observation_values import RunValueStore, saved_json, write_json_atomic, write_text_atomic
 from ai_workflow_engine.observation_sequence import ObservationSequence, owned_run_updates
 from ai_workflow_engine.usage_events import JsonlUsageSink, UsageSink
 from ai_workflow_engine.workflow import WorkflowDefinition
@@ -230,11 +228,11 @@ class ObservationRunBundle:
                 provider_evidence=ProviderEvidenceIntegrity(integrity="incomplete", diagnostic=diagnostic),
             )
         definition_json = definition.model_dump_json()
-        _write_text_atomic(self.path / "definition.json", definition_json)
+        write_text_atomic(self.path / "definition.json", definition_json)
         usage_events = materialize_usage_events(usage)
         manifest = self._archive_artifacts(list(artifacts or []))
         artifact_manifest_path = self.path / ARTIFACT_MANIFEST_NAME
-        _write_json_atomic(artifact_manifest_path, manifest)
+        write_json_atomic(artifact_manifest_path, manifest)
         meta_model = ObservationBundleMetaV4(
             bundle_schema_version=BUNDLE_SCHEMA_VERSION,
             run_id=str(self.run_id),
@@ -279,7 +277,7 @@ class ObservationRunBundle:
         meta = json.loads(meta_model.model_dump_json())
         if meta.get("correlation_id") is None:
             meta.pop("correlation_id", None)
-        _write_json_atomic(self.path / "meta.json", meta)
+        write_json_atomic(self.path / "meta.json", meta)
         if self.retention_limit is not None:
             prune_observation_bundles(
                 self.base_dir,
@@ -408,15 +406,15 @@ def write_minimal_abandoned_meta(
     prior = _prior_run_totals(path, run_id=run_id, segment_index=segment_index)
     definition_json = definition.model_dump_json()
     definition_path = path / "definition.json"
-    if _saved_json(definition_path) is None:
-        _write_text_atomic(definition_path, definition_json)
+    if saved_json(definition_path) is None:
+        write_text_atomic(definition_path, definition_json)
     elif definition_path.read_bytes() != definition_json.encode("utf-8"):
         raise ValueError("interrupted observation definition differs from native recovery")
     artifact_manifest_path = path / ARTIFACT_MANIFEST_NAME
-    manifest = _saved_json(artifact_manifest_path)
+    manifest = saved_json(artifact_manifest_path)
     if manifest is None:
         manifest = []
-        _write_json_atomic(artifact_manifest_path, manifest)
+        write_json_atomic(artifact_manifest_path, manifest)
     meta_model = ObservationBundleMetaV4(
         bundle_schema_version=BUNDLE_SCHEMA_VERSION,
         run_id=run_id,
@@ -457,7 +455,7 @@ def write_minimal_abandoned_meta(
     meta = json.loads(meta_model.model_dump_json())
     if meta.get("correlation_id") is None:
         meta.pop("correlation_id", None)
-    _write_json_atomic(path / "meta.json", meta)
+    write_json_atomic(path / "meta.json", meta)
 
 
 def _prior_run_totals(
@@ -512,37 +510,6 @@ def _require_v4_initial_segment(run_path: Path, run_id: str) -> None:
             "does not match the requested logical run"
         )
 
-
-def _saved_json(path: Path) -> Any:
-    """The saved JSON value, or None when the file is absent or a crash left it half written."""
-
-    try:
-        return json.loads(path.read_bytes())
-    except (FileNotFoundError, ValueError):
-        return None
-
-
-def _write_json_atomic(path: Path, payload: Any) -> None:
-    _write_text_atomic(path, json.dumps(payload, sort_keys=True, indent=2))
-
-
-def _write_text_atomic(path: Path, text: str) -> None:
-    """Commit one file with an fsynced sibling temp and atomic replace."""
-
-    temporary = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
-    try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-        directory_fd = os.open(path.parent, os.O_RDONLY)
-        try:
-            os.fsync(directory_fd)
-        finally:
-            os.close(directory_fd)
-    finally:
-        temporary.unlink(missing_ok=True)
 
 
 def _artifact_filename(artifact_id: str, source: Path, used: set[str]) -> str:

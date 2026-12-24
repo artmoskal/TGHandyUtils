@@ -2083,14 +2083,18 @@ def test_abandoned_reconciliation_never_certifies_incomplete_provider_call(tmp_p
 
 
 def test_meta_commit_failure_leaves_no_partial_commit_marker(tmp_path, monkeypatch):
-    import ai_workflow_engine.observation_writer as writer
+    import os
 
     bundle = open_observation_run_bundle(tmp_path, "atomic-meta")
 
-    def fail_replace(_source, _target):
-        raise OSError("atomic replace unavailable")
+    replace = os.replace
 
-    monkeypatch.setattr(writer.os, "replace", fail_replace)
+    def fail_replace(source, target):
+        if Path(target).name == "meta.json":
+            raise OSError("atomic replace unavailable")
+        replace(source, target)
+
+    monkeypatch.setattr(os, "replace", fail_replace)
     with pytest.raises(OSError, match="atomic replace unavailable"):
         bundle.finalize(WorkflowBuilder("wf").step("s").build(), status="failed")
 
@@ -2315,14 +2319,14 @@ def test_recovery_replaces_a_file_that_a_crash_left_half_written(tmp_path, name)
 
 
 def test_a_full_disk_while_closing_a_record_leaves_no_half_written_file(tmp_path, monkeypatch):
-    import ai_workflow_engine.observation_writer as writer
+    import os
 
     bundle = open_observation_run_bundle(tmp_path, "full-disk")
 
     def full(descriptor):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(writer.os, "fsync", full)
+    monkeypatch.setattr(os, "fsync", full)
     with pytest.raises(OSError):
         bundle.finalize(WorkflowBuilder("wf").step("s").build(), status="completed")
     assert not (bundle.path / "definition.json").exists()
