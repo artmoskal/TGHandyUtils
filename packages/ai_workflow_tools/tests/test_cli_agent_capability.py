@@ -117,6 +117,8 @@ async def test_claude_flavor_happy_path_maps_envelope_usage_and_subscription_cos
         "--mcp-config",
         record["argv"][2],
         "--strict-mcp-config",
+        "--tools",
+        "",
         "--allowedTools",
         "mcp__browser__click",
         "--output-format",

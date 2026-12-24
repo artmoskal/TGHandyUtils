@@ -49,7 +49,8 @@ class CliAgentRequest(BaseModel):
     workspace_dir: Optional[str] = None
     mcp_servers: List[McpServerConfig] = Field(default_factory=list)
     # Tri-state (claude_p): None -> DEFAULT_AGENT_TOOLS; [] -> explicit no-tools
-    # (`--tools ""`); non-empty -> EXACT override, never merged with defaults.
+    # (`--tools ""`); non-empty -> EXACT override, never merged with defaults: other built-in
+    # tools do not exist in the run (`--tools`), and the listed ones need no permission.
     # codex_exec governs tools via --sandbox and rejects non-None values loudly.
     allowed_tools: Optional[List[str]] = None
     input_assets: List[EvidenceRef] = Field(default_factory=list)

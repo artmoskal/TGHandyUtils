@@ -130,6 +130,24 @@ def codex_model_argv(
     return ["--model", model]
 
 
+def claude_builtin_tools(allowed_tools: "list[str] | tuple[str, ...]") -> list[str]:
+    """The built-in tools an allow-list names, without permission scopes and MCP tools."""
+
+    names = (tool.split("(", 1)[0] for tool in allowed_tools if not tool.startswith("mcp__"))
+    return list(dict.fromkeys(names))
+
+
+def claude_tools_argv(allowed_tools: "list[str] | tuple[str, ...]") -> list[str]:
+    """An explicit tool list as a limit AND a permission.
+
+    ``--tools`` decides which built-in tools exist in the run (MCP tools are not affected by it);
+    ``--allowedTools`` only lets the named ones run without asking.
+    """
+
+    argv = ["--tools", ",".join(claude_builtin_tools(allowed_tools))]
+    return [*argv, "--allowedTools", *allowed_tools] if allowed_tools else argv
+
+
 def _build_claude_p_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
     workspace = _ensure_workspace(request.workspace_dir)
     # mkstemp: readable by this user only from the start, and its own file per episode, so
@@ -154,7 +172,7 @@ def _build_claude_p_invocation(flavor: CliFlavor, request: CliAgentRequest) -> C
         # silently inherit CLI defaults — the exact ambiguity the tri-state removes.
         argv.extend(["--tools", ""])
     else:
-        argv.extend(["--allowedTools", *request.allowed_tools])
+        argv.extend(claude_tools_argv(request.allowed_tools))
     # Q0.1: typed model + CLI budget are REAL argv controls, not post-hoc labels.
     argv.extend(claude_control_argv(request.model, request.cli_max_budget_usd, request.extra_argv))
     argv.extend(["--output-format", "json", *request.extra_argv])
