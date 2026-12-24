@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import ast
@@ -422,6 +423,24 @@ def test_test_wrapper_never_collects_a_batch_by_running_it():
     text = (Path(__file__).resolve().parents[2] / "test.sh").read_text(encoding="utf-8")
 
     assert "python -m pytest -o addopts= --collect-only " in text
+
+
+def test_test_wrapper_builds_the_image_for_the_current_dependencies(tmp_path: Path):
+    """The checkout is mounted, but installed libraries come only from the image."""
+
+    (tmp_path / "repo").mkdir()
+    environment_file = tmp_path / "repo" / "environment.yml"
+    labels = []
+    for pinned in ("openai==1", "openai==1", "openai==2"):
+        environment_file.write_text(pinned, encoding="utf-8")
+        completed, trace = _invoke_copied_test_wrapper(tmp_path, "unit")
+        assert completed.returncode == 0, completed.stderr
+        calls = trace.with_name(trace.name + ".calls").read_text(encoding="utf-8")
+        assert calls.index(" build bot-test") < calls.index(" run --rm")
+        labels.append(re.search(r"Test image inputs: (\S+)", completed.stdout).group(1))
+
+    assert labels[0] == labels[1]
+    assert labels[1] != labels[2]
 
 
 @pytest.mark.unit

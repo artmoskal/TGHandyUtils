@@ -198,6 +198,17 @@ docker-compose -f docker-compose.test.yml down --remove-orphans --volumes 2>/dev
 # Create test results directory
 mkdir -p test-results
 
+# The checkout is mounted into the container, so only the image can hold stale libraries. Compose
+# builds a missing image but never replaces an old one, so build again when an input changed.
+IMAGE_INPUTS="$(cd "$REPO_ROOT" && cat environment.yml infra/Dockerfile packages/*/pyproject.toml 2>/dev/null | cksum | awk '{print $1}')" || true
+export TG_TEST_IMAGE_INPUTS="$IMAGE_INPUTS"
+echo "Test image inputs: $IMAGE_INPUTS"
+BUILT_INPUTS="$(docker image inspect --format '{{index .Config.Labels "tghandyutils.test-image-inputs"}}' "${COMPOSE_PROJECT_NAME}-bot-test" 2>/dev/null || true)"
+if [ "$BUILT_INPUTS" != "$IMAGE_INPUTS" ]; then
+    echo "📦 Building the test image (missing, or its dependencies changed)..."
+    docker-compose -f docker-compose.test.yml build bot-test
+fi
+
 # Function to run tests (with or without batching)
 run_tests() {
     local test_files="$1"

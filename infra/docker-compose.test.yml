@@ -5,6 +5,9 @@ services:
     build:
       context: ../
       dockerfile: infra/Dockerfile
+      labels:
+        # test.sh compares this with the current dependency files and rebuilds when they differ.
+        tghandyutils.test-image-inputs: "${TG_TEST_IMAGE_INPUTS:-}"
     env_file: "${TG_TEST_ENV_FILE:-../.env}"
     environment:
       # Python path for imports

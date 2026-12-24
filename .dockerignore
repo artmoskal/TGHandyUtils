@@ -7,6 +7,7 @@ __pycache__
 .env.sample
 *.md
 tests/
+infra/test-results/
 infra/docker-compose.test*.yml
 CLAUDE.md
 CLAUDE.local.md
