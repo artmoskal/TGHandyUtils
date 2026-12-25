@@ -5,14 +5,29 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.8` is the release candidate.**
-> `engine-v0.15.5` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.15.9` is the release candidate.**
+> `engine-v0.15.8` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.9 release delta.** Only the tools package changes behaviour. Engine `0.15.9`, tools `0.7.29`,
+> and viewer `0.4.29` provide unique artifact identities; engine and viewer differ from 0.15.8 only in
+> their version. Coming from 0.15.5, read the 0.15.8 delta below as well.
+>
+> - **New and off by default: a subscription allowance check.** `check_subscription_allowance()` reads how
+>   much of the Claude or Codex subscription is left, at most every 30 minutes, and refuses at 2% or less.
+>   `ConsoleLLMClient`, `ConsoleChatModel` and `CliAgentRequest` do it before a run when you set
+>   `allowance_floor`. The Codex read costs nothing; the Claude read is one small haiku call that is not in
+>   the usage records. See [its guide](../ai_workflow_tools/README.md#allowance-check).
+> - `locked_subscription_run` accepts `CLAUDE_CODE_OAUTH_TOKEN` (containers). With `allowance_floor` it
+>   reads its own allowance event and makes no extra call. No real token was tried yet.
+> - A locked run whose sign-in Claude refuses fails with the diagnostic category `authentication`;
+>   before, it complained about overage. This is the only change without a new setting, apart from the
+>   token: a locked run used to be refused when the token was the only sign-in.
 >
 > **v0.15.8 release delta.** `engine-v0.15.6` and `engine-v0.15.7` were tagged and never published, so this
 > delta is described from 0.15.5; never pin either of them. This release
@@ -303,8 +318,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.8`, tools `0.7.28`, viewer `0.4.28`; the companions change behaviour
-> too (see the 0.15.8 delta above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.9`, tools `0.7.29`, viewer `0.4.29`; the companions change behaviour
+> too (see the 0.15.9 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
