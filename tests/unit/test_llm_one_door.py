@@ -206,6 +206,8 @@ def test_claude_p_backend_routes_with_subscription_facts():
     assert text_client.timeout_s == 99
     assert isinstance(chat_client, ConsoleChatModel)
     assert chat_client.timeout_s == 99
+    # the card text must not stay in a session file
+    assert text_client.extra_argv == chat_client.extra_argv == ["--no-session-persistence"]
     assert llm_cost_class("claude-p") == "subscription_notional"
     assert llm_provider_label("claude-p") == "claude_p"
     # staged vision: images become workspace files the CLI reads itself

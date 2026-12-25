@@ -222,6 +222,10 @@ register_llm_backend(
 # environment (container/Pi: install the CLI + provide CLAUDE_CODE_OAUTH_TOKEN from
 # `claude setup-token`). A missing binary fails loudly at call time with a clear message.
 
+# Otherwise Claude keeps a session file with the card text after every run.
+_CLAUDE_ARGV = ("--no-session-persistence",)
+
+
 def _allowance_floor(config: IConfig) -> Optional[float]:
     """Refuse a subscription run when this share or less is left. 0 or empty: no check."""
     return float(getattr(config, "WORKFLOW_SUBSCRIPTION_ALLOWANCE_FLOOR", 0) or 0) or None
@@ -232,6 +236,7 @@ def _build_claude_p_text(config: IConfig):
 
     return ConsoleLLMClient(
         claude_p,
+        extra_argv=_CLAUDE_ARGV,
         timeout_s=float(getattr(config, "ANKI_CLAUDE_P_TIMEOUT_SECONDS", 240)),
         allowance_floor=_allowance_floor(config),
         subscription_mode=True,
@@ -243,6 +248,7 @@ def _build_claude_p_chat(config: IConfig):
 
     return ConsoleChatModel(
         claude_p,
+        extra_argv=_CLAUDE_ARGV,
         timeout_s=float(getattr(config, "ANKI_CLAUDE_P_TIMEOUT_SECONDS", 240)),
         allowance_floor=_allowance_floor(config),
     )
