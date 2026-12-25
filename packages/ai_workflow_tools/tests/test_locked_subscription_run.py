@@ -33,7 +33,6 @@ from ai_workflow_tools.cli_agents.usage import parse_cli_process_output
 pytestmark = pytest.mark.unit
 
 SCHEMA = {"type": "object", "properties": {"price": {"type": "integer"}}, "required": ["price"]}
-SIGNED_IN = {"loggedIn": True, "authMethod": "claude.ai", "apiProvider": "firstParty", "subscriptionType": "max"}
 FOUND = ('Web search results for query: "example query"\n\nLinks: [{"title":"Example","url":"https://example.com/a"}]'
          "\n\nThe price is 5.\n\n\nREMINDER: You MUST include the sources above in your response to the user using "
          "markdown hyperlinks.")
@@ -44,11 +43,8 @@ import json, os, sys, time
 from pathlib import Path
 here = Path(__file__).parent
 plan = json.loads((here / "plan.json").read_text())
-if sys.argv[1:] == ["auth", "status"]:
-    with (here / "sign_ins").open("a") as log:
-        log.write("x")
-    print(plan["sign_in"])
-    raise SystemExit(plan["sign_in_exit"])
+with (here / "calls").open("a") as log:
+    log.write("x")
 (here / "seen.json").write_text(json.dumps(
     {"argv": sys.argv[1:], "env": dict(os.environ), "stdin": sys.stdin.read(), "files": os.listdir()}))
 for line in plan["lines"]:
@@ -101,11 +97,9 @@ class _Fake:
         self.summary = WorkflowUsageSummary()
         self.plan(GOOD)
 
-    def plan(self, events, *, sign_in=SIGNED_IN, sign_in_exit=0, exit=0):
+    def plan(self, events, *, exit=0):
         lines = [json.dumps(e) if isinstance(e, dict) else e for e in events]
-        said = sign_in if isinstance(sign_in, str) else json.dumps(sign_in)
-        (self.folder / "plan.json").write_text(json.dumps(
-            {"lines": lines, "sign_in": said, "sign_in_exit": sign_in_exit, "exit": exit}))
+        (self.folder / "plan.json").write_text(json.dumps({"lines": lines, "exit": exit}))
 
     async def run(self, context, capability=None, **fields):
         request = {"prompt": "What does it cost?", "allowed_tools": [], "json_schema": SCHEMA, "timeout_s": 30,
@@ -125,7 +119,7 @@ class _Fake:
 
 @pytest.fixture
 def claude(tmp_path, monkeypatch):
-    for name in (*subscription.REFUSED_ENVIRONMENT, subscription.TOKEN_NAME):
+    for name in (*subscription.REFUSED_ENVIRONMENT, "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(allowance, "_KEPT", {})
     folder = tmp_path / "fake"
@@ -199,34 +193,6 @@ async def test_another_way_to_pay_in_the_environment_refuses_the_run(claude, cap
     assert not claude.started and claude.summary.events == []
 
 
-@pytest.mark.parametrize("sign_in", [
-    "not json", "[]", {}, {**SIGNED_IN, "loggedIn": False}, {**SIGNED_IN, "loggedIn": "yes"},
-    {**SIGNED_IN, "authMethod": "api_key"}, {**SIGNED_IN, "apiProvider": "bedrock"},
-    {**SIGNED_IN, "subscriptionType": None}])
-async def test_any_other_sign_in_refuses_the_run(claude, capability_context, sign_in):
-    claude.plan(GOOD, sign_in=sign_in)
-    done = await claude.run(capability_context)
-    assert done.status == "failed" and "sign" in done.error
-    assert not claude.started
-
-
-async def test_the_sign_in_is_checked_before_every_run(claude, capability_context):
-    results = await asyncio.gather(*(claude.run(capability_context) for _ in range(4)))
-    assert [done.status for done in results] == ["accepted"] * 4
-    assert (claude.folder / "sign_ins").read_text() == "xxxx"
-
-    claude.plan(GOOD, sign_in={**SIGNED_IN, "loggedIn": False})
-    after_the_logout = await claude.run(capability_context)
-    assert after_the_logout.status == "failed" and "sign" in after_the_logout.error
-
-
-async def test_a_failed_sign_in_check_refuses_the_run_whatever_it_printed(claude, capability_context):
-    claude.plan(GOOD, sign_in_exit=1)
-    done = await claude.run(capability_context)
-    assert done.status == "failed" and "sign" in done.error
-    assert not claude.started
-
-
 @pytest.mark.parametrize("change", [
     lambda request: request.extra_argv.append("--dangerously-skip-permissions"),
     lambda request: request.allowed_tools.append("mcp__mail__send"),
@@ -239,33 +205,15 @@ async def test_a_request_that_was_opened_after_it_was_built_does_not_start(claud
     assert not claude.started
 
 
-async def test_a_change_to_the_request_during_the_sign_in_check_does_not_reach_the_command(
-    claude, capability_context, monkeypatch
-):
-    request = CliAgentRequest(
-        prompt="p", allowed_tools=[], json_schema=SCHEMA, timeout_s=30, locked_subscription_run=True)
-    check = subscription._check_sign_in
-
-    def check_and_change(*args):
-        request.extra_argv.append("--dangerously-skip-permissions")
-        request.allowed_tools.append("Bash")
-        return check(*args)
-
-    monkeypatch.setattr(subscription, "_check_sign_in", check_and_change)
-    done = await CliAgentCapability(claude.flavor)(capability_context, request)
-    assert done.status == "accepted", done.error
-    assert not {"--dangerously-skip-permissions", "Bash"} & set(claude.seen["argv"])
-
-
-async def test_a_missing_program_refuses_the_run(claude, capability_context):
+async def test_a_missing_program_raises_as_in_an_ordinary_run(claude, capability_context):
     capability = CliAgentCapability(claude_p.model_copy(update={"base_argv": ["/no/such/claude", "-p"]}))
-    done = await claude.run(capability_context, capability)
-    assert done.status == "failed" and "sign" in done.error
+    with pytest.raises(FileNotFoundError):  # the engine makes a failed step of it
+        await claude.run(capability_context, capability)
 
 
 @pytest.mark.parametrize("init", [
     _init(["StructuredOutput", "Bash"]), _init([]), _init(["StructuredOutput"], [{"name": "mail"}]),
-    _init(key="ANTHROPIC_API_KEY"), _init(key=None), {"type": "system", "subtype": "init"}])
+    _init(key="ANTHROPIC_API_KEY"), _init(key="/login managed key"), _init(key=None), {"type": "system", "subtype": "init"}])
 async def test_a_run_that_starts_differently_is_stopped_at_once(claude, capability_context, init):
     claude.plan([init, 20, *GOOD[1:]])
     done = await asyncio.wait_for(claude.run(capability_context), 15)
@@ -383,44 +331,30 @@ def test_codex_refuses_the_locked_run(tmp_path):
         build_cli_agent_invocation(codex_exec, request)
 
 
-# What `claude auth status` says with CLAUDE_CODE_OAUTH_TOKEN set, and what a made-up token leads to
-# (2.1.358, 25 Dec 2026). No real token was tried.
-TOKEN_SIGN_IN = {"loggedIn": True, "authMethod": "oauth_token", "apiProvider": "firstParty", "loginExpiresAt": None}
-REFUSED_SIGN_IN = [
-    _init(["StructuredOutput"]),
-    {"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 401, "error": "authentication_failed"},
-    {"type": "assistant", "error": "authentication_failed", "message": {"content": [
-        {"type": "text", "text": "Failed to authenticate. API Error: 401 OAuth access token is invalid."}]}},
-    {**_result(is_error=True, api_error_status=401, api_error_type="authentication_error", structured_output=None,
-               result="Failed to authenticate. API Error: 401 OAuth access token is invalid.", total_cost_usd=0),
-     "usage": {"input_tokens": 0, "output_tokens": 0}},
-]
+# Seen with a made-up token and with no sign-in at all (2.1.358, 25 Dec 2026). No real token was tried.
+def _refused_sign_in(text, **fields):
+    return [
+        {"type": "system", "subtype": "ui_invalidate"}, _init(["StructuredOutput"]),
+        {"type": "assistant", "error": "authentication_failed", "message": {"content": [{"type": "text", "text": text}]}},
+        {**_result(is_error=True, structured_output=None, result=text, total_cost_usd=0, **fields),
+         "usage": {"input_tokens": 0, "output_tokens": 0}},
+    ]
 
 
-async def test_a_token_signs_the_locked_run_in(claude, capability_context, monkeypatch):
+async def test_a_token_reaches_the_locked_run(claude, capability_context, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token-value")
-    monkeypatch.setenv("SECRET_OF_THE_PARENT", "x")
-    claude.plan(GOOD, sign_in=TOKEN_SIGN_IN)
     done = await claude.run(capability_context)
     assert done.status == "accepted", done.error
     assert claude.seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "token-value"
-    assert "SECRET_OF_THE_PARENT" not in claude.seen["env"] and "token-value" not in repr(claude.seen["argv"])
+    assert "token-value" not in repr(claude.seen["argv"])
 
 
-@pytest.mark.parametrize("token, sign_in", [
-    (None, TOKEN_SIGN_IN), ("t", SIGNED_IN), ("t", {**TOKEN_SIGN_IN, "apiProvider": "bedrock"}),
-    ("t", {**TOKEN_SIGN_IN, "loggedIn": False})])
-async def test_the_sign_in_must_be_the_one_that_was_given(claude, capability_context, monkeypatch, token, sign_in):
-    if token:
-        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
-    claude.plan(GOOD, sign_in=sign_in)
-    done = await claude.run(capability_context)
-    assert done.status == "failed" and "sign" in done.error and not claude.started
-
-
-async def test_a_refused_sign_in_has_its_own_name(claude, capability_context, monkeypatch):
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "made-up")
-    claude.plan(REFUSED_SIGN_IN, sign_in=TOKEN_SIGN_IN, exit=1)
+@pytest.mark.parametrize("events", [
+    _refused_sign_in("Failed to authenticate. API Error: 401 OAuth access token is invalid.",
+                     api_error_status=401, api_error_type="authentication_error"),
+    _refused_sign_in("Not logged in · Please run /login")])
+async def test_a_refused_sign_in_has_its_own_name(claude, capability_context, events):
+    claude.plan(events, exit=1)
     done = await claude.run(capability_context)
     assert done.status == "failed" and "sign-in" in done.error and "overage" not in done.error
     assert done.metadata["provider_error_diagnostic"]["category"] == "authentication"
@@ -455,7 +389,7 @@ async def test_a_locked_run_stops_at_the_floor_and_the_next_one_does_not_start(
 async def test_a_locked_run_with_enough_left_makes_no_extra_call_and_off_means_off(claude, capability_context):
     done = await claude.run(capability_context, allowance_floor=0.02)
     assert done.status == "accepted", done.error
-    assert (claude.folder / "sign_ins").read_text() == "x"
+    assert (claude.folder / "calls").read_text() == "x"
     assert [window.used for window in allowance._KEPT["claude_p"].windows] == [0.7]
 
     claude.plan([_init(), _tool("StructuredOutput", {"price": 5}), _rate(status="rejected"), _result()])

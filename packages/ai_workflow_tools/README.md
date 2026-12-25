@@ -186,17 +186,17 @@ result = await claude(context, CliAgentRequest(
 ))
 ```
 
-- It does not start when the environment names another way to pay (`ANTHROPIC_API_KEY` and similar),
-  or when `claude auth status` fails or shows anything but a claude.ai subscription. It asks before
-  every run, which took about 0.1 seconds on a Mac.
-- With `CLAUDE_CODE_OAUTH_TOKEN` in the environment (containers) the run gets that token and must sign
-  in with it. `claude auth status` accepts any text as a token, so a dead or wrong one shows only in
-  the run: it fails with `metadata["provider_error_diagnostic"]["category"] == "authentication"`.
-  Seen with a made-up token on 2.1.358; no real token was tried.
+- It does not start when the environment names another way to pay (`ANTHROPIC_API_KEY` and similar).
+- It uses the machine's Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` when that is set (containers).
+  Without a sign-in, or with one that Claude refuses, it fails with
+  `metadata["provider_error_diagnostic"]["category"] == "authentication"`. Seen on 2.1.358 with no
+  sign-in and with a made-up token; no real token was tried.
+- It is stopped at the start when Claude reports an API key as the sign-in, also a stored console
+  login. That counts even if the token is set too: use a home folder without the console login.
 - With `allowance_floor` the run makes no extra call. It reads its own allowance event by the rules of
   "Allowance check" below and fails when too little is left, even if the answer was already there. The
   reading is kept, so the next run within 30 minutes is refused before it starts.
-- It is stopped when it has or calls another tool than asked for, or has an MCP server or an API key.
+- It is stopped when it has or calls another tool than asked for, or has an MCP server.
 - It fails and gives no answer when it reports paid overage, or does not clearly say that it is off.
   Its usage is still recorded. `text` and `parsed` hold an answer only when the run is accepted.
 - `tool_uses` holds the searches and what they returned. For `WebSearch` the output is one text: a list

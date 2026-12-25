@@ -149,7 +149,6 @@ def _engine(folder, claude: _Claude):
 def claude(monkeypatch):
     for name in subscription.REFUSED_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setattr(subscription, "_check_sign_in", lambda *_: None)
     return _Claude()
 
 

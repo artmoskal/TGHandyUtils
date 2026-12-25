@@ -1,7 +1,7 @@
 """The locked-down subscription run of ``claude -p`` (``CliAgentRequest.locked_subscription_run``).
 
-It fails closed: another way to pay in the environment, another sign-in, other tools than asked
-for, or a run that does not clearly say it is not on paid overage gives an error and no answer.
+It fails closed: another way to pay in the environment, an API key as the sign-in, other tools than
+asked for, or a run that does not clearly say it is not on paid overage gives an error and no answer.
 
 Overage is DETECTED, not prevented. Its report has no fixed place: once it came after the answer,
 twice after the first tool call. A run gives one report, so a run that went on after "false" is not
@@ -15,14 +15,13 @@ import asyncio
 from dataclasses import replace
 import json
 import os
-import subprocess
 from typing import Any, Awaitable, Callable
 
 from ai_workflow_engine.models import CapabilityResult
 
 from .allowance import AllowanceError, keep_claude_event, refuse_if_used_up
 from .assembly import claude_builtin_tools
-from .models import REFUSED_ENVIRONMENT, CliAgentRequest, CliFlavor, CliToolUse
+from .models import REFUSED_ENVIRONMENT, CliAgentRequest, CliToolUse
 from .usage import (
     ClaudeQuotaDiagnostic,
     ParsedCliOutput,
@@ -32,10 +31,8 @@ from .usage import (
     _stringify_text,
 )
 
-# From `claude setup-token`: a subscription sign-in without a sign-in folder (containers).
-TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"
-CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR")
-SIGN_IN_TIMEOUT_S = 30
+# The token comes from `claude setup-token`: a subscription sign-in for containers.
+CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR", "CLAUDE_CODE_OAUTH_TOKEN")
 # After an overage report the result, with its usage, normally follows at once. A run that goes
 # on working instead is stopped.
 OVERAGE_GRACE_S = 5.0
@@ -46,59 +43,15 @@ class SubscriptionRunRefused(RuntimeError):
     """The run did not start: it might not be on the subscription."""
 
 
-async def locked_child_environment(flavor: CliFlavor) -> dict[str, str]:
-    """The child's whole environment, after both checks that must pass before a start."""
+def locked_child_environment() -> dict[str, str]:
+    """The child's whole environment. Refuses when the parent's names another way to pay."""
 
     found = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name)]
     if found:
         raise SubscriptionRunRefused(
             f"locked subscription run refused: {', '.join(found)} is set, so the call might be paid"
         )
-    env = {name: os.environ[name] for name in CHILD_ENVIRONMENT if name in os.environ}
-    if os.environ.get(TOKEN_NAME):
-        env[TOKEN_NAME] = os.environ[TOKEN_NAME]
-    program = tuple(item for item in flavor.base_argv if item != "-p")
-    await asyncio.to_thread(_check_sign_in, program, env)
-    return env
-
-
-def _check_sign_in(program: tuple[str, ...], env: dict[str, str]) -> None:
-    """Accept only a Claude subscription sign-in. Asked before every run: the account can change.
-
-    A token is not checked by this: Claude says "signed in" for any text in it, and names no plan.
-    A wrong one ends the run with the category ``authentication``.
-    """
-
-    try:
-        done = subprocess.run(
-            [*program, "auth", "status"],
-            env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=SIGN_IN_TIMEOUT_S,
-        )
-        said = json.loads(done.stdout)
-    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-        raise SubscriptionRunRefused(
-            f"locked subscription run refused: the sign-in is unknown ({type(exc).__name__})"
-        ) from None
-    if not (
-        done.returncode == 0
-        and isinstance(said, dict)
-        and said.get("loggedIn") is True
-        and said.get("apiProvider") == "firstParty"
-        and (
-            said.get("authMethod") == "oauth_token"
-            if TOKEN_NAME in env
-            else said.get("authMethod") == "claude.ai" and said.get("subscriptionType")
-        )
-    ):
-        raise SubscriptionRunRefused(
-            "locked subscription run refused: Claude is not signed in with a subscription"
-        )
-
-
-def _sign_in_failed(result: dict[str, Any]) -> bool:
-    return result.get("is_error") is True and (
-        result.get("api_error_status") == 401 or result.get("api_error_type") == "authentication_error"
-    )
+    return {name: os.environ[name] for name in CHILD_ENVIRONMENT if os.environ.get(name)}
 
 
 class LockedClaudeStream(_BoundedJsonLineAccumulator):
@@ -109,7 +62,7 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         self._schema = request.json_schema is not None
         self._expected = set(claude_builtin_tools(request.allowed_tools or ())) | ({"StructuredOutput"} if self._schema else set())
         self._allowance_floor = request.allowance_floor
-        self._started = self._not_overage = False
+        self._started = self._not_overage = self._sign_in_failed = False
         self._result: dict[str, Any] | None = None
         self._outputs: dict[str, str] = {}
         self._uses: list[tuple[str, str, dict[str, Any]]] = []
@@ -155,8 +108,8 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         if self._result is None:
             return ParsedCliOutput(text="", usage_error="usage_event_missing")
         parsed = _parse_claude_envelope_value(self._result)
-        if self.problem is None and _sign_in_failed(self._result):
-            # Nothing was asked of the model, so the run says nothing about overage either.
+        if self.problem is None and self._sign_in_failed:
+            # Such a run says nothing about overage, so this goes first.
             self._refuse("Claude refused the sign-in")
             return replace(parsed, text="", claude_quota_diagnostic=ClaudeQuotaDiagnostic("authentication"))
         if not self._started:
@@ -195,6 +148,8 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
             self._check_start(event)
         elif kind == "rate_limit_event":
             self._check_overage(event.get("rate_limit_info"))
+        elif kind == "assistant" and event.get("error") == "authentication_failed":
+            self._sign_in_failed = True  # no sign-in, or one that Claude refuses
         elif kind in ("assistant", "user"):
             self._keep_tool_use(event.get("message"))
         elif kind == "result":
@@ -211,7 +166,7 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
             )
         elif event.get("mcp_servers") != []:
             self._refuse("the run has MCP servers, or does not say", stop_after_s=0)
-        elif event.get("apiKeySource") != "none":
+        elif event.get("apiKeySource") != "none":  # the subscription and the token; a paid login names its key
             self._refuse("the run uses an API key, or does not say", stop_after_s=0)
 
     def _check_overage(self, info: Any) -> None:
@@ -261,6 +216,5 @@ __all__ = [
     "LockedClaudeStream",
     "REFUSED_ENVIRONMENT",
     "SubscriptionRunRefused",
-    "TOKEN_NAME",
     "locked_child_environment",
 ]

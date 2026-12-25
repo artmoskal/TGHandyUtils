@@ -184,7 +184,7 @@ class CliAgentCapability:
         locked_env: dict[str, str] | None = None
         if request.locked_subscription_run:
             try:
-                locked_env = await locked_child_environment(self.flavor)
+                locked_env = locked_child_environment()
             except SubscriptionRunRefused as refusal:
                 return CapabilityResult(
                     status="failed",

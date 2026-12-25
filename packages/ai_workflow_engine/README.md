@@ -25,9 +25,9 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   the usage records. See [its guide](../ai_workflow_tools/README.md#allowance-check).
 > - `locked_subscription_run` accepts `CLAUDE_CODE_OAUTH_TOKEN` (containers). With `allowance_floor` it
 >   reads its own allowance event and makes no extra call. No real token was tried yet.
-> - A locked run whose sign-in Claude refuses fails with the diagnostic category `authentication`;
->   before, it complained about overage. This is the only change without a new setting, apart from the
->   token: a locked run used to be refused when the token was the only sign-in.
+> - Changed without a setting: a locked run no longer calls `claude auth status` first. Claude's own
+>   start report still stops a run on an API key or a console login. A missing or refused sign-in now
+>   fails in the run, with the diagnostic category `authentication`.
 >
 > **v0.15.8 release delta.** `engine-v0.15.6` and `engine-v0.15.7` were tagged and never published, so this
 > delta is described from 0.15.5; never pin either of them. This release
