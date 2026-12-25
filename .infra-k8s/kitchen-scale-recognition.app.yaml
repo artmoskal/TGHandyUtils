@@ -33,6 +33,6 @@ spec:
           rollout: stop-first
           ports: [{name: http, servicePort: 8080, containerPort: 8080}]
           readiness: {kind: http, port: http, path: /healthz, initialDelaySeconds: 5, periodSeconds: 10}
-  # A tcp route gets a fixed port from the Target. No egress rule: the service calls Claude.
+  # A private HTTPS name on the tailnet, given by the Target. No egress rule: the service calls Claude.
   routes:
-    - {name: recognise, service: recogniser, port: http, expose: tailnet, auth: none, mode: tcp}
+    - {name: recognise, service: recogniser, port: http, expose: tailnet, auth: none, mode: http, path: /}
