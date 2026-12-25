@@ -5,7 +5,7 @@ Welcome to the TGHandyUtils development guide! This document will help you get s
 ## 🚀 Getting Started
 
 ### Prerequisites
-- Python 3.11
+- Python 3.14 (uv installs it if it is missing)
 - Docker & Docker Compose
 - Telegram Bot Token
 - OpenAI API Key

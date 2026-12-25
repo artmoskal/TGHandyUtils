@@ -4,7 +4,7 @@ FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05
 # The routes 'claude-p' and 'codex-exec'. They sign in at runtime (CLAUDE_CODE_OAUTH_TOKEN); no sign-in is baked in.
 RUN npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.177.4
 
-FROM python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+FROM python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
 WORKDIR /app
 # git: the release tests. sqlite3: looking into the database by hand. procps: ps.
 RUN apt-get update && apt-get install -y --no-install-recommends git sqlite3 procps && rm -rf /var/lib/apt/lists/*
