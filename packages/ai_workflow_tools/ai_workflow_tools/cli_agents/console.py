@@ -44,6 +44,7 @@ from .assembly import (
     codex_prompt_transport,
     codex_structured_output_argv,
     fresh_codex_result_file,
+    inherited_environment,
 )
 from .models import CliAgentInvocation, CliFlavor
 
@@ -300,6 +301,7 @@ class ConsoleLLMClient:
                         timeout_s=process_bound.timeout_s,
                         stdin_data=invocation.stdin_data,
                         result_file=invocation.result_file,
+                        env=inherited_environment(self.flavor, subscription_mode=self.subscription_mode),
                         kill_grace_s=process_bound.kill_grace_s,
                         stdout_observer=(
                             usage_accumulator.feed
@@ -569,6 +571,7 @@ class ConsoleChatModel:
                         timeout_s=process_bound.timeout_s,
                         stdin_data=invocation.stdin_data,
                         result_file=invocation.result_file,
+                        env=inherited_environment(self.flavor, subscription_mode=True),
                         kill_grace_s=process_bound.kill_grace_s,
                         stdout_observer=(
                             usage_accumulator.feed

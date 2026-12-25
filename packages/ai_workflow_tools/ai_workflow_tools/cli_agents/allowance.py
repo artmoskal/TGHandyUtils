@@ -20,7 +20,7 @@ from typing import Any, AsyncIterator
 from weakref import WeakKeyDictionary
 
 from .flavors import claude_p, codex_exec
-from .assembly import CLAUDE_ISOLATED_ARGV
+from .assembly import CLAUDE_ISOLATED_ARGV, inherited_environment
 from .models import CliFlavor
 
 DEFAULT_FLOOR = 0.02
@@ -220,19 +220,11 @@ async def _answer(flavor: CliFlavor, process: asyncio.subprocess.Process, number
     raise AllowanceUnknown(flavor.name, "Codex ended without giving the allowance")
 
 
-# Other ways to pay for Claude than the subscription: the read must not see them.
-PAID_ENVIRONMENT = (
-    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
-)
-
-
 async def _read_claude(flavor: CliFlavor, model: str | None) -> AllowanceReading:
-    env = {name: value for name, value in os.environ.items() if name not in PAID_ENVIRONMENT}
     argv = [*flavor.base_argv, "--model", model or "haiku", "--tools", "", *CLAUDE_ISOLATED_ARGV]
     started = False
     with tempfile.TemporaryDirectory(prefix="ai-workflow-allowance-") as folder:
-        async with _child(argv, cwd=folder, env=env) as process:
+        async with _child(argv, cwd=folder, env=inherited_environment(flavor, subscription_mode=True)) as process:
             process.stdin.write(b"Reply ok")
             await process.stdin.drain()
             process.stdin.close()

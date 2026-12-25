@@ -7,7 +7,6 @@ from dataclasses import dataclass, replace
 import hashlib
 import json
 import mimetypes
-import os
 import tempfile
 import time
 from pathlib import Path
@@ -38,7 +37,7 @@ from ai_workflow_engine.usage_contract import new_provider_invocation_id
 from ai_workflow_tools.toolsets import BASH_SIDE_EFFECTS, bash_in_tools
 
 from .allowance import AllowanceError, check_kept_allowance, check_subscription_allowance
-from .assembly import build_cli_agent_invocation, resolve_effective_tools
+from .assembly import build_cli_agent_invocation, inherited_environment, resolve_effective_tools
 from .models import CliAgentRequest, CliAgentResult, CliFlavor
 from .subscription import LockedClaudeStream, SubscriptionRunRefused, locked_child_environment
 from .usage import (
@@ -240,8 +239,10 @@ class CliAgentCapability:
         if locked_env is not None:
             child_env = {**locked_env, **invocation.env}
         else:
-            # A given env replaces the inherited one, so the extra values go on top of it.
-            child_env = {**os.environ, **invocation.env} if invocation.env else {}
+            child_env = {
+                **inherited_environment(self.flavor, subscription_mode=request.subscription_mode),
+                **invocation.env,
+            }
         started = time.monotonic()
         try:
             self._record_provider_request(effective_request, input_fingerprints)

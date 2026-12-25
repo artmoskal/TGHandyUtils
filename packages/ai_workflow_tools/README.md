@@ -188,9 +188,10 @@ result = await claude(context, CliAgentRequest(
 
 - To pay with an API key instead, add `paid_api_key=True, cli_max_budget_usd=0.50` and set
   `ANTHROPIC_API_KEY`. Everything else stays locked. The rules about overage and allowance do not
-  apply, and the run is stopped unless Claude reports that key. Its cost is booked as metered spend. At the dollar limit it fails with the diagnostic category
-  `budget`; the limit is checked after the model has worked, so the cost can end above it. Nothing
-  switches to the paid way by itself.
+  apply, and the run is stopped unless Claude reports that key. The cost is booked as metered spend.
+  At the dollar limit the run fails with the diagnostic category `budget`; the limit is checked after
+  the model has worked, so the cost can end above it. Nothing switches to the paid way by itself.
+  Unproven on 25 Dec 2026: no real paid locked run was made yet, only fakes and a made-up key.
 - One machine can hold both the token and the key: the run gets only the one it chose, and never
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a cloud switch.
 - It uses the machine's Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` when that is set (containers).
@@ -283,10 +284,12 @@ they use whatever sign-in that command line finds. The package adds none of its 
   the Mac mini host said so over ssh while `/Users/ocl/.claude/.credentials.json` existed.
 - Share one sign-in folder between containers, or use the token. Do not copy the credentials
   file: the copies may invalidate each other when the sign-in renews (not reproduced by us).
-- An ordinary run (`ConsoleLLMClient`, `CliAgentRequest` without the lock) inherits the environment.
-  With `ANTHROPIC_API_KEY` set the command line uses that key and the run is paid, even with
-  `subscription_mode=True` and `allowance_floor`, which only label it and read the subscription.
-  Use a locked run there, or keep the key out of that service. An API-key sign-in of Codex is metered too,
+- A Claude run is paid only when the caller says so. With `subscription_mode=True` (the default)
+  ordinary runs do not pass on `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or
+  the Bedrock, Vertex and Foundry switches. With `subscription_mode=False` they inherit everything, and
+  a key wins over a sign-in. `ConsoleChatModel` is always on the subscription. A key stored in the
+  machine's own Claude settings or console login is not hidden: a locked run ignores the
+  settings and refuses the console login. An API-key sign-in of Codex is metered too,
   and the command line does not report which one it used.
 - `locked_subscription_run` accepts an interactive claude.ai sign-in, the token, or with
   `paid_api_key=True` the API key. It refuses Codex.

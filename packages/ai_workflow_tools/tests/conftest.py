@@ -114,8 +114,9 @@ class AllowanceCli:
 @pytest.fixture
 def allowance_cli(tmp_path, monkeypatch):
     from ai_workflow_tools.cli_agents import allowance
+    from ai_workflow_tools.cli_agents.assembly import PAID_ENVIRONMENT
 
-    for name in allowance.PAID_ENVIRONMENT:
+    for name in PAID_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(allowance, "_KEPT", {})
     folder = tmp_path / "allowance"

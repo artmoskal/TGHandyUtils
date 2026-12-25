@@ -20,6 +20,19 @@ CLAUDE_ISOLATED_ARGV = (
     "--output-format", "stream-json", "--verbose",
 )
 
+# Other ways to pay for Claude than the subscription.
+PAID_ENVIRONMENT = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+)
+
+
+def inherited_environment(flavor: CliFlavor, *, subscription_mode: bool) -> dict[str, str]:
+    """Our environment for the child. A Claude run on the subscription never sees a way to pay."""
+
+    hidden = PAID_ENVIRONMENT if subscription_mode and flavor.name == claude_p.name else ()
+    return {name: value for name, value in os.environ.items() if name not in hidden}
+
 
 def resolve_effective_tools(flavor: CliFlavor, request: CliAgentRequest) -> tuple[str, ...]:
     """The tool set the CLI will actually run with, after tri-state resolution.

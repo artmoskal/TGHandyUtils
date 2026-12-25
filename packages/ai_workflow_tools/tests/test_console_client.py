@@ -1634,9 +1634,9 @@ async def test_a_missing_command_is_an_unknown_allowance():
 
 
 async def test_the_claude_read_stays_on_the_subscription_beside_a_key(allowance_cli, claude_allowance, monkeypatch):
-    from ai_workflow_tools.cli_agents import allowance
+    from ai_workflow_tools.cli_agents.assembly import PAID_ENVIRONMENT
 
-    for name in allowance.PAID_ENVIRONMENT:
+    for name in PAID_ENVIRONMENT:
         monkeypatch.setenv(name, "x")
     await check_subscription_allowance(allowance_cli.flavor(claude_p, *claude_allowance()))
     (call,) = allowance_cli.calls
@@ -1705,3 +1705,29 @@ def test_the_chat_model_checks_from_ordinary_and_async_code(allowance_cli, claud
 
     asyncio.run(in_a_loop()) if inside_a_loop else ask()
     assert allowance_cli.kinds == ["claude-read", "run"]
+
+
+@pytest.mark.parametrize("flavor, subscription_mode, sees_the_key", [
+    (claude_p, True, False), (claude_p, False, True), (codex_exec, True, True)])
+async def test_an_ordinary_run_is_paid_only_when_the_caller_says_so(
+    allowance_cli, capability_context, monkeypatch, tmp_path, flavor, subscription_mode, sees_the_key
+):
+    from ai_workflow_tools.cli_agents import CliAgentCapability, CliAgentRequest
+    from ai_workflow_tools.cli_agents.assembly import PAID_ENVIRONMENT
+
+    for name in PAID_ENVIRONMENT:
+        monkeypatch.setenv(name, "x")
+    fake = allowance_cli.flavor(flavor)
+    try:
+        await ConsoleLLMClient(fake, subscription_mode=subscription_mode)(LLMRequest(user="hi"))
+    except ConsoleCliError:
+        assert flavor is codex_exec  # the fake writes no result file; the environment is what counts
+    if flavor is claude_p:
+        await CliAgentCapability(fake)(capability_context, CliAgentRequest(
+            prompt="hi", timeout_s=30, workspace_dir=str(tmp_path / "w"), allowed_tools=[],
+            subscription_mode=subscription_mode))
+        if subscription_mode:
+            await asyncio.to_thread(ConsoleChatModel(fake).invoke, "hi")
+    expected = set(PAID_ENVIRONMENT) if sees_the_key else set()
+    assert allowance_cli.calls and all(set(call["paid"]) == expected for call in allowance_cli.calls)
+
