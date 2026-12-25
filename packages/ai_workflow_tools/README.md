@@ -279,9 +279,10 @@ they use whatever sign-in that command line finds. The package adds none of its 
   mounts it. On the Mac mini host `codex login status` says "Logged in using ChatGPT"
   (24 Dec 2026). Signing in from inside a pod is untested by us.
 - Property Deals (Artem, 25 Dec 2026: "should work BOTH with claude and codex and easily
-  switchable"): it takes both routes. Claude by token, Codex by mounting the Mac mini's
-  `~/.codex` the way MageQA does. A switch there re-asks every saved verdict, because the saved
-  verdicts carry the model.
+  switchable"): it takes both routes. Claude by token. Codex by its own login in its own volume
+  (`CODEX_HOME=/data/codex`, device-code login by Artem; Infra's ruling, because Codex renews
+  `auth.json` and the file should not be shared). A switch there re-asks every saved verdict,
+  because the saved verdicts carry the model.
 - Open on 25 Dec 2026: whether a second pod may share MageQA's `claude-home` (asked of the
   MageQA lead).
 
