@@ -1,0 +1,39 @@
+apiVersion: infra-k8s.artemm.io/v1alpha1
+kind: App
+# Names the food on a kitchen scale photo with Claude, on a subscription. See apps/kitchen_scale_recognition/README.md.
+metadata:
+  name: kitchen-scale-recognition
+  namespace: kitchen-scale-recognition
+spec:
+  artifacts:
+    - name: recogniser
+      source:
+        sourceBuild: {context: ., recipe: apps/kitchen_scale_recognition/Dockerfile}
+  inputs:
+    # A token from `claude setup-token`.
+    - {name: claude, kind: secret, keys: [claude-token]}
+    # The key that the caller sends as "Authorization: Bearer". An input of its own, because the caller's side reads it too.
+    - {name: caller, kind: secret, keys: [caller-token]}
+  services:
+    - name: recogniser
+      runtime:
+        container:
+          process:
+            artifact: recogniser
+            runAsUser: 10001
+            runAsGroup: 10001
+            security: restricted
+            resources: {cpu: 50m, memory: 192Mi}
+            limits: {cpu: '1', memory: 512Mi}
+            scratch: [{path: /tmp, size: 64Mi}]
+            projections:
+              - {source: {input: claude, key: claude-token}, target: {env: {name: CLAUDE_CODE_OAUTH_TOKEN}}}
+              - {source: {input: caller, key: caller-token}, target: {env: {name: KITCHEN_SCALE_KEY}}}
+          replicas: 1
+          rollout: stop-first
+          ports: [{name: http, servicePort: 8080, containerPort: 8080}]
+          readiness: {kind: http, port: http, path: /healthz, initialDelaySeconds: 5, periodSeconds: 10}
+  # A tcp route gets a fixed port from the Target. An answer may take 80 seconds and a photo several megabytes, more than
+  # an http edge usually allows. No egress rule: the service calls Claude.
+  routes:
+    - {name: recognise, service: recogniser, port: http, expose: tailnet, auth: none, mode: tcp}

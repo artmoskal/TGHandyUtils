@@ -40,6 +40,7 @@ Packages:
 
 Documentation entry points:
 
+- [`apps/kitchen_scale_recognition`](apps/kitchen_scale_recognition/README.md) — a separate small service that names food on a kitchen scale photo
 - [Consumer documentation index](packages/ai_workflow_engine/docs/README.md)
 - [Getting started](packages/ai_workflow_engine/docs/getting-started.md)
 - [Concepts and ownership](packages/ai_workflow_engine/docs/concepts.md)

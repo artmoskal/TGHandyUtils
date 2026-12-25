@@ -1,0 +1,14 @@
+[project]
+name = "kitchen-scale-recognition"
+version = "0"
+description = "Names the food on a kitchen scale photo, with Claude under a subscription."
+requires-python = ">=3.14"
+dependencies = ["aiohttp>=3.13", "ai-workflow-engine", "ai-workflow-tools"]
+
+[tool.uv]
+package = false
+
+# The packages of this same commit.
+[tool.uv.sources]
+ai-workflow-engine = { path = "../../packages/ai_workflow_engine" }
+ai-workflow-tools = { path = "../../packages/ai_workflow_tools" }
