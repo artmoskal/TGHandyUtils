@@ -20,6 +20,7 @@ from typing import Any, AsyncIterator
 from weakref import WeakKeyDictionary
 
 from .flavors import claude_p, codex_exec
+from .assembly import CLAUDE_ISOLATED_ARGV
 from .models import REFUSED_ENVIRONMENT, CliFlavor
 
 DEFAULT_FLOOR = 0.02
@@ -223,10 +224,7 @@ async def _read_claude(flavor: CliFlavor, model: str | None) -> AllowanceReading
     paid = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name)]
     if paid:
         raise AllowanceUnknown(flavor.name, f"{', '.join(paid)} is set, so the check itself might be paid")
-    argv = [
-        *flavor.base_argv, "--model", model or "haiku", "--tools", "", "--safe-mode", "--strict-mcp-config",
-        "--no-session-persistence", "--output-format", "stream-json", "--verbose",
-    ]
+    argv = [*flavor.base_argv, "--model", model or "haiku", "--tools", "", *CLAUDE_ISOLATED_ARGV]
     started = False
     with tempfile.TemporaryDirectory(prefix="ai-workflow-allowance-") as folder:
         async with _child(argv, cwd=folder) as process:

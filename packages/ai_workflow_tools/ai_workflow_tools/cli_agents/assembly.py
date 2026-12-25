@@ -13,6 +13,13 @@ from ai_workflow_tools.toolsets import DEFAULT_AGENT_TOOLS
 from .flavors import claude_p, codex_exec
 from .models import CliAgentInvocation, CliAgentRequest, CliFlavor, McpServerConfig
 
+# Runs `claude -p` without this machine's settings, hooks, plugins and MCP servers.
+CLAUDE_ISOLATED_ARGV = (
+    "--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+    "--no-chrome", "--no-session-persistence", "--permission-mode", "dontAsk",
+    "--output-format", "stream-json", "--verbose",
+)
+
 
 def resolve_effective_tools(flavor: CliFlavor, request: CliAgentRequest) -> tuple[str, ...]:
     """The tool set the CLI will actually run with, after tri-state resolution.
@@ -157,9 +164,7 @@ def _build_locked_claude_invocation(flavor: CliFlavor, request: CliAgentRequest)
         *flavor.base_argv,
         *claude_control_argv(request.model, request.cli_max_budget_usd, request.extra_argv),
         *_locked_tools_argv(request.allowed_tools or ()),
-        "--safe-mode", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-        "--no-chrome", "--no-session-persistence", "--permission-mode", "dontAsk",
-        "--output-format", "stream-json", "--verbose",
+        *CLAUDE_ISOLATED_ARGV,
     ]
     if request.json_schema is not None:
         argv.extend(["--json-schema", json.dumps(request.json_schema)])

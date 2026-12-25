@@ -339,7 +339,8 @@ request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "fail
   still refuses when nothing is left.
 - **Codex is free to ask**: `codex app-server`, about a second, no model call. **Claude's check is a
   real tiny call** (haiku unless you name a model), at most one every 30 minutes, because Claude
-  says its figure only during a call. That call is not in the workflow's usage records.
+  says its figure only during a call. That call is not in the workflow's usage records. It loads none
+  of the machine's settings, hooks, plugins or MCP servers, as in a locked run.
 - **A check at the start cannot stop a run that crosses the limit on its way.** The Codex account
   holds paid credits (`extras["hasCredits"]`), and nobody has tested whether a run past 100% spends them.
 - Claude may also report `usageScopes`. It does not say what they cover, so a scope refuses only when
@@ -347,7 +348,8 @@ request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "fail
 - The command has ended before the check returns. Codex needs a writable `CODEX_HOME` even for the
   check, and one Codex at a time per folder: it renews `auth.json` there.
 - Read for real on 25 Dec 2026: Codex 0.177.4 and 0.169.0, Claude Code 2.1.358. Not tried with
-  `CLAUDE_CODE_OAUTH_TOKEN` or on other versions; an answer of another shape is `AllowanceUnknown`.
+  `CLAUDE_CODE_OAUTH_TOKEN` or on other versions. The Claude check needs a build that knows
+  `--safe-mode` and the other isolating flags. An answer of another shape is `AllowanceUnknown`.
 
 ### Codex: web search and tools
 

@@ -1567,7 +1567,10 @@ async def test_claude_allowance_is_one_tiny_call_stopped_at_the_event(allowance_
     # Close to its limit and not at it: reported, and no reason to stop.
     assert reading.extras["usageScopes"]["others"]["0a1b"]["utilization"] == 0.99
     (call,) = allowance_cli.calls
-    assert call["argv"][:3] == ["-p", "--model", "haiku"]
+    assert call["argv"] == [
+        "-p", "--model", "haiku", "--tools", "", "--safe-mode", "--strict-mcp-config", "--setting-sources", "",
+        "--disable-slash-commands", "--no-chrome", "--no-session-persistence", "--permission-mode", "dontAsk",
+        "--output-format", "stream-json", "--verbose"]
     with pytest.raises(ProcessLookupError):
         os.kill(call["pid"], 0)
 
