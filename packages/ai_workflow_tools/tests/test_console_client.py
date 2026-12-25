@@ -1655,6 +1655,32 @@ async def test_a_missing_command_is_an_unknown_allowance():
         await check_subscription_allowance(missing)
 
 
+@pytest.mark.parametrize("ended", [True, False])
+def test_an_allowance_command_that_cannot_be_signalled_is_an_error_only_while_it_lives(monkeypatch, ended):
+    """macOS answers EPERM for a group that has ended and is not reaped yet. That is no failure to stop it."""
+
+    from types import SimpleNamespace
+
+    from ai_workflow_tools.cli_agents import allowance
+
+    def refuse(pid, sig):
+        raise PermissionError
+
+    def ask(pid, sig):
+        assert sig == 0  # it only asks
+        if not ended:
+            raise PermissionError
+
+    monkeypatch.setattr(allowance.os, "killpg", refuse)
+    monkeypatch.setattr(allowance.os, "kill", ask)
+    process = SimpleNamespace(pid=4242)
+    if ended:
+        allowance._signal(process, 9)
+    else:
+        with pytest.raises(PermissionError):
+            allowance._signal(process, 9)
+
+
 async def test_the_claude_read_stays_on_the_subscription_beside_a_key(allowance_cli, claude_allowance, monkeypatch):
     from ai_workflow_tools.cli_agents.assembly import PAID_ENVIRONMENT
 

@@ -1041,6 +1041,25 @@ def test_gate_evidence_comes_from_executed_command_and_bounded_log(
     )
 
 
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_gate_group_that_cannot_be_signalled_is_an_error_only_while_it_lives(monkeypatch, ended):
+    def refuse(pid, sig):
+        raise PermissionError
+
+    def ask(pid, sig):
+        assert sig == 0  # it only asks
+        if not ended:
+            raise PermissionError
+
+    monkeypatch.setattr(cli.os, "killpg", refuse)
+    monkeypatch.setattr(cli.os, "kill", ask)
+    if ended:
+        cli._signal_group(4242, 9)
+    else:
+        with pytest.raises(PermissionError):
+            cli._signal_group(4242, 9)
+
+
 def test_failed_and_timed_out_commands_never_emit_passed_evidence(
     tmp_path: Path,
 ) -> None:

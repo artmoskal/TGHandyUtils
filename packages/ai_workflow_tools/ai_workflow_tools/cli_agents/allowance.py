@@ -325,8 +325,11 @@ async def _child(
 
 
 def _signal(process: asyncio.subprocess.Process, number: signal.Signals) -> None:
-    with suppress(ProcessLookupError, PermissionError):
-        os.killpg(process.pid, number)
+    with suppress(ProcessLookupError):
+        try:
+            os.killpg(process.pid, number)
+        except PermissionError:
+            os.kill(process.pid, 0)  # macOS: raises again unless the process has ended, not reaped yet
 
 
 __all__ = [

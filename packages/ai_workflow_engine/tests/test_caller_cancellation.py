@@ -9,6 +9,7 @@ from pathlib import Path
 import signal
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
@@ -23,6 +24,7 @@ from ai_workflow_engine import (
     WorkflowProfile,
     load_bundle_meta_v4,
 )
+from ai_workflow_engine.engine import external
 from ai_workflow_engine.engine.external import ExternalProcessCapability
 from ai_workflow_engine.models import (
     CapabilityResult,
@@ -936,3 +938,25 @@ async def test_cancellation_bundle_finalization_failure_is_loud(
     with pytest.raises(RuntimeError, match="observation archive unavailable") as caught:
         await task
     assert isinstance(caught.value.__cause__, asyncio.CancelledError)
+
+
+@pytest.mark.parametrize("ended", [True, False])
+def test_a_group_that_cannot_be_signalled_is_an_error_only_while_it_lives(monkeypatch, ended):
+    """macOS answers EPERM for a group that has ended and is not reaped yet. That is no failure to stop it."""
+
+    def refuse(pid, sig):
+        raise PermissionError
+
+    def ask(pid, sig):
+        assert sig == 0  # it only asks
+        if not ended:
+            raise PermissionError
+
+    monkeypatch.setattr(external.os, "killpg", refuse)
+    monkeypatch.setattr(external.os, "kill", ask)
+    process = SimpleNamespace(pid=4242)
+    if ended:
+        ExternalProcessCapability._signal_process_tree(process, signal.SIGKILL)
+    else:
+        with pytest.raises(PermissionError):
+            ExternalProcessCapability._signal_process_tree(process, signal.SIGKILL)

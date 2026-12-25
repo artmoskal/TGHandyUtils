@@ -91,12 +91,19 @@ def _strict_timeout(value: float | None) -> float | None:
     return float(value)
 
 
+def _signal_group(pid: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(pid, sig)
+    except PermissionError:
+        os.kill(pid, 0)  # macOS: raises again unless the process has ended and is not reaped yet
+
+
 def _stop_process(process: subprocess.Popen[bytes]) -> None:
     if process.poll() is not None:
         return
     try:
         if os.name == "posix":
-            os.killpg(process.pid, signal.SIGTERM)
+            _signal_group(process.pid, signal.SIGTERM)
         else:
             process.terminate()
         process.wait(timeout=2)
@@ -105,7 +112,7 @@ def _stop_process(process: subprocess.Popen[bytes]) -> None:
         pass
     try:
         if os.name == "posix":
-            os.killpg(process.pid, signal.SIGKILL)
+            _signal_group(process.pid, signal.SIGKILL)
         else:
             process.kill()
     except ProcessLookupError:

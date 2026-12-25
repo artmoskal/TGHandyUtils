@@ -400,13 +400,22 @@ class ExternalProcessCapability:
     def _signal_process_tree(process: asyncio.subprocess.Process, sig: signal.Signals) -> None:
         try:
             if os.name == "posix":
-                os.killpg(process.pid, sig)
+                _signal_group(process.pid, sig)
             elif sig == signal.SIGTERM:
                 process.terminate()
             else:
                 process.kill()
         except ProcessLookupError:
             return
+
+
+def _signal_group(pid: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(pid, sig)
+    except PermissionError:
+        # macOS answers so for a group that has ended and is not reaped yet: nothing to stop.
+        # Signal 0 only asks; a living process that we may not stop raises again here.
+        os.kill(pid, 0)
 
 
 class InMemoryExternalWriteSink:
