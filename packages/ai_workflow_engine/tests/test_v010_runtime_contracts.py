@@ -958,11 +958,12 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         to 0.7.28. engine-v0.15.8 shipped; the allowance check and the token for locked runs
         advance it to 0.7.29. The engine-v0.15.9 tagged suite failed one timing-sensitive test before
         publication, so the next fix-forward advances it to 0.7.30. engine-v0.15.10 shipped;
-        the paid locked run advances it to 0.7.31."""
+        the paid locked run advances it to 0.7.31. engine-v0.15.11 shipped; Claude's token
+        counts per model advance it to 0.7.32."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.31", (
+    assert ai_workflow_tools.__version__ == "0.7.32", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )

@@ -5,14 +5,31 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.11` is the release candidate.**
-> `engine-v0.15.10` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.15.12` is the release candidate.**
+> `engine-v0.15.11` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.12 release delta.** Only the tools package changes behaviour, apart from new price rows. Engine
+> `0.15.12`, tools `0.7.32`, and viewer `0.4.32` provide unique artifact identities.
+>
+> - **Reported Claude tokens rise for runs with side calls, in every `claude_p` run and in
+>   `ConsoleLLMClient` and `ConsoleChatModel`.** The counts now come from Claude's `modelUsage` and cover all
+>   models that worked. Before, they left out side calls (one search: 8 instead of 13,554 input tokens) and
+>   were 0 after a stop at the dollar limit. Dollars do not change, nor do runs without side calls. A
+>   token limit that was set by the old counts may stop a run earlier.
+> - New: `CliAgentResult.answered_by` is the exact id of the model that answered, `usage_by_model` has the
+>   tokens and dollars per model; `ConsoleLLMClient` puts both in `response.metadata`. Codex names no model,
+>   so there `answered_by` is `None`.
+> - New: `CliAgentResult.allowance_windows` of a locked run has every allowance window that Claude reported,
+>   with its reset time. In our real runs that was only the weekly one.
+> - A locked run sets `DISABLE_UPDATES=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` for Claude.
+> - New price rows: `gemini-nano-banana-3`, and for Codex `gpt-6.1-terra` and `gpt-6-luna`.
+> - See [the guide](../ai_workflow_tools/README.md) for all of these.
 >
 > **v0.15.11 release delta.** Only the tools package changes behaviour. Engine `0.15.11`, tools `0.7.31`,
 > and viewer `0.4.31` provide unique artifact identities; engine and viewer differ from 0.15.10 only in
@@ -32,7 +49,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > - `REFUSED_ENVIRONMENT` is gone from `cli_agents.subscription`.
 > - Before this release the paid run was tested only with fakes and a made-up key. Later on 25 Dec 2026 real
 >   haiku runs worked: the start report named the key, the cost was booked as metered spend, and the
->   dollar limit stopped a run. Token counts of such runs can be too low, see the guide.
+>   dollar limit stopped a run. Their token counts were too low, see 0.15.12.
 > - A locked run that reaches `cli_max_budget_usd` fails with the diagnostic category `budget`.
 >
 > **v0.15.10 release delta.** `engine-v0.15.9` was tagged and never published (one timing-sensitive test
@@ -341,8 +358,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.11`, tools `0.7.31`, viewer `0.4.31`; the companions change behaviour
-> too (see the 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.12`, tools `0.7.32`, viewer `0.4.32`; the companions change behaviour
+> too (see the 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
