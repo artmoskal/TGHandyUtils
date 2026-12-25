@@ -7,6 +7,9 @@ Overage is DETECTED, not prevented. Its report has no fixed place: once it came 
 twice after the first tool call. A run gives one report, so a run that went on after "false" is not
 checked again, and ``isUsingOverage: true`` itself was never seen. Prevention is overage switched
 off in the account.
+
+With ``paid_api_key`` the same run is paid with ANTHROPIC_API_KEY on purpose. Then that key must be
+the one in use, and the rules about overage and allowance do not apply.
 """
 
 from __future__ import annotations
@@ -33,6 +36,7 @@ from .usage import (
 
 # The token comes from `claude setup-token`: a subscription sign-in for containers.
 CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR", "CLAUDE_CODE_OAUTH_TOKEN")
+API_KEY_NAME = "ANTHROPIC_API_KEY"
 # After an overage report the result, with its usage, normally follows at once. A run that goes
 # on working instead is stopped.
 OVERAGE_GRACE_S = 5.0
@@ -40,18 +44,23 @@ MAX_EVENT_BYTES = 4 * 1024 * 1024
 
 
 class SubscriptionRunRefused(RuntimeError):
-    """The run did not start: it might not be on the subscription."""
+    """The run did not start: it might not be paid the way the caller chose."""
 
 
-def locked_child_environment() -> dict[str, str]:
+def locked_child_environment(*, paid_api_key: bool = False) -> dict[str, str]:
     """The child's whole environment. Refuses when the parent's names another way to pay."""
 
-    found = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name)]
+    names = CHILD_ENVIRONMENT
+    if paid_api_key:
+        if not os.environ.get(API_KEY_NAME):
+            raise SubscriptionRunRefused(f"locked paid run refused: {API_KEY_NAME} is not set")
+        names = (*(name for name in names if name != "CLAUDE_CODE_OAUTH_TOKEN"), API_KEY_NAME)
+    found = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name) and name not in names]
     if found:
         raise SubscriptionRunRefused(
-            f"locked subscription run refused: {', '.join(found)} is set, so the call might be paid"
+            f"locked subscription run refused: {', '.join(found)} is set, so the call might be paid another way"
         )
-    return {name: os.environ[name] for name in CHILD_ENVIRONMENT if os.environ.get(name)}
+    return {name: os.environ[name] for name in names if os.environ.get(name)}
 
 
 class LockedClaudeStream(_BoundedJsonLineAccumulator):
@@ -62,6 +71,7 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         self._schema = request.json_schema is not None
         self._expected = set(claude_builtin_tools(request.allowed_tools or ())) | ({"StructuredOutput"} if self._schema else set())
         self._allowance_floor = request.allowance_floor
+        self._paid = request.paid_api_key
         self._started = self._not_overage = self._sign_in_failed = False
         self._result: dict[str, Any] | None = None
         self._outputs: dict[str, str] = {}
@@ -112,9 +122,12 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
             # Such a run says nothing about overage, so this goes first.
             self._refuse("Claude refused the sign-in")
             return replace(parsed, text="", claude_quota_diagnostic=ClaudeQuotaDiagnostic("authentication"))
+        if self.problem is None and self._result.get("subtype") == "error_max_budget_usd":
+            self._refuse("the run reached its dollar limit")
+            return replace(parsed, text="", claude_quota_diagnostic=ClaudeQuotaDiagnostic("budget"))
         if not self._started:
             self._refuse("the run did not report its tools and key source")
-        elif not self._not_overage:
+        elif not self._not_overage and not self._paid:
             self._refuse("the run did not say whether it was paid overage")
         elif self._schema and not parsed.provider_failed and self._result.get("structured_output") is None:
             self._refuse("the run gave no answer in the asked schema")
@@ -146,7 +159,7 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         kind = event.get("type")
         if kind == "system" and event.get("subtype") == "init":
             self._check_start(event)
-        elif kind == "rate_limit_event":
+        elif kind == "rate_limit_event" and not self._paid:
             self._check_overage(event.get("rate_limit_info"))
         elif kind == "assistant" and event.get("error") == "authentication_failed":
             self._sign_in_failed = True  # no sign-in, or one that Claude refuses
@@ -166,6 +179,9 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
             )
         elif event.get("mcp_servers") != []:
             self._refuse("the run has MCP servers, or does not say", stop_after_s=0)
+        elif self._paid:
+            if event.get("apiKeySource") != API_KEY_NAME:
+                self._refuse(f"the run does not use {API_KEY_NAME}, or does not say", stop_after_s=0)
         elif event.get("apiKeySource") != "none":  # the subscription and the token; a paid login names its key
             self._refuse("the run uses an API key, or does not say", stop_after_s=0)
 

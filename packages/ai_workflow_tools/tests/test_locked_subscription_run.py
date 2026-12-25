@@ -408,3 +408,69 @@ async def test_an_allowance_the_run_does_not_explain_refuses_the_answer(claude, 
     claude.plan([_init(), _rate(unifiedWindows={}), _result()])
     done = await claude.run(capability_context, allowance_floor=0.02)
     assert done.status == "failed" and done.metadata["allowance_error"] == {"kind": "AllowanceUnknown", "route": "claude_p"}
+
+
+PAID = {"paid_api_key": True, "cli_max_budget_usd": 0.5}
+
+
+async def test_a_paid_run_uses_the_key_and_is_booked_as_spend(claude, capability_context, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token-value")
+    claude.plan([_init(key="ANTHROPIC_API_KEY"), _tool("StructuredOutput", {"price": 5}), _result()])
+    done = await claude.run(capability_context, **PAID)
+    assert done.status == "accepted", done.error
+    assert done.output.parsed == {"price": 5}
+    assert claude.seen["env"]["ANTHROPIC_API_KEY"] == "key-value"
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in claude.seen["env"]
+    argv = claude.seen["argv"]
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.5" and "key-value" not in repr(argv)
+    (event,) = claude.summary.events
+    assert (event.cost_class, event.estimated_usd, event.provider_reported_notional_usd) == ("metered", 0.02, None)
+
+
+@pytest.mark.parametrize("key", ["none", "/login managed key", None])
+async def test_a_paid_run_on_another_sign_in_is_stopped(claude, capability_context, monkeypatch, key):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+    claude.plan([_init(key=key), 20, *GOOD[1:]])
+    done = await asyncio.wait_for(claude.run(capability_context, **PAID), 15)
+    assert done.status == "failed" and "ANTHROPIC_API_KEY" in done.error and done.output.parsed is None
+    assert not (claude.folder / "ended").exists()
+
+
+@pytest.mark.parametrize("name", [None, *(n for n in subscription.REFUSED_ENVIRONMENT if n != "ANTHROPIC_API_KEY")])
+async def test_a_paid_run_needs_its_key_and_no_other_way_to_pay(claude, capability_context, monkeypatch, name):
+    if name:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+        monkeypatch.setenv(name, "x")
+    done = await claude.run(capability_context, **PAID)
+    assert done.status == "failed" and (name or "ANTHROPIC_API_KEY is not set") in done.error
+    assert done.metadata["pre_spawn_denial"] and not claude.started and "key-value" not in done.error
+
+
+async def test_a_run_that_reached_its_dollar_limit_says_so_and_keeps_the_cost(claude, capability_context, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+    claude.plan([_init(key="ANTHROPIC_API_KEY"), _tool("StructuredOutput", {"price": 5}),
+                 _result(is_error=True, subtype="error_max_budget_usd", structured_output=None)], exit=1)
+    done = await claude.run(capability_context, **PAID)
+    assert done.status == "failed" and "dollar limit" in done.error
+    assert done.metadata["provider_error_diagnostic"]["category"] == "budget"
+    assert done.output.text == "" and done.output.parsed is None
+    assert [(e.total_tokens, e.estimated_usd, e.success) for e in claude.summary.events] == [(10, 0.02, False)]
+
+
+async def test_a_refused_subscription_run_does_not_become_a_paid_one(claude, capability_context, monkeypatch):
+    claude.plan(_refused_sign_in("Not logged in"), exit=1)
+    assert (await claude.run(capability_context)).status == "failed"
+    assert (claude.folder / "calls").read_text() == "x"
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
+    refused = await claude.run(capability_context)
+    assert refused.metadata["pre_spawn_denial"] and (claude.folder / "calls").read_text() == "x"
+
+
+@pytest.mark.parametrize("fields, word", [
+    ({"cli_max_budget_usd": None}, "cli_max_budget_usd"), ({"allowance_floor": 0.02}, "allowance_floor"),
+    ({"locked_subscription_run": False}, "paid_api_key")])
+def test_a_paid_choice_that_does_not_fit_is_refused(fields, word):
+    with pytest.raises(ValidationError, match=word):
+        CliAgentRequest(**{"prompt": "p", "allowed_tools": [], "locked_subscription_run": True, **PAID, **fields})
+

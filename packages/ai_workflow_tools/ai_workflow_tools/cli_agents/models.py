@@ -84,6 +84,10 @@ class CliAgentRequest(BaseModel):
     # It gives an error and no answer when it had other tools or did not clearly say that it is
     # not on paid overage. That is known only after the model worked: it detects, not prevents.
     locked_subscription_run: bool = False
+    # The same locked run, paid with ANTHROPIC_API_KEY instead of the subscription. Needs
+    # ``cli_max_budget_usd``, and is booked as metered spend (``subscription_mode`` becomes False).
+    # Only the caller chooses it: no refused or failed subscription run ever turns into a paid one.
+    paid_api_key: bool = False
     # JSON Schema for the answer (claude --json-schema); locked runs only. ``parsed`` holds it.
     json_schema: Optional[Dict[str, Any]] = None
     expect_json_result: bool = True
@@ -95,12 +99,20 @@ class CliAgentRequest(BaseModel):
         if not self.locked_subscription_run:
             if self.json_schema is not None:
                 raise ValueError("json_schema works only with locked_subscription_run=True")
+            if self.paid_api_key:
+                raise ValueError("paid_api_key works only with locked_subscription_run=True")
             return self
         if self.allowed_tools is None:
             raise ValueError("a locked subscription run needs allowed_tools; [] means no tools")
         if self.mcp_servers or any(tool.startswith("mcp__") for tool in self.allowed_tools):
             raise ValueError("a locked subscription run has no MCP servers")
-        if not self.subscription_mode:
+        if self.paid_api_key:
+            if self.cli_max_budget_usd is None:
+                raise ValueError("paid_api_key needs cli_max_budget_usd")
+            if self.allowance_floor is not None:
+                raise ValueError("allowance_floor measures a subscription; it does not work with paid_api_key")
+            self.subscription_mode = False
+        elif not self.subscription_mode:
             raise ValueError("a locked subscription run cannot be booked with subscription_mode=False")
         flags, values = self.extra_argv[::2], self.extra_argv[1::2]
         if (

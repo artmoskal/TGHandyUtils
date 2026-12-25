@@ -184,7 +184,7 @@ class CliAgentCapability:
         locked_env: dict[str, str] | None = None
         if request.locked_subscription_run:
             try:
-                locked_env = locked_child_environment()
+                locked_env = locked_child_environment(paid_api_key=request.paid_api_key)
             except SubscriptionRunRefused as refusal:
                 return CapabilityResult(
                     status="failed",

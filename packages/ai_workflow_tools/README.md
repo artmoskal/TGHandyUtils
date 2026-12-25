@@ -186,7 +186,14 @@ result = await claude(context, CliAgentRequest(
 ))
 ```
 
-- It does not start when the environment names another way to pay (`ANTHROPIC_API_KEY` and similar).
+- To pay with an API key instead, add `paid_api_key=True, cli_max_budget_usd=0.50` and set
+  `ANTHROPIC_API_KEY`. Everything else stays locked. The rules about overage and allowance do not
+  apply, `CLAUDE_CODE_OAUTH_TOKEN` is not passed on, and the run is stopped unless Claude reports that
+  key. Its cost is booked as metered spend. At the dollar limit it fails with the diagnostic category
+  `budget`; the limit is checked after the model has worked, so the cost can end above it. Nothing
+  switches to the paid way by itself.
+- Without `paid_api_key` it does not start when the environment names another way to pay
+  (`ANTHROPIC_API_KEY` and similar).
 - It uses the machine's Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` when that is set (containers).
   Without a sign-in, or with one that Claude refuses, it fails with
   `metadata["provider_error_diagnostic"]["category"] == "authentication"`. Seen on 2.1.358 with no
@@ -267,6 +274,7 @@ they use whatever sign-in that command line finds. The package adds none of its 
 | macOS host, interactive user | Keychain, after `claude` sign-in. An ssh session may not see it | `~/.codex/auth.json`, after `codex login` |
 | Linux container or pod, mounted folder | `/root/.claude/.credentials.json` plus `/root/.claude.json`, mounted from one shared folder | `/root/.codex/auth.json`, mounted the same way |
 | Linux container or pod, token | `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token`; locked runs accept it too | no token route used by us |
+| Anywhere, API key (paid) | `ANTHROPIC_API_KEY`. Locked run: `paid_api_key=True`. Ordinary: `subscription_mode=False` | metered too; see below |
 
 - MageQA uses the mounted folders for both (`docker-compose.yml`, `.infra-k8s/app.yaml` storage
   `claude-home` and `codex-home`). Property Deals uses the Claude token in its pod. The Telegram
@@ -275,10 +283,11 @@ they use whatever sign-in that command line finds. The package adds none of its 
   the Mac mini host said so over ssh while `/Users/ocl/.claude/.credentials.json` existed.
 - Share one sign-in folder between containers, or use the token. Do not copy the credentials
   file: the copies may invalidate each other when the sign-in renews (not reproduced by us).
-- Keep `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` out of the service
-  environment, or the same command becomes paid use. An API-key sign-in of Codex is metered too,
+- On the subscription, keep `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` out
+  of the service environment, or the same command becomes paid use: the key wins over a sign-in. An API-key sign-in of Codex is metered too,
   and the command line does not report which one it used.
-- `locked_subscription_run` accepts an interactive claude.ai sign-in or the token. It refuses Codex.
+- `locked_subscription_run` accepts an interactive claude.ai sign-in, the token, or with
+  `paid_api_key=True` the API key. It refuses Codex.
 - A Codex run gives no paid-use signal that we read. A Claude stream says `isUsingOverage`, and the
   locked run stops on it. From a Codex run our code reads only a failure category such as "quota,
   rate, or capacity limit reached" (`cli_agents/usage.py`); the check below reads what is left before it. A product with a no-paid rule must
@@ -304,6 +313,9 @@ from ai_workflow_tools.cli_agents import ConsoleLLMClient, claude_p, codex_exec
 FLAVORS = {"claude-p": claude_p, "codex-exec": codex_exec}
 llm = ConsoleLLMClient(FLAVORS[settings.model_route], subscription_mode=True)
 ```
+
+Paid, by API key: `ConsoleLLMClient(claude_p, subscription_mode=False, cli_max_budget_usd=0.50)`, or
+`paid_api_key=True` on a locked run. This is always a separate choice and never a fallback.
 
 Use these route names in every product. The Telegram bot already does: each model role is a
 name in its config, and `claude-p`, `codex-exec` and `chatgpt-web` pick the client
