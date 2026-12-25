@@ -2,7 +2,8 @@
 name = "tghandyutils"
 version = "0"
 description = "Telegram bot for tasks and flashcards. This file and uv.lock are the bot's only dependency list."
-requires-python = "==3.14.*"
+# The bot runs on the Python in infra/Dockerfile. 3.11 is here for `./test.sh packages`.
+requires-python = ">=3.11,<3.15"
 dependencies = [
     # Telegram
     "aiogram==3.34.0",

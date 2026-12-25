@@ -46,6 +46,14 @@ services:
     networks:
       - test-network
 
+  # `./test.sh packages`: the same image on the lowest Python the three packages promise.
+  package-test:
+    extends:
+      service: bot-test
+    build:
+      args:
+        PYTHON_IMAGE: python:3.11-slim-bookworm@sha256:239247b4474bd06f64928957080b8b3f0e6b889288c1d1c9cbe77ad489628254
+
 networks:
   test-network:
     driver: bridge

@@ -23,7 +23,7 @@ SERIAL=false
 # Parse command line arguments
 while [[ $# -gt 0 ]]; do
     case $1 in
-        unit|integration|all)
+        unit|packages|integration|all)
             TEST_TYPE="$1"
             shift
             ;;
@@ -69,6 +69,7 @@ Usage: ./test.sh <type> [options] [-- pytest args]
 
 Test Types:
   unit          Run unit tests only (mocked, no API calls)
+  packages      Run the three packages' own unit tests on Python 3.11, the lowest version they promise
   integration   Run integration tests (blocked unless ALLOW_PAID_TESTS=1)
   all           Run all tests (blocked unless ALLOW_PAID_TESTS=1)
 
@@ -135,11 +136,25 @@ if [ "$SHOW_HELP" = true ] || [ -z "$TEST_TYPE" ]; then
 fi
 
 # Validate test type
-if [[ ! "$TEST_TYPE" =~ ^(unit|integration|all)$ ]]; then
+if [[ ! "$TEST_TYPE" =~ ^(unit|packages|integration|all)$ ]]; then
     echo -e "${RED}Error: Invalid test type '$TEST_TYPE'${NC}"
     echo ""
     show_usage
     exit 1
+fi
+
+# The packages promise an older Python than the bot runs on, so they have their own test image.
+TEST_SERVICE=bot-test
+MARKER="$TEST_TYPE"
+RESULT_SUFFIX=""
+if [ "$TEST_TYPE" = "packages" ]; then
+    if [ -n "$BATCH_SIZE" ]; then
+        echo -e "${RED}Error: --batch does not work with packages; nothing was run.${NC}" >&2
+        exit 1
+    fi
+    TEST_SERVICE=package-test
+    MARKER=unit
+    RESULT_SUFFIX="packages"
 fi
 
 # Warning and hard opt-in for paid integration tests
@@ -209,13 +224,13 @@ mkdir -p test-results
 
 # The checkout is mounted into the container, so only the image can hold stale libraries. Compose
 # builds a missing image but never replaces an old one, so build again when an input changed.
-IMAGE_INPUTS="$(cd "$REPO_ROOT" && cat pyproject.toml uv.lock infra/Dockerfile packages/*/pyproject.toml 2>/dev/null | cksum | awk '{print $1}')" || true
+IMAGE_INPUTS="$(cd "$REPO_ROOT" && cat pyproject.toml uv.lock infra/Dockerfile infra/docker-compose.test.yml packages/*/pyproject.toml 2>/dev/null | cksum | awk '{print $1}')" || true
 export TG_TEST_IMAGE_INPUTS="$IMAGE_INPUTS"
 echo "Test image inputs: $IMAGE_INPUTS"
-BUILT_INPUTS="$(docker image inspect --format '{{index .Config.Labels "tghandyutils.test-image-inputs"}}' "${COMPOSE_PROJECT_NAME}-bot-test" 2>/dev/null || true)"
+BUILT_INPUTS="$(docker image inspect --format '{{index .Config.Labels "tghandyutils.test-image-inputs"}}' "${COMPOSE_PROJECT_NAME}-${TEST_SERVICE}" 2>/dev/null || true)"
 if [ "$BUILT_INPUTS" != "$IMAGE_INPUTS" ]; then
     echo "📦 Building the test image (missing, or its dependencies changed)..."
-    docker-compose -f docker-compose.test.yml build bot-test
+    docker-compose -f docker-compose.test.yml build "$TEST_SERVICE"
 fi
 
 # Function to run tests (with or without batching)
@@ -225,7 +240,7 @@ run_tests() {
     
     local extra_args=("${PYTEST_EXTRA_ARGS[@]}")
     # The paid tiers stay in one process: they share accounts and rate limits.
-    if [ "$TEST_TYPE" = "unit" ] && [ "$SERIAL" = false ] && [ -n "$test_files" ]; then
+    if [ "$MARKER" = "unit" ] && [ "$SERIAL" = false ] && [ -n "$test_files" ]; then
         extra_args=(-n auto --dist worksteal "${extra_args[@]}")
     fi
     local coverage_suffix=""
@@ -233,7 +248,7 @@ run_tests() {
     if [ -n "$batch_label" ]; then
         coverage_suffix="-$batch_label"
         coverage_html_dir="htmlcov-$batch_label"
-        # The coverage floor is for the whole suite; one batch cannot reach it.
+        # The coverage floor is for the whole suite; a part of it cannot reach it.
         extra_args=(--cov-fail-under=0 "${extra_args[@]}")
     fi
     
@@ -242,7 +257,7 @@ run_tests() {
         -e RUNNING_IN_DOCKER=1 \
         -e PYTHONDONTWRITEBYTECODE=1 \
         -e TEST_TARGETS \
-        bot-test bash -c '
+        "$TEST_SERVICE" bash -c '
             echo "Running tests..."
             args=(python -m pytest)
             if [ -n "$TEST_TARGETS" ]; then
@@ -272,7 +287,7 @@ run_tests() {
             shift 3
             args+=("$@")
             "${args[@]}"
-        ' bash "$TEST_TYPE" "$coverage_html_dir" "$coverage_suffix" "${extra_args[@]}"
+        ' bash "$MARKER" "$coverage_html_dir" "$coverage_suffix" "${extra_args[@]}"
 }
 
 # Run tests with or without batching
@@ -367,20 +382,21 @@ else
         TEST_TARGET=""
     else
         # No specific files: run the product suite plus package-local suites
-        TEST_TARGET="tests/ packages/ai_workflow_engine/tests/ packages/ai_workflow_tools/tests/ packages/ai_workflow_viewer/tests/"
+        TEST_TARGET="packages/ai_workflow_engine/tests/ packages/ai_workflow_tools/tests/ packages/ai_workflow_viewer/tests/"
+        [ "$TEST_TYPE" = "packages" ] || TEST_TARGET="tests/ $TEST_TARGET"
     fi
     
-    if run_tests "$TEST_TARGET" ""; then
+    if run_tests "$TEST_TARGET" "$RESULT_SUFFIX"; then
         echo ""
         echo -e "${GREEN}✅ Tests completed successfully!${NC}"
         echo ""
         echo "📊 Test Results:"
-        echo "- HTML Coverage Report: infra/test-results/htmlcov/index.html"
-        echo "- XML Coverage Report: infra/test-results/coverage.xml"
-        echo "- JUnit XML: infra/test-results/junit.xml"
+        echo "- HTML Coverage Report: infra/test-results/htmlcov${RESULT_SUFFIX:+-$RESULT_SUFFIX}/index.html"
+        echo "- XML Coverage Report: infra/test-results/coverage${RESULT_SUFFIX:+-$RESULT_SUFFIX}.xml"
+        echo "- JUnit XML: infra/test-results/junit${RESULT_SUFFIX:+-$RESULT_SUFFIX}.xml"
         
         # Show brief coverage summary if available
-        if [ -f "test-results/coverage.xml" ]; then
+        if [ -z "$RESULT_SUFFIX" ] && [ -f "test-results/coverage.xml" ]; then
             echo ""
             echo "📈 Coverage Summary:"
             grep -o 'line-rate="[^"]*"' test-results/coverage.xml | head -1 | sed 's/line-rate="//g' | sed 's/"//g' | awk '{printf "Line Coverage: %.1f%%\n", $1*100}'

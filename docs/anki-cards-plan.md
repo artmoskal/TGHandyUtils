@@ -1190,10 +1190,8 @@ Ready today:
 
 Implemented in this branch:
 
-- `environment.yml` is the dependency source of truth. The LangChain/LangGraph/OpenAI stack is
-  pinned together to avoid cross-framework resolver drift:
-  `langchain-core==1.4.0`, `langchain-openai==1.2.2`, `langgraph==1.2.4`,
-  `openai==2.41.0`, and `pydantic==2.13.4`.
+- `pyproject.toml` with `uv.lock` is the dependency source of truth. The LangChain/LangGraph/OpenAI
+  stack is pinned together to avoid cross-framework resolver drift.
 - `WorkflowRunner` adds workflow IDs and start/end/error logs.
 - `AnkiGenerationGraph` is the first typed product graph over the shared runner.
 - Pydantic graph models exist for `ContentSource`, image asset plans, card build plans,

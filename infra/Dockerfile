@@ -1,10 +1,11 @@
 # The bot and its tests. Every base image and both command-line programs are pinned, so a build can be repeated.
 # To upgrade: change the version or digest here, the Python packages in pyproject.toml (then `uv lock`), and run ./test.sh unit.
+ARG PYTHON_IMAGE=python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS clis
 # The routes 'claude-p' and 'codex-exec'. They sign in at runtime (CLAUDE_CODE_OAUTH_TOKEN); no sign-in is baked in.
 RUN npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
 
-FROM python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
+FROM ${PYTHON_IMAGE}
 WORKDIR /app
 # git: the release tests. sqlite3: looking into the database by hand. procps: ps.
 RUN apt-get update && apt-get install -y --no-install-recommends git sqlite3 procps && rm -rf /var/lib/apt/lists/*

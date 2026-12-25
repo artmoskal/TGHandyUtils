@@ -854,7 +854,7 @@ GATE=/tmp/engine-gate
 OUT=/tmp/engine-release-work
 TOOL="$BUILD_A/packages/ai_workflow_engine/scripts/release_artifacts.py"
 IDENTITY="$BUILD_A/packages/ai_workflow_engine/scripts/release_identity.py"
-RELEASE_PYTHON=/path/to/cpython-3.11.4/bin/python
+RELEASE_PYTHON=/path/to/python3.14/bin/python  # 3.11 or newer
 BUILDER="$OUT/release-builder"
 
 "$RELEASE_PYTHON" -m venv "$BUILDER"
@@ -880,6 +880,10 @@ PYTHONPATH="$(dirname "$IDENTITY")" "$BUILDER_PYTHON" -c \
 
 "$BUILDER_PYTHON" "$TOOL" run-gate --name test --record "$OUT/test.json" \
   --log "$OUT/test.log" --cwd "$GATE" --timeout-s 7200 -- ./test.sh unit
+# The unit run above is on the bot's Python. This one runs the packages' own tests on the lowest
+# version they promise. It must pass before assembly; its record stays beside the bundle.
+"$BUILDER_PYTHON" "$TOOL" run-gate --name test --record "$OUT/test-packages.json" \
+  --log "$OUT/test-packages.log" --cwd "$GATE" --timeout-s 1800 -- ./test.sh packages
 "$BUILDER_PYTHON" "$TOOL" run-gate --name smoke --record "$OUT/smoke.json" \
   --log "$OUT/smoke.log" --cwd "$GATE" --timeout-s 900 -- \
   "$BUILDER_PYTHON" "$TOOL" smoke-installed --venv-dir "$OUT/smoke-venv" \

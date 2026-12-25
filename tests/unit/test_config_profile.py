@@ -460,6 +460,21 @@ def test_test_wrapper_runs_only_whole_unit_runs_in_parallel(tmp_path: Path, monk
     assert ("-n auto --dist worksteal" in calls) is parallel
 
 
+def test_test_wrapper_runs_the_packages_alone_on_their_lowest_python(tmp_path: Path):
+    completed, trace = _invoke_copied_test_wrapper(tmp_path, "packages")
+
+    assert completed.returncode == 0, completed.stderr
+    calls = trace.with_name(trace.name + ".calls").read_text(encoding="utf-8").splitlines()
+    run = next(call for call in calls if " run --rm" in call)
+    assert " package-test bash" in run and "targets=packages/ai_workflow_engine/tests/" in run
+    assert "targets=tests/" not in run and "junit" in run and " unit htmlcov-packages -packages " in run
+    compose = (tmp_path / "repo" / "infra" / "docker-compose.test.yml").read_text(encoding="utf-8")
+    assert re.search(r"PYTHON_IMAGE: python:3\.11-", compose)  # the packages say requires-python >=3.11
+
+    refused, trace = _invoke_copied_test_wrapper(tmp_path, "packages", "--batch", "5")
+    assert refused.returncode == 1 and trace.read_text(encoding="utf-8") == ""
+
+
 def test_test_wrapper_help_still_succeeds(tmp_path: Path):
     completed, _trace = _invoke_copied_test_wrapper(tmp_path, "--help")
 

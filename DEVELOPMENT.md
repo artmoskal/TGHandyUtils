@@ -44,6 +44,9 @@ Welcome to the TGHandyUtils development guide! This document will help you get s
 # Run unit tests only (no API calls)
 ./test.sh unit
 
+# Run the three packages' own tests on Python 3.11, the lowest version they promise
+./test.sh packages
+
 # Run integration tests (uses real API)
 ./test.sh integration
 
