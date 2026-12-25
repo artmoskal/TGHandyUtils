@@ -5,7 +5,7 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.9` is the release candidate.**
+> **`engine-v0.15.10` is the release candidate.**
 > `engine-v0.15.8` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
@@ -14,8 +14,9 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
 >
-> **v0.15.9 release delta.** Only the tools package changes behaviour. Engine `0.15.9`, tools `0.7.29`,
-> and viewer `0.4.29` provide unique artifact identities; engine and viewer differ from 0.15.8 only in
+> **v0.15.10 release delta.** `engine-v0.15.9` was tagged and never published (one timing-sensitive test
+> failed); never pin it. Only the tools package changes behaviour. Engine `0.15.10`, tools `0.7.30`,
+> and viewer `0.4.30` provide unique artifact identities; engine and viewer differ from 0.15.8 only in
 > their version. Coming from 0.15.5, read the 0.15.8 delta below as well.
 >
 > - **New and off by default: a subscription allowance check.** `check_subscription_allowance()` reads how
@@ -318,8 +319,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.9`, tools `0.7.29`, viewer `0.4.29`; the companions change behaviour
-> too (see the 0.15.9 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.10`, tools `0.7.30`, viewer `0.4.30`; the companions change behaviour
+> too (see the 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
