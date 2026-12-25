@@ -13,6 +13,7 @@ from ai_workflow_tools.cli_agents.usage import (
     ParsedCliOutput,
     parse_cli_process_output,
 )
+from ai_workflow_tools.cli_agents.flavors import claude_p
 from ai_workflow_tools.cli_agents.models import CliFlavor
 
 pytestmark = pytest.mark.unit
@@ -464,6 +465,48 @@ def test_codex_accumulator_discards_oversized_line_until_newline_then_recovers()
     assert parsed.usage_error is None
     assert parsed.normalized_usage is not None
     assert parsed.normalized_usage.uncached_input_tokens == 1
+
+
+def _claude_result(usage, models):
+    """``usage`` and each model's row: input, output, cache read, cache creation, thinking (, dollars)."""
+    row = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "thinkingTokens", "costUSD")
+    plain = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+    return {"stdout": json.dumps({
+        "type": "result", "result": "x", "total_cost_usd": 0.0562469,
+        "usage": {**dict(zip(plain, usage)), "output_tokens_details": {"thinking_tokens": usage[4]}},
+        "modelUsage": {name: dict(zip(row, counts)) for name, counts in models.items()}})}
+
+
+SONNET, HAIKU = "claude-sonnet-5-6", "claude-haiku-5-5"
+SEARCH = {SONNET: (8, 221, 51978, 9298, 0, 0.0446158), HAIKU: (13546, 553, 0, 0, 162, 0.0116311)}
+
+
+# The first four are the counts of real runs (Claude Code 2.1.358, 25 Dec 2026).
+@pytest.mark.parametrize("usage, models, total, answered_by", [
+    ((2, 4, 3860, 0, 0), {HAIKU: (2, 4, 3860, 0, 0)}, (2, 4, 3860, 0, 0), HAIKU),
+    ((8, 221, 51978, 9298, 0), SEARCH, (13554, 774, 51978, 9298, 162), SONNET),
+    ((4, 269, 6909, 1076, 137), {HAIKU: (13215, 582, 6909, 1076, 233)}, (13215, 582, 6909, 1076, 233), HAIKU),
+    ((0, 0, 0, 0, 0), {HAIKU: (2, 52, 2675, 389, 0)}, (2, 52, 2675, 389, 0), HAIKU),
+    ((8, 221, 51978, 9298, 0), {HAIKU: SEARCH[HAIKU], SONNET: (9, 300, 60000, 9298, 0)},
+     (13555, 853, 60000, 9298, 162), SONNET),
+    ((0, 0, 0, 0, 0), SEARCH, (13554, 774, 51978, 9298, 162), None),
+])
+def test_claude_counts_every_model_call_and_names_the_model_that_answered(usage, models, total, answered_by):
+    parsed = parse_cli_process_output(claude_p, _claude_result(usage, models))
+    assert (parsed.input_tokens, parsed.output_tokens, parsed.cache_read_tokens,
+            parsed.cache_creation_tokens, parsed.reasoning_output_tokens) == total
+    assert parsed.normalized_usage.output_tokens == total[1] and parsed.usage_error is None
+    assert parsed.answered_by == answered_by and list(parsed.usage_by_model) == list(models)
+    assert parsed.provider_reported_notional_usd == 0.0562469
+
+
+@pytest.mark.parametrize("models", [None, {}, [], {SONNET: None}, {SONNET: {"inputTokens": 5}},
+                                    {SONNET: {"inputTokens": -5, "outputTokens": 1}}])
+def test_claude_counts_fall_back_to_usage_without_a_usable_report_per_model(models):
+    envelope = json.loads(_claude_result((8, 221, 5, 9, 0), {})["stdout"])
+    parsed = parse_cli_process_output(claude_p, {"stdout": json.dumps({**envelope, "modelUsage": models})})
+    assert (parsed.input_tokens, parsed.output_tokens, parsed.usage_error) == (8, 221, None)
+    assert parsed.answered_by is None and parsed.usage_by_model == {}
 
 
 def test_claude_envelope_accumulator_preserves_usage_and_provider_cost_across_chunks():

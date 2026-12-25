@@ -21,7 +21,7 @@ from weakref import WeakKeyDictionary
 
 from .flavors import claude_p, codex_exec
 from .assembly import CLAUDE_ISOLATED_ARGV, inherited_environment
-from .models import CliFlavor
+from .models import AllowanceWindow, CliFlavor
 
 DEFAULT_FLOOR = 0.02
 DEFAULT_MAX_AGE_S = 1800.0
@@ -64,17 +64,6 @@ class AllowanceExhausted(AllowanceError):
 
     def metadata(self) -> dict[str, Any]:
         return {**super().metadata(), "window": self.window, "left": self.left, "resets_at": self.resets_at}
-
-
-@dataclass(frozen=True)
-class AllowanceWindow:
-    name: str  # "weekly", "5-hour" or "<n>-minute"; a Claude window we do not know keeps its own name
-    used: float  # 0-1
-    resets_at: float | None  # Unix seconds
-
-    @property
-    def left(self) -> float:
-        return round(max(0.0, 1.0 - self.used), 6)
 
 
 @dataclass(frozen=True)
@@ -241,15 +230,21 @@ async def _read_claude(flavor: CliFlavor, model: str | None) -> AllowanceReading
     raise AllowanceUnknown(flavor.name, "Claude's run did not report the allowance")
 
 
-def _claude_reading(flavor: CliFlavor, info: Any) -> AllowanceReading:
-    info = info if isinstance(info, dict) else {}
+def claude_windows(info: dict[str, Any]) -> list[AllowanceWindow]:
+    """The windows in a ``rate_limit_info``; raises ``AllowanceUnknown`` on a shape we do not know."""
+
     reported = info.get("unifiedWindows")
     names = {"seven_day": "weekly", "five_hour": "5-hour"}
-    windows = [
-        _window(flavor, names.get(name, name), window, "utilization", 1)
+    return [
+        _window(claude_p, names.get(name, name), window, "utilization", 1)
         for name, window in (reported.items() if isinstance(reported, dict) else ())
         if window is not None
     ]
+
+
+def _claude_reading(flavor: CliFlavor, info: Any) -> AllowanceReading:
+    info = info if isinstance(info, dict) else {}
+    windows = claude_windows(info)
     scopes = info.get("usageScopes")
     refused = None
     if info.get("isUsingOverage") is True:

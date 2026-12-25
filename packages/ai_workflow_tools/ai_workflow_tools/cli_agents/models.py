@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional
 
 from ai_workflow_engine.models import EvidenceRef
@@ -129,6 +130,28 @@ class CliToolUse(BaseModel):
     output: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class AllowanceWindow:
+    name: str  # "weekly", "5-hour" or "<n>-minute"; a Claude window we do not know keeps its own name
+    used: float  # 0-1
+    resets_at: float | None  # Unix seconds
+
+    @property
+    def left(self) -> float:
+        return round(max(0.0, 1.0 - self.used), 6)
+
+
+class CliModelUsage(BaseModel):
+    """What one model used in a run. ``output_tokens`` include the reasoning ones."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_creation_tokens: int = 0
+    reasoning_output_tokens: int = 0
+    cost_usd: Optional[float] = None
+
+
 class CliAgentResult(BaseModel):
     """Structured result returned by a CLI-agent capability."""
 
@@ -156,10 +179,16 @@ class CliAgentResult(BaseModel):
     notional_cost_usd: Optional[float] = None
     returncode: Optional[int] = None
     stderr_tail: str = ""
+    # The exact id of the model that answered, and what each model used (a side call may use another
+    # one). Claude only: Codex does not report a model. None also when Claude's report leaves it open.
+    answered_by: Optional[str] = None
+    usage_by_model: Dict[str, CliModelUsage] = Field(default_factory=dict)
     # Locked subscription runs only: the tool calls, and how much of the weekly limit is used
-    # (0.7 = 70%), as the provider reported it.
+    # (0.7 = 70%), as the provider reported it. ``allowance_windows`` has every reported window
+    # with its reset time, as in ``AllowanceReading.windows``.
     tool_uses: List[CliToolUse] = Field(default_factory=list)
     weekly_utilization: Optional[float] = None
+    allowance_windows: List[AllowanceWindow] = Field(default_factory=list)
 
 
 class CliAgentInvocation(BaseModel):

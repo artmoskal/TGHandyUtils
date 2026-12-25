@@ -98,6 +98,7 @@ TOOL_CATALOG: tuple[ToolEntry, ...] = (
             "CliAgentResult",
             "CliAgentInvocation",
             "CliFlavor",
+            "CliModelUsage",
             "CliToolUse",
             "McpServerConfig",
             "build_cli_agent_invocation",

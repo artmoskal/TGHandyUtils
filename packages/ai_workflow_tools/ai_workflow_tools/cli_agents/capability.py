@@ -370,6 +370,9 @@ class CliAgentCapability:
             stderr_tail=stderr[-800:],
             tool_uses=locked.tool_uses if locked is not None else [],
             weekly_utilization=locked.weekly_utilization if locked is not None else None,
+            allowance_windows=locked.allowance_windows if locked is not None else [],
+            answered_by=parsed_output.answered_by,
+            usage_by_model=parsed_output.usage_by_model,
         )
         agent_metadata = {
             "flavor": self.flavor.name,

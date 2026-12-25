@@ -439,6 +439,10 @@ class ConsoleLLMClient:
                 raw=output,
                 metadata={
                     "invocation_id": invocation_id,
+                    "answered_by": parsed.answered_by,
+                    "usage_by_model": {
+                        name: used.model_dump() for name, used in parsed.usage_by_model.items()
+                    },
                     "process_execution_bound": external.metadata.get(
                         "process_execution_bound", process_bound.metadata()
                     ),

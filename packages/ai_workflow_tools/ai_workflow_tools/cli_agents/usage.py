@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import time
 from typing import Any, Protocol
@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from ai_workflow_engine.usage_contract import NormalizedTokenUsage, UsageError
 
-from .models import CliFlavor
+from .models import CliFlavor, CliModelUsage
 
 
 _CODEX_FAILURE_MESSAGE_MAX_BYTES = 500
@@ -146,6 +146,8 @@ class ParsedCliOutput:
     codex_protocol: CodexProtocolState | None = None
     claude_quota_diagnostic: ClaudeQuotaDiagnostic | None = None
     cli_progress: dict[str, Any] | None = None
+    answered_by: str | None = None
+    usage_by_model: dict[str, CliModelUsage] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not self.provider_error and self.provider_error_subtype is not None:
@@ -455,6 +457,11 @@ def _parse_claude_envelope_value(envelope: dict[str, Any]) -> ParsedCliOutput:
         usage_diagnostic = _bounded_usage_diagnostic(
             "claude", {"received_type": type(raw_usage).__name__}
         )
+    by_model = _claude_usage_by_model(envelope.get("modelUsage"))
+    answered_by = _answering_model(by_model, usage)
+    if by_model:
+        # ``usage`` leaves out side calls (the one behind WebSearch) and is zero after a budget stop.
+        usage, usage_error, usage_diagnostic = _sum_model_usage(by_model), None, None
     provider_cost = _strict_optional_float(envelope.get("total_cost_usd"))
     raw_subtype = envelope.get("subtype")
     subtype = (
@@ -485,6 +492,8 @@ def _parse_claude_envelope_value(envelope: dict[str, Any]) -> ParsedCliOutput:
         provider_error=provider_error,
         provider_error_subtype=subtype if provider_error else None,
         claude_quota_diagnostic=_claude_quota_diagnostic(envelope),
+        answered_by=answered_by,
+        usage_by_model=by_model,
     )
 
 
@@ -545,6 +554,12 @@ def _normalize_claude_usage(usage: dict[str, Any]) -> NormalizedTokenUsage:
     thinking = _strict_optional_int(details.get("thinking_tokens")) if isinstance(details, dict) else None
     if thinking is None or thinking > raw_output:
         thinking = 0
+    return _claude_token_usage(raw_input, raw_output, cache_read, cache_creation, thinking)
+
+
+def _claude_token_usage(
+    raw_input: int, raw_output: int, cache_read: int, cache_creation: int, thinking: int
+) -> NormalizedTokenUsage:
     return NormalizedTokenUsage(
         counter_schema="claude_disjoint_cache",
         uncached_input_tokens=raw_input,
@@ -555,6 +570,64 @@ def _normalize_claude_usage(usage: dict[str, Any]) -> NormalizedTokenUsage:
         raw_input_tokens=raw_input,
         raw_output_tokens=raw_output,
     )
+
+
+def _claude_usage_by_model(reported: Any) -> dict[str, CliModelUsage]:
+    """Claude's ``modelUsage``. Empty when it is absent or a count is unusable: then ``usage`` counts."""
+
+    if not isinstance(reported, dict):
+        return {}
+    found: dict[str, CliModelUsage] = {}
+    for name, row in reported.items():
+        try:
+            output = _strict_counter(row, "outputTokens")
+            thinking = _strict_optional_int(row.get("thinkingTokens")) or 0
+            found[name] = CliModelUsage(
+                input_tokens=_strict_counter(row, "inputTokens"),
+                output_tokens=output,
+                cache_read_tokens=_strict_counter(row, "cacheReadInputTokens", default=0),
+                cache_creation_tokens=_strict_counter(row, "cacheCreationInputTokens", default=0),
+                reasoning_output_tokens=thinking if thinking <= output else 0,
+                cost_usd=_strict_optional_float(row.get("costUSD")),
+            )
+        except (AttributeError, TypeError, ValueError):
+            return {}
+    return found
+
+
+def _sum_model_usage(by_model: dict[str, CliModelUsage]) -> NormalizedTokenUsage:
+    rows = by_model.values()
+    return _claude_token_usage(
+        sum(row.input_tokens for row in rows),
+        sum(row.output_tokens for row in rows),
+        sum(row.cache_read_tokens for row in rows),
+        sum(row.cache_creation_tokens for row in rows),
+        sum(row.reasoning_output_tokens for row in rows),
+    )
+
+
+def _answering_model(
+    by_model: dict[str, CliModelUsage], usage: NormalizedTokenUsage | None
+) -> str | None:
+    """The model whose counts are those of ``usage``, which covers only the conversation itself.
+
+    When the answering model also made side calls, its counts are higher. None when that leaves
+    more than one model: this is a report, so it does not guess.
+    """
+
+    if len(by_model) == 1:
+        return next(iter(by_model))
+    if usage is None:
+        return None
+    asked = (usage.raw_input_tokens, usage.raw_output_tokens,
+             usage.cache_read_input_tokens, usage.cache_creation_input_tokens)
+    counts = {
+        name: (row.input_tokens, row.output_tokens, row.cache_read_tokens, row.cache_creation_tokens)
+        for name, row in by_model.items()
+    }
+    same = [name for name, row in counts.items() if row == asked]
+    covering = [name for name, row in counts.items() if all(a >= b for a, b in zip(row, asked))]
+    return next((names[0] for names in (same, covering) if len(names) == 1), None)
 
 
 def _strict_counter(

@@ -165,6 +165,16 @@ Codex counters are priced by the engine's versioned public/proxy catalog. If usa
 rate is unavailable, `notional_pricing.source="unknown"` carries a closed reason instead of a fake
 zero. This is API-equivalent plan value, not billed subscription spend.
 
+Claude's token counts are the sum over all models in its `modelUsage`. Its `usage` covers only the
+conversation itself: it leaves out side calls (`WebSearch` runs one, on Haiku) and is zero after a stop
+at the dollar limit. It is used when `modelUsage` is missing or unusable.
+
+`answered_by` in the result is the exact id of the model that answered, as Claude names it
+(`claude-sonnet-5-6` for a request with `sonnet`), and `usage_by_model` has the tokens and dollars of
+each model. `ConsoleLLMClient` puts both in `response.metadata`. `answered_by` is `None` when several
+models worked and the counts do not single one out, and always for Codex: the event stream of
+`codex exec` names no model (0.180.0).
+
 In an ordinary `claude_p` run a non-empty `allowed_tools` is a permission, not a limit: other built-in
 tools still exist, and those that need no permission still work. Only a locked subscription run makes
 the list a limit.
@@ -194,9 +204,6 @@ result = await claude(context, CliAgentRequest(
   Tried for real on 25 Dec 2026 (Claude Code 2.1.358, haiku, a search with a schema and a run over its
   limit, each twice): Claude named `ANTHROPIC_API_KEY`, offered only the tools asked for, and sent no
   allowance event. A run with a limit of $0.0001 stopped at $0.0001 to $0.0004.
-- **The booked cost of these runs is complete; the token counts are not.** We read `usage` of Claude's
-  result. It left out the extra model call behind `WebSearch`, and it was all zero after a stop at the
-  dollar limit. Claude gives the full counts in `modelUsage`, which our code does not read.
 - One machine can hold both the token and the key: the run gets only the one it chose, and never
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a cloud switch.
 - It uses the machine's Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` when that is set (containers).
@@ -215,7 +222,12 @@ result = await claude(context, CliAgentRequest(
 - `tool_uses` holds the searches and what they returned. For `WebSearch` the output is one text: a list
   of links with title and address, then a summary written by Claude. It holds no text per page, so an
   amount in the summary is not tied to one address; `weekly_utilization` is the used part of the
-  weekly limit (0.7 = 70%).
+  weekly limit (0.7 = 70%). `allowance_windows` has every window that Claude reported, with `name`
+  ("weekly", "5-hour"), `used`, `left` and `resets_at`, the same type as in the reading of "Allowance
+  check" below. It is empty in a paid run. **Do not count on a 5-hour window:** on 25 Dec 2026 Claude Code
+  2.1.358 reported only the weekly one in three real events, and we never saw the other.
+- The run sets `DISABLE_UPDATES=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` for Claude. Ordinary
+  runs and the allowance check do not: they inherit what the machine sets.
 
 **The overage check detects a paid call; it does not prevent one.** The report comes when the model
 has already worked, and its place varies: in one real run it came after the answer, in two after the
@@ -310,8 +322,12 @@ they use whatever sign-in that command line finds. The package adds none of its 
   (`CODEX_HOME=/data/codex`, device-code login by Artem; Infra's ruling, because Codex renews
   `auth.json` and the file should not be shared). A switch there re-asks every saved verdict,
   because the saved verdicts carry the model.
-- Open on 25 Dec 2026: whether a second pod may share MageQA's `claude-home` (asked of the
-  MageQA lead).
+- MageQA signs in by folder (its lead, 25 Dec 2026): storage `claude-home` mounted at `/root/.claude`
+  with `.credentials.json`, and `/root/.claude.json` projected from an input. The sign-in was made
+  inside the container on 23 Dec 2026, and the last proven real run is from that day. Sharing that
+  folder with a second pod is untried and not planned: they would share the lock file, and the renewed
+  sign-in of one may invalidate the other's. New services use the one-year token, which worked in two
+  pods on 25 Dec 2026.
 
 **The switch**
 

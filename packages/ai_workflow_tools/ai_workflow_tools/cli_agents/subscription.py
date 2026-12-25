@@ -15,6 +15,7 @@ the one in use, and the rules about overage and allowance do not apply.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import replace
 import json
 import os
@@ -22,9 +23,9 @@ from typing import Any, Awaitable, Callable
 
 from ai_workflow_engine.models import CapabilityResult
 
-from .allowance import AllowanceError, keep_claude_event, refuse_if_used_up
+from .allowance import AllowanceError, claude_windows, keep_claude_event, refuse_if_used_up
 from .assembly import claude_builtin_tools
-from .models import CliAgentRequest, CliToolUse
+from .models import AllowanceWindow, CliAgentRequest, CliToolUse
 from .usage import (
     ClaudeQuotaDiagnostic,
     ParsedCliOutput,
@@ -35,6 +36,8 @@ from .usage import (
 )
 
 CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR")
+# Set for every locked run: Claude neither updates itself nor sends anything but the model calls.
+CHILD_SETTINGS = {"DISABLE_UPDATES": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"  # from `claude setup-token`: a subscription sign-in for containers
 API_KEY_NAME = "ANTHROPIC_API_KEY"
 # After an overage report the result, with its usage, normally follows at once. A run that goes
@@ -53,7 +56,7 @@ def locked_child_environment(*, paid_api_key: bool = False) -> dict[str, str]:
     if paid_api_key and not os.environ.get(API_KEY_NAME):
         raise SubscriptionRunRefused(f"locked paid run refused: {API_KEY_NAME} is not set")
     names = (*CHILD_ENVIRONMENT, API_KEY_NAME if paid_api_key else TOKEN_NAME)
-    return {name: os.environ[name] for name in names if os.environ.get(name)}
+    return {**{name: os.environ[name] for name in names if os.environ.get(name)}, **CHILD_SETTINGS}
 
 
 class LockedClaudeStream(_BoundedJsonLineAccumulator):
@@ -72,6 +75,7 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         self._stop: Callable[[float], None] | None = None
         self.problem: str | None = None
         self.weekly_utilization: float | None = None
+        self.allowance_windows: list[AllowanceWindow] = []
         self.allowance_error: AllowanceError | None = None
 
     @property
@@ -190,6 +194,8 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
         figure = _strict_optional_float(week.get("utilization")) if isinstance(week, dict) else None
         if figure is not None:
             self.weekly_utilization = figure
+        with suppress(AllowanceError):  # only a report here; with a floor the shape was checked above
+            self.allowance_windows = claude_windows(info)
         if used_up is not None and self.problem is None:
             self.allowance_error = used_up
             self._refuse(str(used_up), stop_after_s=OVERAGE_GRACE_S)
@@ -222,6 +228,7 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
 
 __all__ = [
     "CHILD_ENVIRONMENT",
+    "CHILD_SETTINGS",
     "LockedClaudeStream",
     "SubscriptionRunRefused",
     "locked_child_environment",

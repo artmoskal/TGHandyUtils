@@ -117,6 +117,16 @@ async def test_console_claude_structured_node_uses_pre_parse_and_subscription_us
     assert "--mcp-config" not in record["argv"]
 
 
+async def test_console_claude_reply_names_the_model_that_answered(fake_cli_path, monkeypatch, tmp_path):
+    _configure_fake_cli(monkeypatch, tmp_path, mode="envelope")
+    row = {"inputTokens": 2, "outputTokens": 4, "costUSD": 0.01}
+    monkeypatch.setenv("FAKE_CLI_STDOUT_OVERRIDE", json.dumps(
+        {"type": "result", "result": "ok", "modelUsage": {"claude-opus-5-6": row}}))
+    reply = await ConsoleLLMClient(_fake_flavor(claude_p, fake_cli_path), model="opus")(LLMRequest(user="hi"))
+    assert (reply.model, reply.metadata["answered_by"], reply.output_tokens) == ("opus", "claude-opus-5-6", 4)
+    assert reply.metadata["usage_by_model"]["claude-opus-5-6"]["cost_usd"] == 0.01
+
+
 async def test_console_codex_reads_result_file_and_records_final_structured_usage(
     fake_cli_path,
     monkeypatch,

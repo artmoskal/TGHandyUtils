@@ -130,10 +130,13 @@ def claude(tmp_path, monkeypatch):
 async def test_a_locked_run_answers_and_reports_its_searches_and_the_weekly_figure(claude, capability_context):
     query = {"query": "example query", "mode": "standard"}
     claude.plan([_init(["StructuredOutput", "WebSearch"]), {"type": "system", "subtype": "thinking_tokens"},
-                 _tool("WebSearch", query), _rate(),
+                 _tool("WebSearch", query), _rate(unifiedWindows={
+                     "five_hour": {"utilization": 0.2, "resetsAt": 1766671200}, "seven_day": {"utilization": 0.7}}),
                  {**_returned(FOUND), "tool_use_result": {"query": "example query", "results": [], "searchCount": 1}},
                  _tool("StructuredOutput", {"price": 5}, "t2"),
-                 _returned("Structured output provided successfully", "t2"), _result()])
+                 _returned("Structured output provided successfully", "t2"),
+                 _result(modelUsage={"claude-sonnet-5-6": {"inputTokens": 2, "outputTokens": 8, "thinkingTokens": 3,
+                                                           "cacheCreationInputTokens": 11, "costUSD": 0.02}})])
     done = await claude.run(capability_context, allowed_tools=["WebSearch"])
 
     assert done.status == "accepted", done.error
@@ -141,6 +144,10 @@ async def test_a_locked_run_answers_and_reports_its_searches_and_the_weekly_figu
     assert [use.model_dump() for use in done.output.tool_uses] == [
         {"name": "WebSearch", "input": query, "output": FOUND}]
     assert done.output.weekly_utilization == 0.7
+    assert [(w.name, w.used, w.left, w.resets_at) for w in done.output.allowance_windows] == [
+        ("5-hour", 0.2, 0.8, 1766671200), ("weekly", 0.7, 0.3, None)]
+    assert done.output.answered_by == "claude-sonnet-5-6"
+    assert done.output.usage_by_model["claude-sonnet-5-6"].cost_usd == 0.02
     assert done.output.num_turns == 3
     assert [(e.total_tokens, e.success, e.cost_class) for e in claude.summary.events] == [
         (10, True, "subscription_notional")]
@@ -174,7 +181,8 @@ async def test_the_child_gets_only_the_listed_environment_and_the_isolating_flag
                      extra_argv=["--system-prompt", "Be brief."])
 
     environment = set(claude.seen["env"]) - {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}  # set by Python and macOS
-    assert environment == {name for name in subscription.CHILD_ENVIRONMENT if name in os.environ}
+    assert environment == {name for name in subscription.CHILD_ENVIRONMENT if name in os.environ} | {
+        "DISABLE_UPDATES", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"}
     assert claude.seen["argv"] == [
         "-p", "--model", "sonnet", "--tools", "WebSearch", "--allowedTools", "WebSearch", "--safe-mode",
         "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--no-chrome",
@@ -401,8 +409,10 @@ async def test_a_locked_run_with_enough_left_makes_no_extra_call_and_off_means_o
     assert (claude.folder / "calls").read_text() == "x"
     assert [window.used for window in allowance._KEPT["claude_p"].windows] == [0.7]
 
-    claude.plan([_init(), _tool("StructuredOutput", {"price": 5}), _rate(status="rejected"), _result()])
-    assert (await claude.run(capability_context)).status == "accepted"
+    claude.plan([_init(), _tool("StructuredOutput", {"price": 5}),
+                 _rate(status="rejected", unifiedWindows={"seven_day": "?"}), _result()])
+    done = await claude.run(capability_context)
+    assert done.status == "accepted" and done.output.allowance_windows == []
 
 
 async def test_paid_overage_keeps_its_own_reason_and_refuses_the_next_start(claude, capability_context):
