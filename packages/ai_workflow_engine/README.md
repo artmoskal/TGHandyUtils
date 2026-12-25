@@ -30,7 +30,9 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   Foundry switches. A product that relied on one of them must now say `subscription_mode=False`.**
 >   `ConsoleChatModel` has no such choice and is always on the subscription. Codex runs do not change.
 > - `REFUSED_ENVIRONMENT` is gone from `cli_agents.subscription`.
-> - Unproven: no real paid locked run was made before this release, only fakes and a made-up key.
+> - Before this release the paid run was tested only with fakes and a made-up key. Later on 25 Dec 2026 real
+>   haiku runs worked: the start report named the key, the cost was booked as metered spend, and the
+>   dollar limit stopped a run. Token counts of such runs can be too low, see the guide.
 > - A locked run that reaches `cli_max_budget_usd` fails with the diagnostic category `budget`.
 >
 > **v0.15.10 release delta.** `engine-v0.15.9` was tagged and never published (one timing-sensitive test
@@ -44,7 +46,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   `allowance_floor`. The Codex read costs nothing; the Claude read is one small haiku call that is not in
 >   the usage records. See [its guide](../ai_workflow_tools/README.md#allowance-check).
 > - `locked_subscription_run` accepts `CLAUDE_CODE_OAUTH_TOKEN` (containers). With `allowance_floor` it
->   reads its own allowance event and makes no extra call. No real token was tried yet.
+>   reads its own allowance event and makes no extra call. No real token was tried
+>   before this release; on 25 Dec 2026 a locked run with a real one-year token worked in Property Deals.
 > - Changed without a setting: a locked run no longer calls `claude auth status` first. Claude's own
 >   start report still stops a run on an API key or a console login. A missing or refused sign-in now
 >   fails in the run, with the diagnostic category `authentication`.

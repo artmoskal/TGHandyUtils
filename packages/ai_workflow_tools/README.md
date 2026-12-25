@@ -191,13 +191,18 @@ result = await claude(context, CliAgentRequest(
   apply, and the run is stopped unless Claude reports that key. The cost is booked as metered spend.
   At the dollar limit the run fails with the diagnostic category `budget`; the limit is checked after
   the model has worked, so the cost can end above it. Nothing switches to the paid way by itself.
-  Unproven on 25 Dec 2026: no real paid locked run was made yet, only fakes and a made-up key.
+  Tried for real on 25 Dec 2026 (Claude Code 2.1.358, haiku, a search with a schema and a run over its
+  limit, each twice): Claude named `ANTHROPIC_API_KEY`, offered only the tools asked for, and sent no
+  allowance event. A run with a limit of $0.0001 stopped at $0.0001 to $0.0004.
+- **The booked cost of these runs is complete; the token counts are not.** We read `usage` of Claude's
+  result. It left out the extra model call behind `WebSearch`, and it was all zero after a stop at the
+  dollar limit. Claude gives the full counts in `modelUsage`, which our code does not read.
 - One machine can hold both the token and the key: the run gets only the one it chose, and never
   `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a cloud switch.
 - It uses the machine's Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` when that is set (containers).
   Without a sign-in, or with one that Claude refuses, it fails with
   `metadata["provider_error_diagnostic"]["category"] == "authentication"`. Seen on 2.1.358 with no
-  sign-in and with a made-up token; no real token was tried.
+  sign-in and with a made-up token. A real one-year token worked in Property Deals on 25 Dec 2026.
 - It is stopped at the start when Claude reports an API key as the sign-in, also a stored console
   login. That counts even if the token is set too, because the report then does not show which one
   pays: use a home folder without the console login.
@@ -374,6 +379,8 @@ request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "fail
   `extra_argv=["-c", 'web_search="live"']`. `codex exec` has no `--search` flag of its own.
 - `ConsoleLLMClient(codex_exec)` sets nothing, so the documented default applies, which is cached
   search and not "off". Pass `-c web_search="disabled"` to turn it off.
+- Property Deals made a real model call through `ConsoleLLMClient(codex_exec)` on 25 Dec 2026. It says
+  nothing about web search.
 - Documented but unproven: a `web_search` item of `codex exec --json` has `query`, `action` (a search
   with its queries, or an opened page with its `url`) and, "when available", `results`. The Codex
   source leaves the shape of `results` open, so nothing promises the page address or text of each
