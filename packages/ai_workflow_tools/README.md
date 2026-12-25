@@ -246,6 +246,51 @@ that the agent reads and that is deleted when the call ends. It refuses tool-cal
 tool-result images before spawning a process. Use
 `CliAgentCapability` when the episode needs tools, MCP, staged assets, or workspace artifacts.
 
+## Subscription Sign-In And The Claude/Codex Switch
+
+Written 25 Dec 2026 at Artem's request. Both console flavors run the vendor's command line, so
+they use whatever sign-in that command line finds. The package adds none of its own.
+
+**Where the sign-in comes from**
+
+| Where the process runs | Claude (`claude_p`) | Codex (`codex_exec`) |
+|---|---|---|
+| macOS host, interactive user | Keychain, after `claude` sign-in. An ssh session may not see it | `~/.codex/auth.json`, after `codex login` |
+| Linux container or pod, mounted folder | `/root/.claude/.credentials.json` plus `/root/.claude.json`, mounted from one shared folder | `/root/.codex/auth.json`, mounted the same way |
+| Linux container or pod, token | `CLAUDE_CODE_OAUTH_TOKEN` from `claude setup-token` | no token route used by us |
+
+- MageQA uses the mounted folders for both (`docker-compose.yml`, `.infra-k8s/app.yaml` storage
+  `claude-home` and `codex-home`). Property Deals uses the Claude token in its pod. The Telegram
+  bot reads `CLAUDE_CODE_OAUTH_TOKEN` (`docker-compose.yml`).
+- A host answer of "not signed in" says nothing about a container on that host: on 24 Dec 2026
+  the Mac mini host said so over ssh while `/Users/ocl/.claude/.credentials.json` existed.
+- Share one sign-in folder between containers, or use the token. Do not copy the credentials
+  file: the copies may invalidate each other when the sign-in renews (not reproduced by us).
+- Keep `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` out of the service
+  environment, or the same command becomes paid use. An API-key sign-in of Codex is metered too,
+  and the command line does not report which one it used.
+- `locked_subscription_run` accepts only an interactive claude.ai sign-in. It refuses the token
+  and refuses Codex, so a pod on the token uses the ordinary client.
+- Open on 25 Dec 2026: whether a second pod may share MageQA's `claude-home` (asked of the
+  MageQA lead).
+
+**The switch**
+
+The two flavors are one class, so a product switches with one config value:
+
+```python
+from ai_workflow_tools.cli_agents import ConsoleLLMClient, claude_p, codex_exec
+
+FLAVORS = {"claude-p": claude_p, "codex-exec": codex_exec}
+llm = ConsoleLLMClient(FLAVORS[settings.model_route], subscription_mode=True)
+```
+
+Use these route names in every product. The Telegram bot already does: each model role is a
+name in its config, and `claude-p`, `codex-exec` and `chatgpt-web` pick the client
+(`services/llm_factory.py`, `register_llm_backend`). MageQA's browser agent has its own value,
+`MAGEQA_BROWSER_EXECUTOR=claude_cli|codex_cli`. Codex needs `extra_argv=("--skip-git-repo-check",)`
+when it runs in a temporary folder.
+
 ## OpenAI-Compatible Provider
 
 Products resolve secrets and deployment configuration, then inject the configured client through
