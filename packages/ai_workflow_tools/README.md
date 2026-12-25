@@ -271,6 +271,16 @@ they use whatever sign-in that command line finds. The package adds none of its 
   and the command line does not report which one it used.
 - `locked_subscription_run` accepts only an interactive claude.ai sign-in. It refuses the token
   and refuses Codex, so a pod on the token uses the ordinary client.
+- Codex has no paid-use signal that we read. A Claude stream says `isUsingOverage`, and the
+  locked run stops on it. From Codex our code reads only a failure category such as "quota,
+  rate, or capacity limit reached" (`cli_agents/usage.py`). A product with a no-paid rule must
+  keep any OpenAI API key out of the Codex environment itself; nothing in the package notices.
+- Codex in a pod: the only route we know is a shared folder holding `auth.json`, as MageQA
+  mounts it. On the Mac mini host `codex login status` says "Logged in using ChatGPT"
+  (24 Dec 2026). Signing in from inside a pod is untested by us.
+- Property Deals (25 Dec 2026): Claude only at run time, by token; no Codex calls. It takes
+  the same route names once its first real verdicts exist. A switch there re-asks every saved
+  verdict, because the saved verdicts carry the model.
 - Open on 25 Dec 2026: whether a second pod may share MageQA's `claude-home` (asked of the
   MageQA lead).
 
