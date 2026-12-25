@@ -27,9 +27,8 @@ Welcome to the TGHandyUtils development guide! This document will help you get s
 
 3. **Run locally (for debugging)**
    ```bash
-   conda env create -f environment.yml
-   conda activate TGHandyUtils
-   python main.py
+   uv sync
+   uv run python main.py
    ```
 
 ## 🧪 Testing

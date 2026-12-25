@@ -30,9 +30,9 @@ deploy shipped your change.
 
 ## How the container is built (this repo)
 
-- `infra/Dockerfile` — conda (`condaforge/miniforge3`) image; the env is created from
-  **`environment.yml`**. **Add new dependencies to `environment.yml`** (there is no
-  `requirements.txt`). After changing it, the image must be rebuilt.
+- `infra/Dockerfile` — `python:slim` image with pinned base images and pinned Claude and Codex
+  programs. The Python packages come from **`pyproject.toml`** and **`uv.lock`**, the only dependency
+  list. To add or upgrade one, edit `pyproject.toml`, run `uv lock`, commit both and rebuild the image.
 - `infra/docker-compose.yml` — single `bot` service, `restart: unless-stopped`, persists
   `data/db` and `data/logs`, no exposed ports (Telegram long-polling, outbound only).
 - Entry point: `python main.py`.

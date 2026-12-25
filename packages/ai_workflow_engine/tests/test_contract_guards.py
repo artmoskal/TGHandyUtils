@@ -1256,7 +1256,7 @@ def _find_scan_root(start):
 
     node = _P(start).resolve()
     for ancestor in [node] + list(node.parents):
-        if (ancestor / ".git").exists() or (ancestor / "environment.yml").exists():
+        if (ancestor / ".git").exists() or (ancestor / "uv.lock").exists():
             return ancestor
     # standalone package checkout: scan the package tree we live in
     return _P(start).resolve().parents[1]
@@ -1297,7 +1297,7 @@ def test_image_input_import_home_is_transport_models():
 
     # TRUE repo-wide sweep (recheck RR2): walk the WHOLE repository root recursively — no
     # hand-enumerated directory list to fall out of date. Root discovery: nearest ancestor
-    # carrying a repo marker (.git or environment.yml); standalone package checkouts fall back
+    # carrying a repo marker (.git or uv.lock); standalone package checkouts fall back
     # to the package root. The scanner is factored so a test can point it at an ARBITRARY root
     # and prove previously-unlisted locations are caught.
     repo = _find_scan_root(_Path(__file__))

@@ -29,5 +29,4 @@ services:
       # fails loudly without it.
       - CLAUDE_CODE_OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN:-}
     working_dir: /app
-    command: bash -c "source /opt/conda/etc/profile.d/conda.sh && conda activate TGHandyUtils && python main.py"
     restart: unless-stopped

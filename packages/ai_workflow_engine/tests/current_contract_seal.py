@@ -8,7 +8,7 @@ ledger — not from equality with an old wheel.
 What a seal run does:
 
 1. builds a candidate wheel from the working tree and installs it into a fresh venv with
-   ``pydantic`` pinned to the test container's version (parsed from ``environment.yml`` — corpus
+   ``pydantic`` pinned to the test container's version (parsed from the root ``pyproject.toml`` — corpus
    error strings embed the pydantic version, so seal-env and gate-env must match);
 2. runs the version-agnostic corpus TWICE in that venv and requires byte-equal canonical results
    (seal-time metamorphic determinism), plus the public-surface snapshot;
@@ -146,10 +146,10 @@ def partition_deltas(mismatches: list[str], entries: list[dict]) -> tuple[list[s
 
 
 def _container_pydantic_pin() -> str:
-    text = (_REPO / "environment.yml").read_text(encoding="utf-8")
+    text = (_REPO / "pyproject.toml").read_text(encoding="utf-8")
     m = re.search(r"pydantic==([0-9][0-9a-zA-Z_.]*)", text)
     if not m:
-        raise SystemExit("environment.yml has no exact 'pydantic==' pin — refusing to seal against "
+        raise SystemExit("the root pyproject.toml has no exact 'pydantic==' pin — refusing to seal against "
                          "an unpinned container environment")
     return m.group(1)
 

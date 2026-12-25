@@ -8,6 +8,6 @@
   "public_surface_sha256": "15d2c4c770b7eac2eed4146c88b383a420b517c2b4ef8a606ae1b7ba595ceb78",
   "pydantic_pin": "2.13.4",
   "python_version": "3.14",
-  "sealed_at": "2026-12-24T16:07:46+00:00",
-  "sealer_sha256": "f47c0c3fafbcaf0c1f2ff82d2961dce4785a80f0dad5a2aca50f5a807d7f3d55"
+  "sealed_at": "2026-12-25T02:48:52+00:00",
+  "sealer_sha256": "9608847c21bbff49138ccbe7de82fa761c3b87a2b725735883952f466742901d"
 }

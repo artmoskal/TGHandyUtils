@@ -46,7 +46,7 @@ live in `config/anki.profile.yaml` (per-role models, image provider, budgets, st
 ## 3. Run
 
 ```bash
-docker compose up -d --build bot     # first build takes several minutes (conda env)
+docker compose up -d --build bot     # first build takes several minutes (Python packages)
 docker compose logs -f bot           # wait for: Run polling for bot @yourbot
 ```
 
@@ -56,7 +56,7 @@ text → you should get an `.apkg` file back with a usage footer like
 you enable subscription backends).
 
 Update after a `git pull`: code is volume-mounted → `docker compose restart bot` is
-enough. Rebuild (`up -d --build`) only when `environment.yml` or `infra/Dockerfile` changed.
+enough. Rebuild (`up -d --build`) only when `pyproject.toml`, `uv.lock` or `infra/Dockerfile` changed.
 
 Data lives in `./data/` (sqlite DB, logs, observation bundles under `data/observations/`
 — per-run traces you can inspect when something behaves oddly).

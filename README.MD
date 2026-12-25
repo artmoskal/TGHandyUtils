@@ -150,18 +150,17 @@ That's it! Now your bot is running in an isolated container, just as nature inte
 
 During the first interaction, the bot will ask you to select your preferred task management platform and provide the necessary credentials. You can also change your platform at any time by using the `/set_platform` command.
 
-### Step 5: Install Dependencies with Conda and Run Locally (For Local Testing)
+### Step 5: Install Dependencies with uv and Run Locally (For Local Testing)
 If you're testing locally and Docker isn't your thing, you can still run it the old-fashioned way:
 
 1. Install dependencies:
    ```bash
-   conda env create -f environment.yml
-   conda activate TGHandyUtils
+   uv sync
    ```
 
 2. Run the bot:
    ```bash
-   python3 main.py
+   uv run python main.py
    ```
 
 SQLite will create the database file automatically if it doesn't exist. Hopefully, the bot starts up without too much judgment from Python itself.
