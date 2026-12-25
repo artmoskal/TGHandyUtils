@@ -92,7 +92,8 @@ async def check_subscription_allowance(
 
     Raises ``AllowanceExhausted`` or ``AllowanceUnknown``. A reading is kept for this process and
     route for ``max_age_s``, or until one of its windows resets; 0 always asks again. A failed
-    read is not kept. ``model`` is the model of Claude's tiny call (haiku if not given).
+    read is not kept, nor one that names a limit of the asked model's own. ``model`` is the model of
+    Claude's tiny call (haiku if not given); a kept reading answers whatever the model.
 
     The command it starts has ended and is reaped before this returns or raises, so a caller that
     allows one Codex at a time per ``CODEX_HOME`` can start its run right after.
@@ -107,7 +108,7 @@ async def check_subscription_allowance(
         reading = _KEPT.get(flavor.name)
         if reading is None or not _is_current(reading, max_age_s):
             _KEPT.pop(flavor.name, None)
-            reading = _KEPT[flavor.name] = await _read(flavor, model)
+            reading = _keep(await _read(flavor, model))
     refuse_if_used_up(reading, floor)
     return reading
 
@@ -124,7 +125,14 @@ def keep_claude_event(info: Any) -> AllowanceReading:
     """Read and keep the ``rate_limit_info`` that a Claude run reported about itself."""
 
     _KEPT.pop(claude_p.name, None)
-    reading = _KEPT[claude_p.name] = _claude_reading(claude_p, info)
+    return _keep(_claude_reading(claude_p, info))
+
+
+def _keep(reading: AllowanceReading) -> AllowanceReading:
+    """Keep it for the next run of any model, so not when it speaks of one model's own limit."""
+
+    if not _claimed_scope(reading.extras.get("usageScopes")):
+        _KEPT[reading.route] = reading
     return reading
 
 
@@ -251,16 +259,15 @@ def _claude_reading(flavor: CliFlavor, info: Any) -> AllowanceReading:
         refused = "Claude reports paid overage"
     elif info.get("status") == "rejected":
         refused = "Claude rejects the calls"
-    elif _any_at_limit(scopes):
-        refused = "a Claude usage scope is at its limit"
-    # A scope below its limit is only reported: nobody told us what it covers.
+    elif _claimed_scope(scopes).get("at_limit") is True:
+        refused = "the Claude usage scope of this model is at its limit"
+    # "claimed" is the scope this call's model uses. "others" are limits of other models: only reported.
     return _reading(flavor, windows, refused, {"usageScopes": scopes})
 
 
-def _any_at_limit(scopes: Any) -> bool:
-    if not isinstance(scopes, dict):
-        return False
-    return scopes.get("at_limit") is True or any(_any_at_limit(scope) for scope in scopes.values())
+def _claimed_scope(scopes: Any) -> dict[str, Any]:
+    claimed = scopes.get("claimed") if isinstance(scopes, dict) else None
+    return claimed if isinstance(claimed, dict) else {}
 
 
 def _window(flavor: CliFlavor, name: str, window: Any, figure: str, whole: float) -> AllowanceWindow:

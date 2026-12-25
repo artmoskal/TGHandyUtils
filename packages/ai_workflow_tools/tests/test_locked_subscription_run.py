@@ -385,8 +385,7 @@ LATER = {"resetsAt": 4102444800}
 @pytest.mark.parametrize("event, reason", [
     (_rate(unifiedWindows={"seven_day": {"utilization": 0.98, **LATER}}), "weekly .* 2% left"),
     (_rate(unifiedWindows={"seven_day": {"utilization": 0.1, **LATER}, "five_hour": {"utilization": 1, **LATER}}), "5-hour"),
-    (_rate(status="rejected"), "rejects"),
-    (_rate(usageScopes={"others": {"0a1b": {"utilization": 1, "at_limit": True}}}), "scope")])
+    (_rate(status="rejected"), "rejects")])
 async def test_a_locked_run_stops_at_the_floor_and_the_next_one_does_not_start(
     claude, capability_context, monkeypatch, event, reason
 ):
@@ -401,6 +400,22 @@ async def test_a_locked_run_stops_at_the_floor_and_the_next_one_does_not_start(
     refused = await claude.run(capability_context, allowance_floor=0.02)
     assert refused.status == "failed" and re.search(reason, refused.error) and not claude.started
     assert refused.metadata["pre_spawn_denial"] and refused.metadata["allowance_error"] == done.metadata["allowance_error"]
+
+
+@pytest.mark.parametrize("status, reason", [("rejected", "rejects"), ("allowed", "scope")])
+async def test_a_limit_of_one_model_stops_its_run_and_the_next_model_runs(
+    claude, capability_context, monkeypatch, scope_limit, status, reason
+):
+    monkeypatch.setattr(subscription, "OVERAGE_GRACE_S", 0.2)
+    claude.plan([_init(), _rate(**{**scope_limit["own"], "status": status}), 20, _result()])
+    done = await asyncio.wait_for(claude.run(capability_context, model="fable", allowance_floor=0.02), 15)
+    assert done.status == "failed" and re.search(reason, done.error)
+    assert done.metadata["allowance_error"]["kind"] == "AllowanceExhausted"
+
+    claude.plan([*GOOD[:3], _rate(**scope_limit["others"]), _result()])
+    for _ in range(2):  # the second start reads what the first one kept
+        done = await claude.run(capability_context, model="opus", allowance_floor=0.02)
+        assert done.status == "accepted", done.error
 
 
 async def test_a_locked_run_with_enough_left_makes_no_extra_call_and_off_means_off(claude, capability_context):

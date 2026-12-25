@@ -381,8 +381,14 @@ request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "fail
   of the machine's settings, hooks, plugins or MCP servers, as in a locked run.
 - **A check at the start cannot stop a run that crosses the limit on its way.** The Codex account
   holds paid credits (`extras["hasCredits"]`), and nobody has tested whether a run past 100% spends them.
-- Claude may also report `usageScopes`. It does not say what they cover, so a scope refuses only when
-  it is at its limit. Below that the reading just carries it.
+- Claude may also report `usageScopes`: limits that belong to some models only (Fable has one).
+  `claimed` is the scope of the model that was called, and it refuses when it is at its limit. `others`
+  are limits of other models: they never refuse, the reading just carries them. A reading with a
+  `claimed` scope is not kept, because it would answer for other models too.
+- So the default haiku call does not see the limit of a model with its own scope, and neither do the
+  switches: Claude itself then refuses the run. To ask for such a model, pass
+  `check_subscription_allowance(claude_p, model="fable", max_age_s=0)`; without `max_age_s=0` a kept
+  reading of another model may answer.
 - The command has ended before the check returns. Codex needs a writable `CODEX_HOME` even for the
   check, and one Codex at a time per folder: it renews `auth.json` there.
 - Read for real on 25 Dec 2026: Codex 0.180.0, 0.177.4 and 0.169.0, Claude Code 2.1.358. Not tried with

@@ -144,6 +144,24 @@ def codex_allowance():
 
 
 @pytest.fixture
+def scope_limit():
+    """What Claude says when one model's own limit is reached: to that model, and to the others."""
+
+    scope = {"utilization": 1, "resets_at": 4102444800, "at_limit": True}
+    spent = {"utilization": 1, "resetsAt": 4102444800, "status": "rejected"}
+    shared = {"utilization": 0.75, "resetsAt": 4102444800, "status": "allowed_warning"}
+    return {
+        "own": {
+            "status": "rejected", "rateLimitType": "seven_day_overage_included",
+            "unifiedWindows": {"seven_day": shared, "seven_day_overage_included": spent},
+            "usageScopes": {"claimed": {"usage_scope": "0a1b", **scope}, "others": {}}},
+        "others": {
+            "status": "allowed_warning", "unifiedWindows": {"seven_day": shared},
+            "usageScopes": {"others": {"0a1b": scope}}},
+    }
+
+
+@pytest.fixture
 def claude_allowance():
     """Claude's stream up to the allowance event, as ``(init, event)``."""
 

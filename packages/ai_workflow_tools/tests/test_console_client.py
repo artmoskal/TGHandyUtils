@@ -1594,13 +1594,25 @@ async def test_claude_allowance_is_one_tiny_call_stopped_at_the_event(allowance_
     (False, {"five_hour": 0.99}, "5-hour .* 1% left"),
     (False, {"isUsingOverage": True}, "overage"),
     (False, {"status": "rejected"}, "rejects"),
-    (False, {"usageScopes": {"others": {"0a1b": {"utilization": 1.0, "at_limit": True}}}}, "scope"),
+    (False, {"usageScopes": {"claimed": {"usage_scope": "0a1b", "utilization": 1.0, "at_limit": True}}}, "scope"),
 ])
 async def test_a_used_up_allowance_refuses(allowance_cli, codex_allowance, claude_allowance, codex, said, reason):
     flavor = (allowance_cli.flavor(codex_exec, codex_allowance(**said)) if codex
               else allowance_cli.flavor(claude_p, *claude_allowance(**said)))
     with pytest.raises(AllowanceExhausted, match=reason):
         await check_subscription_allowance(flavor)
+
+
+async def test_a_limit_of_one_model_refuses_that_model_and_no_other(allowance_cli, claude_allowance, scope_limit):
+    spent = allowance_cli.flavor(claude_p, *claude_allowance(**scope_limit["own"]))
+    with pytest.raises(AllowanceExhausted, match="rejects"):
+        await check_subscription_allowance(spent, model="fable")
+    # The refusal is not kept: the next model is asked for itself, and its reading is.
+    other = allowance_cli.flavor(claude_p, *claude_allowance(**scope_limit["others"]))
+    for _ in range(2):
+        reading = await check_subscription_allowance(other)
+    assert reading.extras["usageScopes"] == scope_limit["others"]["usageScopes"]
+    assert allowance_cli.kinds == ["claude-read", "claude-read"]
 
 
 async def test_just_above_the_floor_runs_and_the_floor_can_be_raised(allowance_cli, codex_allowance):
