@@ -15,8 +15,8 @@ EXPECTED_PACKAGES = {
 RELEASE_BUILD_BACKEND = "setuptools.build_meta"
 RELEASE_BUILD_FRONTEND = {"name": "release_build", "version": "1.0"}
 RELEASE_BUILD_TOOLS = {
-    "pip": "26.2.1",
-    "setuptools": "84.0.0",
+    "pip": "26.3.1",
+    "setuptools": "84.2.1",
     "wheel": "0.48.0",
 }
 RELEASE_BUILD_REQUIREMENTS = tuple(

@@ -78,7 +78,7 @@ def _real_wheel(
             if wheel_metadata is not None
             else (
                 b"Wheel-Version: 1.0\n"
-                b"Generator: setuptools (84.0.0)\n"
+                b"Generator: setuptools (84.2.1)\n"
                 b"Root-Is-Purelib: true\n"
                 b"Tag: py3-none-any\n"
             )
@@ -110,7 +110,7 @@ def _write_package(
     version: str,
     *,
     build_requires: tuple[str, ...] = (
-        "setuptools==84.0.0",
+        "setuptools==84.2.1",
         "wheel==0.48.0",
     ),
 ) -> None:
@@ -167,7 +167,7 @@ def _scratch_tag_repo(
         "ai-workflow-engine",
         versions["ai-workflow-engine"],
         build_requires=build_requires.get(
-            "ai-workflow-engine", ("setuptools==84.0.0", "wheel==0.48.0")
+            "ai-workflow-engine", ("setuptools==84.2.1", "wheel==0.48.0")
         ),
     )
     _write_package(
@@ -176,7 +176,7 @@ def _scratch_tag_repo(
         "ai-workflow-tools",
         versions["ai-workflow-tools"],
         build_requires=build_requires.get(
-            "ai-workflow-tools", ("setuptools==84.0.0", "wheel==0.48.0")
+            "ai-workflow-tools", ("setuptools==84.2.1", "wheel==0.48.0")
         ),
     )
     _write_package(
@@ -185,7 +185,7 @@ def _scratch_tag_repo(
         "ai-workflow-viewer",
         versions["ai-workflow-viewer"],
         build_requires=build_requires.get(
-            "ai-workflow-viewer", ("setuptools==84.0.0", "wheel==0.48.0")
+            "ai-workflow-viewer", ("setuptools==84.2.1", "wheel==0.48.0")
         ),
     )
     verifier_dir = repo / "packages/ai_workflow_engine/scripts"
@@ -411,10 +411,10 @@ def _execute_evidence(
             "python_implementation": "CPython",
             "python_version": "3.12.0",
             "frontend": {"name": "release_build", "version": "1.0"},
-            "backend": {"name": "setuptools.build_meta", "version": "84.0.0"},
+            "backend": {"name": "setuptools.build_meta", "version": "84.2.1"},
             "tool_versions": [
-                {"name": "pip", "version": "26.2.1"},
-                {"name": "setuptools", "version": "84.0.0"},
+                {"name": "pip", "version": "26.3.1"},
+                {"name": "setuptools", "version": "84.2.1"},
                 {"name": "wheel", "version": "0.48.0"},
             ],
             "source_commit": source["source_commit"],
@@ -445,10 +445,10 @@ def _execute_evidence(
             "python_implementation": "CPython",
             "python_version": "3.12.0",
             "frontend": {"name": "release_build", "version": "1.0"},
-            "backend": {"name": "setuptools.build_meta", "version": "84.0.0"},
+            "backend": {"name": "setuptools.build_meta", "version": "84.2.1"},
             "tool_versions": [
-                {"name": "pip", "version": "26.2.1"},
-                {"name": "setuptools", "version": "84.0.0"},
+                {"name": "pip", "version": "26.3.1"},
+                {"name": "setuptools", "version": "84.2.1"},
                 {"name": "wheel", "version": "0.48.0"},
             ],
             "source_commit": source["source_commit"],
@@ -1412,11 +1412,11 @@ def test_two_clean_tag_builds_are_byte_identical_and_recorded(
     assert first["frontend"] == {"name": "release_build", "version": "1.0"}
     assert first["backend"] == {
         "name": "setuptools.build_meta",
-        "version": "84.0.0",
+        "version": "84.2.1",
     }
     assert first["tool_versions"] == [
-        {"name": "pip", "version": "26.2.1"},
-        {"name": "setuptools", "version": "84.0.0"},
+        {"name": "pip", "version": "26.3.1"},
+        {"name": "setuptools", "version": "84.2.1"},
         {"name": "wheel", "version": "0.48.0"},
     ]
     assert {item["package"] for item in first["built_artifacts"]} == set(
@@ -1424,7 +1424,7 @@ def test_two_clean_tag_builds_are_byte_identical_and_recorded(
     )
     assert {
         contract.inspect_wheel(path)["generator"] for path in first_dir.glob("*.whl")
-    } == {"setuptools (84.0.0)"}
+    } == {"setuptools (84.2.1)"}
 
     clone = tmp_path / "second-source"
     subprocess.run(["git", "clone", "-q", str(repo), str(clone)], check=True)
@@ -1464,7 +1464,7 @@ def test_tagged_source_rejects_incoherent_exact_build_requirements(tmp_path: Pat
 
 
 def test_repository_packages_declare_the_closed_build_backend() -> None:
-    expected = ["setuptools==84.0.0", "wheel==0.48.0"]
+    expected = ["setuptools==84.2.1", "wheel==0.48.0"]
     for relative in contract.EXPECTED_PACKAGES.values():
         pyproject = _PACKAGE_ROOT.parents[1] / relative
         build_system = tomllib.loads(pyproject.read_text(encoding="utf-8"))["build-system"]
@@ -1486,7 +1486,7 @@ def test_release_builder_rejects_installed_backend_mismatch_before_outputs(
     record = tmp_path / "build.json"
     log = tmp_path / "build.log"
 
-    with pytest.raises(cli.ReleaseError, match="setuptools.*67.8.0.*84.0.0"):
+    with pytest.raises(cli.ReleaseError, match="setuptools.*67.8.0.*84.2.1"):
         cli.run_reproducible_build(
             repo=repo,
             tag="engine-v0.11.5",

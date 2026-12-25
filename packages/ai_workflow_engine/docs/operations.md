@@ -859,7 +859,7 @@ BUILDER="$OUT/release-builder"
 
 "$RELEASE_PYTHON" -m venv "$BUILDER"
 "$BUILDER/bin/python" -m pip install --disable-pip-version-check \
-  pip==26.2.1 setuptools==84.0.0 wheel==0.48.0
+  pip==26.3.1 setuptools==84.2.1 wheel==0.48.0
 BUILDER_PYTHON="$BUILDER/bin/python"
 
 "$BUILDER_PYTHON" "$TOOL" run-build --repo "$BUILD_A" --tag "$TAG" \
@@ -1000,7 +1000,7 @@ inheritance explicitly instead of silently deselecting the live suite. Prewarm l
 the bounded qualification request so model startup time is not misclassified as adapter failure.
 
 All three package `build-system` tables require the same exact backend pair:
-`setuptools==84.0.0` and `wheel==0.48.0`. `run-build` refuses any other installed backend pair
+`setuptools==84.2.1` and `wheel==0.48.0`. `run-build` refuses any other installed backend pair
 before creating an output directory and records the observed Python implementation, patch version,
 and release-owned frontend as provenance. It then derives
 `SOURCE_DATE_EPOCH` from the tagged commit, fixes the build umask, refuses a dirty/wrong checkout,

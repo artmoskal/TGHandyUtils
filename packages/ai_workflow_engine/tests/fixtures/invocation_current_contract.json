@@ -1188,7 +1188,7 @@
     "handler_calls": 0,
     "result": {
       "artifacts": [],
-      "error": "needs_in input validation failed: 1 validation error for _In\nx\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='no', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.13/v/int_parsing",
+      "error": "needs_in input validation failed: 1 validation error for _In\nx\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='no', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/int_parsing",
       "kind": "result",
       "metadata": {},
       "output": null,
@@ -1200,7 +1200,7 @@
         "attempt": 1,
         "decision": "failed",
         "detail_refs": [],
-        "error": "needs_in input validation failed: 1 validation error for _In\nx\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='no', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.13/v/int_parsing",
+        "error": "needs_in input validation failed: 1 validation error for _In\nx\n  Input should be a valid integer, unable to parse string as an integer [type=int_parsing, input_value='no', input_type=str]\n    For further information visit https://errors.pydantic.dev/2.14/v/int_parsing",
         "event": "E0",
         "metadata": {
           "capability_call_id": "C0"
@@ -1219,7 +1219,7 @@
     "handler_calls": 1,
     "result": {
       "artifacts": [],
-      "error": "bad_out output validation failed: 1 validation error for _Out\ny\n  Field required [type=missing, input_value={'wrong': 'shape'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing",
+      "error": "bad_out output validation failed: 1 validation error for _Out\ny\n  Field required [type=missing, input_value={'wrong': 'shape'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing",
       "kind": "result",
       "metadata": {},
       "output": null,
@@ -1246,7 +1246,7 @@
         "attempt": 1,
         "decision": "failed",
         "detail_refs": [],
-        "error": "bad_out output validation failed: 1 validation error for _Out\ny\n  Field required [type=missing, input_value={'wrong': 'shape'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.13/v/missing",
+        "error": "bad_out output validation failed: 1 validation error for _Out\ny\n  Field required [type=missing, input_value={'wrong': 'shape'}, input_type=dict]\n    For further information visit https://errors.pydantic.dev/2.14/v/missing",
         "event": "E1",
         "metadata": {
           "capability_call_id": "C0"
