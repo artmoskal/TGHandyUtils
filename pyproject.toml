@@ -18,7 +18,7 @@ dependencies = [
     "dependency-injector==4.49.1",
     "genanki==0.13.1",
     "python-dotenv==1.2.4",
-    "python-dateutil==2.9.0.post0",
+    "python-dateutil==4.0.0",
     "requests==2.34.2",
     "PyYAML==6.0.5",
     "tzdata",
