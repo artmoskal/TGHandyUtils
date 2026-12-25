@@ -36,6 +36,7 @@ from .usage import (
     parsed_cli_output_from_accumulator,
     usage_accumulator_for,
 )
+from .allowance import check_subscription_allowance
 from .flavors import claude_p, codex_exec
 from .assembly import (
     claude_control_argv,
@@ -204,6 +205,7 @@ class ConsoleLLMClient:
         external_runner: ExternalProcessCapability | None = None,
         cli_max_budget_usd: float | None = None,
         model: str | None = None,
+        allowance_floor: float | None = None,
     ) -> None:
         if cli_max_budget_usd is not None and (
             not math.isfinite(cli_max_budget_usd) or cli_max_budget_usd <= 0
@@ -211,8 +213,13 @@ class ConsoleLLMClient:
             raise ValueError(
                 f"cli_max_budget_usd must be a finite positive number, got {cli_max_budget_usd}"
             )
+        if allowance_floor is not None and not 0 <= allowance_floor < 1:
+            raise ValueError(f"allowance_floor must be a share from 0 up to 1, got {allowance_floor}")
         self.flavor = flavor
         self.timeout_s = timeout_s
+        # Not None: every call first checks the subscription allowance and raises an
+        # ``AllowanceError`` instead of starting the CLI (see ``check_subscription_allowance``).
+        self.allowance_floor = allowance_floor
         self.subscription_mode = subscription_mode
         self.extra_argv = list(extra_argv)
         self.cli_max_budget_usd = cli_max_budget_usd
@@ -223,6 +230,8 @@ class ConsoleLLMClient:
 
     async def __call__(self, request: LLMRequest) -> LLMResponse:
         self._validate_request(request)
+        if self.allowance_floor is not None:
+            await check_subscription_allowance(self.flavor, floor=self.allowance_floor)
         invocation_id = request.invocation_id or new_provider_invocation_id()
         request = request.model_copy(update={"invocation_id": invocation_id})
         prompt = _flatten_request(request)

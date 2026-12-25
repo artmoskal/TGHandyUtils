@@ -20,8 +20,12 @@ from ai_workflow_engine.budget import WorkflowBudget, WorkflowUsageContext, work
 from pydantic import BaseModel
 
 from ai_workflow_tools.cli_agents import (
+    AllowanceError,
+    AllowanceExhausted,
+    AllowanceUnknown,
     ConsoleCliError,
     ConsoleLLMClient,
+    check_subscription_allowance,
     claude_p,
     codex_exec,
 )
@@ -1533,3 +1537,141 @@ async def test_console_chat_model_sends_large_codex_prompt_through_stdin(
     # argv absence holds everywhere; the kernel command line only exists on Linux (/proc).
     if record["os_cmdline"] is not None:
         assert _SENTINEL not in record["os_cmdline"]
+
+
+# --- Subscription allowance -------------------------------------------------------------------
+
+CODEX_NOISE = {"method": "remoteControl/status/changed", "params": {"id": 2}}
+
+
+async def test_codex_allowance_is_read_without_a_model_call_and_its_child_is_gone(
+    allowance_cli, codex_allowance, monkeypatch
+):
+    monkeypatch.setenv("CODEX_HOME", "/data/codex")
+    flavor = allowance_cli.flavor(codex_exec, CODEX_NOISE, codex_allowance(95, 40))
+    reading = await check_subscription_allowance(flavor)
+    assert [(w.name, w.used, w.left, w.resets_at) for w in reading.windows] == [
+        ("weekly", 0.95, 0.05, 4102444800), ("5-hour", 0.4, 0.6, 4102444800)]
+    assert reading.route == "codex_exec" and reading.extras == {"planType": "pro", "hasCredits": True}
+    (call,) = allowance_cli.calls
+    assert call["argv"] == ["app-server"] and call["home"] == "/data/codex"
+    with pytest.raises(ProcessLookupError):
+        os.kill(call["pid"], 0)
+
+
+async def test_claude_allowance_is_one_tiny_call_stopped_at_the_event(allowance_cli, claude_allowance):
+    flavor = allowance_cli.flavor(claude_p, *claude_allowance(0.55, 0.1), then_sleep=60)
+    reading = await asyncio.wait_for(check_subscription_allowance(flavor), 20)
+    assert [(w.name, w.left) for w in reading.windows] == [("weekly", 0.45), ("5-hour", 0.9)]
+    # Close to its limit and not at it: reported, and no reason to stop.
+    assert reading.extras["usageScopes"]["others"]["0a1b"]["utilization"] == 0.99
+    (call,) = allowance_cli.calls
+    assert call["argv"][:3] == ["-p", "--model", "haiku"]
+    with pytest.raises(ProcessLookupError):
+        os.kill(call["pid"], 0)
+
+
+@pytest.mark.parametrize("codex, said, reason", [
+    (True, {"weekly": 98}, "weekly .* 2% left .*resets 2100-01-01 00:00 UTC"),
+    (True, {"weekly": 10, "five_hour": 100}, "5-hour .* 0% left"),
+    (True, {"weekly": 10, "ordinaryUsageAllowed": False}, "ordinary usage"),
+    (True, {"weekly": 10, "limits": {"rateLimitReachedType": "rate_limit_reached"}}, "rate_limit_reached"),
+    (False, {"weekly": 0.98}, "weekly .* 2% left"),
+    (False, {"five_hour": 0.99}, "5-hour .* 1% left"),
+    (False, {"isUsingOverage": True}, "overage"),
+    (False, {"status": "rejected"}, "rejects"),
+    (False, {"usageScopes": {"others": {"0a1b": {"utilization": 1.0, "at_limit": True}}}}, "scope"),
+])
+async def test_a_used_up_allowance_refuses(allowance_cli, codex_allowance, claude_allowance, codex, said, reason):
+    flavor = (allowance_cli.flavor(codex_exec, codex_allowance(**said)) if codex
+              else allowance_cli.flavor(claude_p, *claude_allowance(**said)))
+    with pytest.raises(AllowanceExhausted, match=reason):
+        await check_subscription_allowance(flavor)
+
+
+async def test_just_above_the_floor_runs_and_the_floor_can_be_raised(allowance_cli, codex_allowance):
+    flavor = allowance_cli.flavor(codex_exec, codex_allowance(97))
+    await check_subscription_allowance(flavor)
+    with pytest.raises(AllowanceExhausted):
+        await check_subscription_allowance(flavor, floor=0.05)
+    assert allowance_cli.kinds == ["codex-read"]
+
+
+@pytest.mark.parametrize("codex, said", [
+    (True, [{"id": 2, "error": {"code": -32600, "message": "codex account authentication required to read rate limits"}}]),
+    (True, [{"id": 2, "result": {}}]),
+    (True, [{"id": 2, "result": {"rateLimits": {"primary": None, "secondary": None}}}]),
+    (True, [{"id": 2, "result": {"rateLimits": {"primary": {"usedPercent": "95"}}}}]),
+    (True, [CODEX_NOISE]),
+    (False, []),
+    (False, [{"type": "system", "subtype": "init", "apiKeySource": "none"}, {"type": "result", "result": "ok"}]),
+    (False, "api key"),
+])
+async def test_an_unread_allowance_refuses_and_is_asked_again(
+    allowance_cli, claude_allowance, monkeypatch, codex, said
+):
+    from ai_workflow_tools.cli_agents import allowance
+
+    monkeypatch.setattr(allowance, "CODEX_READ_TIMEOUT_S", 2.0)
+    said = claude_allowance(key="ANTHROPIC_API_KEY") if said == "api key" else said
+    flavor = allowance_cli.flavor(codex_exec if codex else claude_p, *said)
+    for _ in range(2):
+        with pytest.raises(AllowanceUnknown):
+            await check_subscription_allowance(flavor)
+    assert len(allowance_cli.calls) == 2
+
+
+async def test_a_missing_command_or_a_paid_key_is_an_unknown_allowance(allowance_cli, claude_allowance, monkeypatch):
+    missing = codex_exec.model_copy(update={"base_argv": ["/no/such/codex", "exec"]})
+    with pytest.raises(AllowanceUnknown):
+        await check_subscription_allowance(missing)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
+    with pytest.raises(AllowanceUnknown, match="ANTHROPIC_API_KEY") as refused:
+        await check_subscription_allowance(allowance_cli.flavor(claude_p, *claude_allowance()))
+    assert "secret-value" not in str(refused.value) and allowance_cli.calls == []
+
+
+async def test_a_reading_is_kept_for_its_time_and_dropped_at_a_reset(allowance_cli, codex_allowance, monkeypatch):
+    from ai_workflow_tools.cli_agents import allowance
+
+    now = [1_000_000.0]
+    monkeypatch.setattr(allowance.time, "time", lambda: now[0])
+    flavor = allowance_cli.flavor(codex_exec, codex_allowance(50, resets_at=1_003_000))
+    reads = lambda: len(allowance_cli.calls)
+
+    await asyncio.gather(*(check_subscription_allowance(flavor) for _ in range(4)))
+    now[0] += 1799
+    await check_subscription_allowance(flavor)
+    assert reads() == 1
+    now[0] += 1
+    await check_subscription_allowance(flavor)
+    assert reads() == 2
+    now[0] = 1_003_000.0  # 20 minutes later the window resets
+    await check_subscription_allowance(flavor)
+    assert reads() == 3
+
+
+def test_the_check_works_in_one_event_loop_after_another(allowance_cli, codex_allowance):
+    flavor = allowance_cli.flavor(codex_exec, codex_allowance(50))
+
+    async def two():
+        await asyncio.gather(*(check_subscription_allowance(flavor, max_age_s=0) for _ in range(2)))
+
+    asyncio.run(two())
+    asyncio.run(two())
+    assert len(allowance_cli.calls) == 4
+
+
+async def test_the_console_client_checks_only_when_asked_and_starts_nothing_when_refused(
+    allowance_cli, claude_allowance
+):
+    flavor = allowance_cli.flavor(claude_p, *claude_allowance(0.99))
+    await ConsoleLLMClient(flavor)(LLMRequest(user="hi"))
+    assert allowance_cli.kinds == ["run"]
+    with pytest.raises(AllowanceError):
+        await ConsoleLLMClient(flavor, allowance_floor=0.02)(LLMRequest(user="hi"))
+    assert allowance_cli.kinds == ["run", "claude-read"]
+    answer = await ConsoleLLMClient(flavor, allowance_floor=0.0)(LLMRequest(user="hi"))
+    assert answer.text == "ok" and allowance_cli.kinds == ["run", "claude-read", "run"]
+    with pytest.raises(ValueError, match="allowance_floor"):
+        ConsoleLLMClient(flavor, allowance_floor=2)

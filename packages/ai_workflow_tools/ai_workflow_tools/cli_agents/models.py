@@ -70,6 +70,9 @@ class CliAgentRequest(BaseModel):
     cli_max_budget_usd: Optional[float] = Field(default=None, gt=0, allow_inf_nan=False)
     extra_argv: List[str] = Field(default_factory=list)
     subscription_mode: bool = True
+    # Refuse the run when this share (0.02 = 2%) or less of the subscription is left, or when that
+    # cannot be read. None = no check. See ``check_subscription_allowance``.
+    allowance_floor: Optional[float] = Field(default=None, ge=0, lt=1, allow_inf_nan=False)
     # claude_p only. The run starts only on a Claude subscription sign-in, without this machine's
     # settings, plugins, MCP servers and environment, with exactly ``allowed_tools`` (required).
     # It gives an error and no answer when it had other tools or did not clearly say that it is

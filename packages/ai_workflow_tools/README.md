@@ -271,9 +271,9 @@ they use whatever sign-in that command line finds. The package adds none of its 
   and the command line does not report which one it used.
 - `locked_subscription_run` accepts only an interactive claude.ai sign-in. It refuses the token
   and refuses Codex, so a pod on the token uses the ordinary client.
-- Codex has no paid-use signal that we read. A Claude stream says `isUsingOverage`, and the
-  locked run stops on it. From Codex our code reads only a failure category such as "quota,
-  rate, or capacity limit reached" (`cli_agents/usage.py`). A product with a no-paid rule must
+- A Codex run gives no paid-use signal that we read. A Claude stream says `isUsingOverage`, and the
+  locked run stops on it. From a Codex run our code reads only a failure category such as "quota,
+  rate, or capacity limit reached" (`cli_agents/usage.py`); the check below reads what is left before it. A product with a no-paid rule must
   keep any OpenAI API key out of the Codex environment itself; nothing in the package notices.
 - Codex in a pod: the only route we know is a shared folder holding `auth.json`, as MageQA
   mounts it. On the Mac mini host `codex login status` says "Logged in using ChatGPT"
@@ -302,6 +302,57 @@ name in its config, and `claude-p`, `codex-exec` and `chatgpt-web` pick the clie
 (`services/llm_factory.py`, `register_llm_backend`). MageQA's browser agent has its own value,
 `MAGEQA_BROWSER_EXECUTOR=claude_cli|codex_cli`. Codex needs `extra_argv=("--skip-git-repo-check",)`
 when it runs in a temporary folder.
+
+### Allowance check
+
+`check_subscription_allowance` says how much of the subscription is left and refuses when it is too
+little. The two switches do the same before each run:
+
+```python
+from ai_workflow_tools.cli_agents import (
+    AllowanceError, AllowanceExhausted, ConsoleLLMClient, check_subscription_allowance, codex_exec,
+)
+
+reading = await check_subscription_allowance(codex_exec)          # floor=0.02, max_age_s=1800
+reading.windows[0].name, reading.windows[0].left                  # ("weekly", 0.05)
+
+llm = ConsoleLLMClient(codex_exec, allowance_floor=0.02)          # raises AllowanceError
+request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "failed", pre_spawn_denial
+```
+
+- `AllowanceExhausted` names the window, the share left and the reset time. `AllowanceUnknown` means
+  that the figure could not be read: a failed read never counts as "enough left". `AllowanceError`
+  is the base of both. The switches are off by default (`None`).
+- A reading is kept for 30 minutes per process and route, or until one of its windows resets. A
+  refusal is kept as well, so after a manual reset pass `max_age_s=0` once or wait. `floor=0`
+  still refuses when nothing is left.
+- **Codex is free to ask**: `codex app-server`, about a second, no model call. **Claude's check is a
+  real tiny call** (haiku unless you name a model), at most one every 30 minutes, because Claude
+  says its figure only during a call. That call is not in the workflow's usage records.
+- **A check at the start cannot stop a run that crosses the limit on its way.** The Codex account
+  holds paid credits (`extras["hasCredits"]`), and nobody has tested whether a run past 100% spends them.
+- Claude may also report `usageScopes`. It does not say what they cover, so a scope refuses only when
+  it is at its limit. Below that the reading just carries it.
+- The command has ended before the check returns. Codex needs a writable `CODEX_HOME` even for the
+  check, and one Codex at a time per folder: it renews `auth.json` there.
+- Read for real on 25 Dec 2026: Codex 0.177.4 and 0.169.0, Claude Code 2.1.358. Not tried with
+  `CLAUDE_CODE_OAUTH_TOKEN` or on other versions; an answer of another shape is `AllowanceUnknown`.
+
+### Codex: web search and tools
+
+- Web search is `web_search = "disabled" | "cached" | "indexed" | "live"` in the Codex config, per run
+  `extra_argv=["-c", 'web_search="live"']`. `codex exec` has no `--search` flag of its own.
+- `ConsoleLLMClient(codex_exec)` sets nothing, so the documented default applies, which is cached
+  search and not "off". Pass `-c web_search="disabled"` to turn it off.
+- Documented but unproven: a `web_search` item of `codex exec --json` has `query`, `action` (a search
+  with its queries, or an opened page with its `url`) and, "when available", `results`. The Codex
+  source leaves the shape of `results` open, so nothing promises the page address or text of each
+  result. Our code does not read these items: `tool_uses` stays empty for Codex. One real call has to
+  show what arrives.
+- On 0.177.4 `ConsoleLLMClient(codex_exec)` still offers the model a command shell (`exec_command`,
+  `write_stdin`) and `view_image`. For untrusted prompt text pass `extra_argv=["--disable", "shell_tool",
+  "--disable", "unified_exec", "--disable", "view_image"]`. Property Deals saw them disappear against a
+  stand-in server. The names belong to that Codex build, and this is not a default.
 
 ## OpenAI-Compatible Provider
 

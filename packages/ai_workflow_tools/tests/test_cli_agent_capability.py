@@ -1932,3 +1932,18 @@ def test_a_console_codex_call_starts_without_the_previous_answer(tmp_path):
     console._build_console_invocation(codex_exec, "prompt", tmp_path, [])
 
     assert not stale.exists()
+
+
+async def test_agent_run_is_refused_before_it_starts_when_the_allowance_is_used_up(
+    allowance_cli, codex_allowance, capability_context, tmp_path
+):
+    capability = CliAgentCapability(allowance_cli.flavor(codex_exec, codex_allowance(99)))
+    request = {"prompt": "x", "timeout_s": 30, "workspace_dir": str(tmp_path / "ws")}
+    refused = await capability(capability_context, {**request, "allowance_floor": 0.02})
+    assert refused.status == "failed" and "weekly" in refused.error and "1% left" in refused.error
+    assert refused.metadata["pre_spawn_denial"] is True
+    assert allowance_cli.kinds == ["codex-read"]
+
+    await capability(capability_context, {**request, "allowance_floor": 0.005})
+    await capability(capability_context, request)
+    assert allowance_cli.kinds == ["codex-read", "run", "run"]

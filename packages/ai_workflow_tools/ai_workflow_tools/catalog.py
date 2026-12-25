@@ -118,7 +118,10 @@ TOOL_CATALOG: tuple[ToolEntry, ...] = (
         ),
         side_effects=(),
         builder=_build_console_llm,
-        covers=("ConsoleLLMClient", "ConsoleCliError"),
+        covers=(
+            "ConsoleLLMClient", "ConsoleCliError", "check_subscription_allowance", "AllowanceReading",
+            "AllowanceWindow", "AllowanceError", "AllowanceExhausted", "AllowanceUnknown",
+        ),
     ),
     ToolEntry(
         name="console_chat",

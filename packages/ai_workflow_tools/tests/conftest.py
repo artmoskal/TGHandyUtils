@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -58,3 +59,102 @@ def run_fake_cli(fake_cli_path):
         return completed, record_path, workspace
 
     return run
+
+
+# Stands in for `claude` and `codex`: their allowance reads and one ordinary run. The answers have
+# the shapes of real ones (Codex 0.177.4 and 0.169.0, Claude Code 2.1.358, 25 Dec 2026).
+ALLOWANCE_CLI = """
+import json, os, sys, time
+from pathlib import Path
+here = Path(__file__).parent
+plan = json.loads((here / "plan.json").read_text())
+kind = ("codex-read" if "app-server" in sys.argv else "claude-read" if "stream-json" in sys.argv else "run")
+with (here / "calls.jsonl").open("a") as log:
+    log.write(json.dumps({"kind": kind, "argv": sys.argv[1:], "pid": os.getpid(), "home": os.environ.get("CODEX_HOME")}) + "\\n")
+if kind == "codex-read":
+    for line in sys.stdin:
+        asked = json.loads(line)
+        if asked["method"] == "initialize":
+            print(json.dumps({"id": asked["id"], "result": {"userAgent": "x"}}), flush=True)
+        elif asked["method"] == "account/rateLimits/read":
+            for said in plan["said"]:
+                print(json.dumps(said), flush=True)
+elif kind == "claude-read":
+    sys.stdin.read()
+    for said in plan["said"]:
+        print(json.dumps(said), flush=True)
+else:
+    print(json.dumps({"result": "ok", "usage": {"input_tokens": 1, "output_tokens": 1}}))
+    raise SystemExit
+time.sleep(plan["then_sleep"])
+"""
+
+
+class AllowanceCli:
+    def __init__(self, folder: Path) -> None:
+        self.folder = folder
+        (folder / "cli.py").write_text(ALLOWANCE_CLI)
+
+    def flavor(self, flavor, *said, then_sleep=0):
+        (self.folder / "plan.json").write_text(json.dumps({"said": said, "then_sleep": then_sleep}))
+        return flavor.model_copy(
+            update={"base_argv": [sys.executable, str(self.folder / "cli.py"), *flavor.base_argv[1:]]})
+
+    @property
+    def calls(self):
+        log = self.folder / "calls.jsonl"
+        return [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+    @property
+    def kinds(self):
+        return [call["kind"] for call in self.calls]
+
+
+@pytest.fixture
+def allowance_cli(tmp_path, monkeypatch):
+    from ai_workflow_tools.cli_agents import allowance
+
+    for name in allowance.REFUSED_ENVIRONMENT:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(allowance, "_KEPT", {})
+    folder = tmp_path / "allowance"
+    folder.mkdir()
+    return AllowanceCli(folder)
+
+
+@pytest.fixture
+def codex_allowance():
+    """What Codex answers; ``five_hour`` is the used percent of a second window."""
+
+    def build(weekly=95, five_hour=None, resets_at=4102444800, **more):
+        window = lambda used, minutes: None if used is None else {
+            "usedPercent": used, "windowDurationMins": minutes, "resetsAt": resets_at}
+        return {"id": 2, "result": {
+            "ordinaryUsageAllowed": True,
+            "rateLimits": {
+                "limitId": "codex", "primary": window(weekly, 10080), "secondary": window(five_hour, 300),
+                "credits": {"hasCredits": True, "unlimited": False, "balance": "1"},
+                "spendControlReached": False, "planType": "pro", "rateLimitReachedType": None,
+                **more.pop("limits", {})},
+            "rateLimitResetCredits": None, **more}}
+
+    return build
+
+
+@pytest.fixture
+def claude_allowance():
+    """Claude's stream up to the allowance event, as ``(init, event)``."""
+
+    def build(weekly=0.55, five_hour=None, key="none", **info):
+        window = lambda used: {"utilization": used, "resetsAt": 4102444800, "status": "allowed"}
+        windows = {"seven_day": window(weekly)}
+        if five_hour is not None:
+            windows["five_hour"] = window(five_hour)
+        return (
+            {"type": "system", "subtype": "init", "tools": [], "mcp_servers": [], "apiKeySource": key},
+            {"type": "rate_limit_event", "rate_limit_info": {
+                "status": "allowed", "rateLimitType": "seven_day", "overageStatus": "rejected",
+                "isUsingOverage": False, "unifiedWindows": windows,
+                "usageScopes": {"others": {"0a1b": {"utilization": 0.99, "at_limit": False}}}, **info}})
+
+    return build

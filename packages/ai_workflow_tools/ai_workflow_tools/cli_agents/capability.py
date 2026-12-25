@@ -37,6 +37,7 @@ from ai_workflow_engine.usage_contract import new_provider_invocation_id
 
 from ai_workflow_tools.toolsets import BASH_SIDE_EFFECTS, bash_in_tools
 
+from .allowance import AllowanceError, check_subscription_allowance
 from .assembly import build_cli_agent_invocation, resolve_effective_tools
 from .models import CliAgentRequest, CliAgentResult, CliFlavor
 from .subscription import LockedClaudeStream, SubscriptionRunRefused, locked_child_environment
@@ -185,6 +186,16 @@ class CliAgentCapability:
             try:
                 locked_env = await locked_child_environment(self.flavor)
             except SubscriptionRunRefused as refusal:
+                return CapabilityResult(
+                    status="failed",
+                    error=str(refusal),
+                    metadata={"flavor": self.flavor.name, "pre_spawn_denial": True},
+                )
+
+        if request.allowance_floor is not None:
+            try:
+                await check_subscription_allowance(self.flavor, floor=request.allowance_floor)
+            except AllowanceError as refusal:
                 return CapabilityResult(
                     status="failed",
                     error=str(refusal),
