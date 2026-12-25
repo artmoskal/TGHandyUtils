@@ -75,7 +75,7 @@ def create_app(settings: Settings) -> web.Application:
         with photo.file:
             data = photo.file.read()
         echo = {"row": asked.row, "photo": asked.photo}
-        if not data.startswith(b"\xff\xd8\xff"):
+        if not (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")):
             return web.json_response({**echo, "error": "the photo is not a JPEG"}, status=415)
         answer = await recogniser(data, asked, arrived)
         logger.info("row=%r state=%s reason=%s duration=%.1fs", asked.row, answer["state"],

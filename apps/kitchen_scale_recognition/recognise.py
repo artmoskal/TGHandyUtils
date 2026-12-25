@@ -138,7 +138,7 @@ def tidy(parts: list[Part]) -> list[list]:
     """At most six ``[name, share, sure]`` with whole shares that add up to 100; [] when nothing has a name."""
 
     rows = [(part.name.strip()[:MAX_NAME].rstrip(), part.share, part.sure) for part in parts if part.share > 0]
-    if not rows:
+    if not any(name for name, _, _ in rows):  # before the grouping: "Other" is our name, not one that was seen
         return []
     if len(rows) > MAX_PARTS:
         largest = sorted(range(len(rows)), key=lambda i: -rows[i][1])[:MAX_PARTS - 1]

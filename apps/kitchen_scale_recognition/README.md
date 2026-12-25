@@ -7,7 +7,7 @@ It asks Claude Code under a subscription, through this repository's engine. It n
 
 `POST /recognise`, multipart form, header `Authorization: Bearer <key>`:
 
-- `photo`: a JPEG, at most 16 MiB for the whole request.
+- `photo`: a complete JPEG (its start and end markers are checked), at most 16 MiB for the whole request.
 - `meta`: `{"row": "...", "photo": "<file name>", "grams": 35.0, "earlier": [{"grams": 120.0, "parts": [["Tomatoes", 100]]}]}`
 
 | Case | HTTP | Body, always with the same `row` and `photo` |

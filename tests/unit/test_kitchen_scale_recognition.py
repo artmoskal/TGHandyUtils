@@ -18,7 +18,7 @@ from apps.kitchen_scale_recognition.app import OTHER_WAYS_TO_PAY, Settings, Sett
 
 pytestmark = pytest.mark.unit
 
-PHOTO = b"\xff\xd8\xff\xe0" + b"not a real picture" * 100
+PHOTO = b"\xff\xd8\xff\xe0" + b"not a real picture" * 100 + b"\xff\xd9"
 META = {"row": "1798473980_35.0g", "photo": "scale 1.jpg", "grams": 35.0,
         "earlier": [{"grams": 120.0, "parts": [["Tomatoes", 100]]}, {"grams": 5.0, "parts": []},
                     {"grams": 40.0, "parts": [["Rice", 80], ["", 20]]}]}
@@ -138,7 +138,10 @@ async def test_more_than_six_parts_become_five_and_other(scale):
                              ["G" * 40, 10, True], ["Other", 10, False]]
 
 
-@pytest.mark.parametrize("rows", [(), (("", 100, False),), (("Salt", 0, False),)])
+@pytest.mark.parametrize("rows", [
+    (), (("", 100, False),), (("Salt", 0, False),),
+    tuple(("", share, False) for share in (25, 20, 15, 15, 10, 10, 5)),  # seven: "Other" must not count as a name
+])
 async def test_nothing_named_is_unknown(scale, rows):
     scale.plan(parts(*rows))
     assert await scale.ask() == (200, {**ECHO, "state": "unknown", "parts": []})
@@ -226,14 +229,15 @@ async def test_what_the_caller_got_wrong(scale):
     assert (await scale.ask(photo=None))[0] == 400
     assert (await scale.ask(meta="{}"))[0] == 400
     assert (await scale.ask(meta="not JSON"))[0] == 400
-    status, said = await scale.ask(photo=b"\x89PNG\r\n")
-    assert (status, said["row"]) == (415, ECHO["row"])
+    for photo in (b"\x89PNG\r\n", PHOTO[:-2], PHOTO + b"\0", b"\xff\xd9"):  # another format, cut, trailing junk, no start
+        status, said = await scale.ask(photo=photo)
+        assert (status, said["row"]) == (415, ECHO["row"])
     assert scale.calls() == [] and scale.calls("allowance") == []
 
 
 async def test_a_photo_of_several_megabytes(scale):
     scale.plan(parts(("Sugar", 100, True)))
-    assert (await scale.ask(photo=PHOTO + bytes(5_000_000)))[0] == 200
+    assert (await scale.ask(photo=PHOTO[:-2] + bytes(5_000_000) + PHOTO[-2:]))[0] == 200
     assert list(scale.left.iterdir()) == []
 
 
