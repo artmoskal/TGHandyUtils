@@ -229,8 +229,8 @@ class Config(IConfig):
         'OPENAI_PROMPT_CACHE_RETENTION',
         str(_setting('openai_prompt_cache_retention', '')),
     )
-    TASK_PARSING_MODEL: str = str(_setting('task_parsing_model', 'gpt-5.4-mini'))
-    ANKI_CARD_MODEL: str = _model('anki_card', 'gpt-5.4-mini')
+    TASK_PARSING_MODEL: str = str(_setting('task_parsing_model', 'gpt-6-luna'))
+    ANKI_CARD_MODEL: str = _model('anki_card', 'gpt-6-luna')
     # Reads photos through the OpenAI API. Empty: ANKI_CARD_MODEL, unless that is a route name.
     OPENAI_VISION_MODEL: str = str(_setting('anki_vision_model', ''))
     WORKFLOW_DEFAULT_MODEL: str = _model('default', ANKI_CARD_MODEL)
@@ -242,7 +242,7 @@ class Config(IConfig):
     ANKI_SCENARIO_MODEL: str = _model('anki_scenario', ANKI_CARD_MODEL)
     ANKI_RENDER_MODEL: str = _model('anki_render', ANKI_CARD_MODEL)
     ANKI_QUALITY_MODEL: str = _model('anki_quality', ANKI_CARD_MODEL)
-    ANKI_COMPLEX_SUPERVISOR_MODEL: str = _model('anki_complex_supervisor', 'gpt-5.5')
+    ANKI_COMPLEX_SUPERVISOR_MODEL: str = _model('anki_complex_supervisor', 'gpt-6.1-terra')
     WORKFLOW_SUPERVISOR_MODEL: str = _model('supervisor', ANKI_COMPLEX_SUPERVISOR_MODEL)
     ANKI_QUALITY_EVALUATION_ENABLED: bool = _bool_setting('anki_quality_evaluation_enabled', True)
     ANKI_QUALITY_INSPECT_IMAGES: bool = _bool_setting('anki_quality_inspect_images', True)
@@ -262,15 +262,15 @@ class Config(IConfig):
     WORKFLOW_IMAGE_COMPARE_PROVIDERS: str = ANKI_IMAGE_COMPARE_PROVIDERS
     ANKI_IMAGE_COMPARISON_PRIMARY_PROVIDER: str = str(_setting('anki_image_comparison_primary_provider', ''))
     WORKFLOW_IMAGE_COMPARISON_PRIMARY_PROVIDER: str = ANKI_IMAGE_COMPARISON_PRIMARY_PROVIDER
-    ANKI_OPENAI_IMAGE_MODEL: str = _model('anki_openai_image', 'gpt-image-2')
+    ANKI_OPENAI_IMAGE_MODEL: str = _model('anki_openai_image', 'gpt-image-2.6-sunburst')
     WORKFLOW_OPENAI_IMAGE_MODEL: str = ANKI_OPENAI_IMAGE_MODEL
-    ANKI_GEMINI_IMAGE_MODEL: str = _model('anki_gemini_image', 'gemini-3.1-flash-image')
+    ANKI_GEMINI_IMAGE_MODEL: str = _model('anki_gemini_image', 'gemini-nano-banana-3')
     WORKFLOW_GEMINI_IMAGE_MODEL: str = ANKI_GEMINI_IMAGE_MODEL
     ANKI_GEMINI_RESPONSE_FORMAT_ENABLED: bool = _bool_setting('anki_gemini_response_format_enabled', False)
     WORKFLOW_GEMINI_RESPONSE_FORMAT_ENABLED: bool = ANKI_GEMINI_RESPONSE_FORMAT_ENABLED
     _DEFAULT_ANKI_IMAGE_MODEL_BY_PROVIDER = {
-        'openai': 'gpt-image-2',
-        'gpt-image': 'gpt-image-2',
+        'openai': 'gpt-image-2.6-sunburst',
+        'gpt-image': 'gpt-image-2.6-sunburst',
         'gemini': ANKI_GEMINI_IMAGE_MODEL,
         'google': ANKI_GEMINI_IMAGE_MODEL,
         'nano-banana': ANKI_GEMINI_IMAGE_MODEL,
@@ -284,7 +284,7 @@ class Config(IConfig):
     ANKI_IMAGE_MODEL: str = str(
         _setting(
             'anki_image_model',
-            _DEFAULT_ANKI_IMAGE_MODEL_BY_PROVIDER.get(ANKI_IMAGE_PROVIDER, 'gpt-image-2'),
+            _DEFAULT_ANKI_IMAGE_MODEL_BY_PROVIDER.get(ANKI_IMAGE_PROVIDER, 'gpt-image-2.6-sunburst'),
         )
     )
     ANKI_IMAGE_STABLE_MODEL: str = _model('anki_stable_image', 'gpt-image-2-2026-04-21')
@@ -334,7 +334,7 @@ class Config(IConfig):
     WORKFLOW_VOICE_PROVIDER: str = ANKI_VOICE_PROVIDER
     ANKI_ELEVENLABS_VOICE_ID: str = str(_setting('anki_elevenlabs_voice_id', ''))
     WORKFLOW_ELEVENLABS_VOICE_ID: str = ANKI_ELEVENLABS_VOICE_ID
-    ANKI_ELEVENLABS_MODEL: str = _model('anki_elevenlabs_voice', 'eleven_multilingual_v2')
+    ANKI_ELEVENLABS_MODEL: str = _model('anki_elevenlabs_voice', 'eleven_v4')
     WORKFLOW_ELEVENLABS_MODEL: str = ANKI_ELEVENLABS_MODEL
     ANKI_ELEVENLABS_OUTPUT_FORMAT: str = str(_setting('anki_elevenlabs_output_format', 'mp3_44100_128'))
     WORKFLOW_ELEVENLABS_OUTPUT_FORMAT: str = ANKI_ELEVENLABS_OUTPUT_FORMAT

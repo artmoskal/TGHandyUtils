@@ -20,7 +20,7 @@ from services.parsing_service import ParsingService
 pytestmark = pytest.mark.integration
 
 # empty-string env (e.g. a compose passthrough with no host export) means "unset"
-GRAPH_PARSE_MODEL = os.getenv("REMINDER_GRAPH_TEST_MODEL") or "gpt-5.4-mini"
+GRAPH_PARSE_MODEL = os.getenv("REMINDER_GRAPH_TEST_MODEL") or "gpt-6-luna"
 
 
 class _RecordingTaskService:

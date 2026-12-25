@@ -51,7 +51,7 @@ class ParsingService(IParsingService):
     def _model_name(self) -> str:
         model = getattr(self.config, "TASK_PARSING_MODEL", None)
         if not isinstance(model, str) or not model.strip():
-            return "gpt-5.4-mini"
+            return "gpt-6-luna"
         return model
     
     def _create_prompt_template(self) -> PromptTemplate:

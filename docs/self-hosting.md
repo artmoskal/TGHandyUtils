@@ -32,7 +32,7 @@ Fill in `.env`:
 | Key | Required? | Notes |
 |---|---|---|
 | `TELEGRAM_BOT_TOKEN` | **yes** | from BotFather |
-| `OPENAI_API_KEY` | **yes** | text roles (pure-API mode), quality/vision, whisper, openai images |
+| `OPENAI_API_KEY` | **yes** | text roles (pure-API mode), quality/vision, audio transcription, openai images |
 | **PURE-API MODE block** | **yes — uncomment it** | the committed `config/anki.profile.yaml` routes Anki roles to the author's private backends; these env overrides put everything on the OpenAI API. Env always beats yaml. |
 | `CLAUDE_CODE_OAUTH_TOKEN` | optional | only for the `claude-p` backend (§5) |
 | `GEMINI_API_KEY` | optional | only for `ANKI_IMAGE_PROVIDER=gemini` |

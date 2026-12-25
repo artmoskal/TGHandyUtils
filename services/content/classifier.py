@@ -40,7 +40,7 @@ Answer (one word - reminder or anki):"""
         model = getattr(self.config, "ANKI_CARD_MODEL", None)
         if isinstance(model, str) and model.strip():
             return model
-        return "gpt-5.4-mini"
+        return "gpt-6-luna"
 
     def classify(self, content: str) -> Intent:
         """Return the guessed Intent. Defaults to REMINDER on any ambiguity/failure."""

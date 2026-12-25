@@ -150,7 +150,7 @@ class ApplicationContainer(containers.DeclarativeContainer):
         voice_generator=anki_voice_generator,
         enable_voice_generation=providers.Callable(_config_attr, config, "ANKI_VOICE_GENERATION_ENABLED", True),
         max_voice_generations_per_run=providers.Callable(_config_attr, config, "WORKFLOW_MAX_VOICE_CALLS_PER_RUN", 1),
-        voice_model=providers.Callable(_config_attr, config, "ANKI_ELEVENLABS_MODEL", "eleven_multilingual_v2"),
+        voice_model=providers.Callable(_config_attr, config, "ANKI_ELEVENLABS_MODEL", "eleven_v4"),
         voice_output_format=providers.Callable(_config_attr, config, "ANKI_ELEVENLABS_OUTPUT_FORMAT", "mp3_44100_128"),
         style_reference_images=providers.List(
             config.provided.ANKI_STYLE_CHARACTER_REFERENCE_IMAGE,

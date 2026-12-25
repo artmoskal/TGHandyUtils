@@ -16,6 +16,9 @@ from ai_workflow_engine.usage_events import record_usage_event
 
 logger = get_logger(__name__)
 
+# whisper-1 and gpt-4o-mini-transcribe end on 26 February 2027; this is what OpenAI names instead.
+TRANSCRIPTION_MODEL = "gpt-transcribe"
+
 
 def _usage_details(value) -> dict[str, int]:
     if value is None:
@@ -43,7 +46,7 @@ class OpenAIService(IOpenAIService):
         self.client = create_openai_client(self.config, api_key=self.api_key)
     
     async def transcribe_audio(self, audio_data: BinaryIO) -> str:
-        """Transcribe audio data using OpenAI Whisper.
+        """Transcribe audio data with OpenAI.
         
         Args:
             audio_data: Audio file data
@@ -57,7 +60,7 @@ class OpenAIService(IOpenAIService):
         start = time.monotonic()
         try:
             response = await self.client.audio.transcriptions.create(
-                model="whisper-1",
+                model=TRANSCRIPTION_MODEL,
                 file=audio_data
             )
             if getattr(self.config, "WORKFLOW_USAGE_TRACKING_ENABLED", True):
@@ -65,7 +68,7 @@ class OpenAIService(IOpenAIService):
                     WorkflowUsageEvent(
                         operation="tool",
                         node="audio_transcription",
-                        model="whisper-1",
+                        model=TRANSCRIPTION_MODEL,
                         request_id=getattr(response, "_request_id", None),
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         metadata={"provider_endpoint": "audio.transcriptions.create"},
@@ -81,7 +84,7 @@ class OpenAIService(IOpenAIService):
                     WorkflowUsageEvent(
                         operation="tool",
                         node="audio_transcription",
-                        model="whisper-1",
+                        model=TRANSCRIPTION_MODEL,
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         success=False,
                         error=str(e)[:500],
@@ -197,7 +200,7 @@ class OpenAIService(IOpenAIService):
                         operation="chat",
                         node="image_analyzer",
                         model=getattr(self.config, "OPENAI_VISION_MODEL", None)
-                        or getattr(self.config, "ANKI_CARD_MODEL", "gpt-5.4-mini"),
+                        or getattr(self.config, "ANKI_CARD_MODEL", "gpt-6-luna"),
                         elapsed_ms=int((time.monotonic() - start) * 1000),
                         success=False,
                         error=str(e)[:500],

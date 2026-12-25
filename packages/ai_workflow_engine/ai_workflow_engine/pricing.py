@@ -8,6 +8,7 @@ from ai_workflow_engine.usage_contract import default_chat_rate_table
 
 _DEFAULT_PRICE_TABLE: dict[str, dict[str, float]] = {
     **default_chat_rate_table(),
+    # Also gpt-image-2.6-flare and -sunburst: same prices, matched by this prefix (checked 2026-12-25).
     "gpt-image-2": {
         "text_input_per_1m": 5.0,
         "text_cached_input_per_1m": 1.25,
@@ -24,6 +25,14 @@ _DEFAULT_PRICE_TABLE: dict[str, dict[str, float]] = {
         "text_cached_input_per_1m": 0.30,
         "image_input_per_1m": 0.30,
         "image_cached_input_per_1m": 0.30,
+        "image_output_per_1m": 30.0,
+    },
+    # Checked 2026-12-25: one 1K image is 1120 output tokens, $0.0336.
+    "gemini-nano-banana-3": {
+        "text_input_per_1m": 1.50,
+        "text_cached_input_per_1m": 1.50,
+        "image_input_per_1m": 1.50,
+        "image_cached_input_per_1m": 1.50,
         "image_output_per_1m": 30.0,
     },
     "gemini-3.1-flash-image": {

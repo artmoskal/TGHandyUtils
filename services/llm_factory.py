@@ -6,7 +6,7 @@ through here. Swapping models or providers later is a one-line change.
 
 - create_chat_llm: the chat LLM (LangChain) — the default for chat workflows.
 - create_openai_client: a raw AsyncOpenAI client for the few non-chat SDK calls that the chat client
-  can't express (vision image analysis, whisper audio). Prefer create_chat_llm otherwise.
+  can't express (vision image analysis, audio transcription). Prefer create_chat_llm otherwise.
 
 Product code should construct model clients HERE, not build its own provider client — a direct
 provider call is an explicit escape hatch, not the default.
@@ -21,11 +21,11 @@ from openai import AsyncOpenAI
 from core.interfaces import IConfig
 from services.openai_cache import openai_prompt_cache_kwargs
 
-DEFAULT_MODEL = "gpt-5.4-mini"
+DEFAULT_MODEL = "gpt-6-luna"
 
-# Reasoning / GPT-5-class models only accept the default temperature (1); passing a custom
+# Reasoning / GPT-5 and GPT-6 class models only accept the default temperature (1); passing a custom
 # temperature errors. We detect these by id prefix and skip the custom temperature.
-_FIXED_TEMPERATURE_PREFIXES = ("gpt-5", "o1", "o3", "o4")
+_FIXED_TEMPERATURE_PREFIXES = ("gpt-5", "gpt-6", "o1", "o3", "o4")
 
 
 def _local_endpoint_key(config: IConfig) -> str:

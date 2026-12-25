@@ -38,7 +38,7 @@ from ai_workflow_tools.media.image_generation import (
 pytestmark = pytest.mark.integration
 
 # empty-string env (e.g. a compose passthrough with no host export) means "unset"
-GRAPH_TEXT_MODEL = os.getenv("ANKI_GRAPH_TEST_MODEL") or "gpt-5.4-mini"
+GRAPH_TEXT_MODEL = os.getenv("ANKI_GRAPH_TEST_MODEL") or "gpt-6-luna"
 
 
 def _card_text(card: AnkiCard) -> str:
@@ -57,14 +57,14 @@ def _configure_graph_models() -> Config:
         not Config.OPENAI_API_KEY or Config.OPENAI_API_KEY == "test_key_not_used"
     ):
         pytest.skip("OPENAI_API_KEY not configured for a metered OpenAI text model")
-    Config.TASK_PARSING_MODEL = "gpt-5.4-mini"
+    Config.TASK_PARSING_MODEL = "gpt-6-luna"
     Config.ANKI_CARD_MODEL = GRAPH_TEXT_MODEL
     Config.ANKI_DECISION_MODEL = GRAPH_TEXT_MODEL
     Config.ANKI_SCENARIO_MODEL = GRAPH_TEXT_MODEL
     Config.ANKI_RENDER_MODEL = GRAPH_TEXT_MODEL
     Config.ANKI_QUALITY_MODEL = GRAPH_TEXT_MODEL
     Config.ANKI_IMAGE_GENERATION_ENABLED = False
-    Config.ANKI_IMAGE_MODEL = "gpt-image-2"
+    Config.ANKI_IMAGE_MODEL = "gpt-image-2.6-sunburst"
     Config.ANKI_IMAGE_SIZE = os.getenv("ANKI_GRAPH_TEST_IMAGE_SIZE", "1536x1024")
     Config.ANKI_IMAGE_QUALITY = os.getenv("ANKI_GRAPH_TEST_IMAGE_QUALITY", "low")
     Config.ANKI_IMAGE_OUTPUT_FORMAT = "png"
@@ -580,7 +580,7 @@ async def test_anki_workflow_forced_generated_image_smoke(tmp_path):
     assert len(rendered.cards) == 1
     assert len(rendered.generated_media) == 1
     media = rendered.generated_media[0]
-    assert media.metadata["model"] == "gpt-image-2"
+    assert media.metadata["model"] == "gpt-image-2.6-sunburst"
     assert media.metadata["size"] == Config.ANKI_IMAGE_SIZE
     assert media.metadata["quality"] == Config.ANKI_IMAGE_QUALITY
     assert os.path.exists(media.path)
@@ -633,7 +633,7 @@ async def test_anki_workflow_auto_generated_image_full_flow_graph_integration(tm
     assert len(rendered.cards) == 1
     assert len(rendered.generated_media) == 1
     media = rendered.generated_media[0]
-    assert media.metadata["model"] == "gpt-image-2"
+    assert media.metadata["model"] == "gpt-image-2.6-sunburst"
     assert media.metadata["size"] == Config.ANKI_IMAGE_SIZE
     assert media.metadata["quality"] == Config.ANKI_IMAGE_QUALITY
     assert os.path.exists(media.path)
@@ -685,7 +685,7 @@ async def test_anki_workflow_auto_generated_image_countercurrent_graph_integrati
     assert len(rendered.cards) == 1
     assert len(rendered.generated_media) == 1
     media = rendered.generated_media[0]
-    assert media.metadata["model"] == "gpt-image-2"
+    assert media.metadata["model"] == "gpt-image-2.6-sunburst"
     assert media.metadata["size"] == Config.ANKI_IMAGE_SIZE
     assert media.metadata["quality"] == Config.ANKI_IMAGE_QUALITY
     assert os.path.exists(media.path)

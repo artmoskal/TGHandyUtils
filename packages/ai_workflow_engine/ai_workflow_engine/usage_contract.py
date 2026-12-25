@@ -293,7 +293,7 @@ def calculate_notional_amount(
 
 def default_notional_pricing_config() -> NotionalPricingConfig:
     return NotionalPricingConfig(
-        catalog_version="public-rates-2026-07-20",
+        catalog_version="public-rates-2026-12-25",
         rates=_DEFAULT_NOTIONAL_RATES,
     )
 
@@ -317,6 +317,26 @@ def default_chat_rate_table() -> dict[str, dict[str, float]]:
 
 
 _DEFAULT_NOTIONAL_RATES: Sequence[NotionalRate] = (
+    NotionalRate(
+        provider="codex_exec",
+        model_prefix="gpt-6.1-terra",
+        rate_version="openai-2026-12-25",
+        source="configured_public_rate",
+        uncached_input_per_1m=1.0,
+        cached_input_per_1m=0.05,
+        cache_creation_input_per_1m=1.0,
+        output_per_1m=5.0,
+    ),
+    NotionalRate(
+        provider="codex_exec",
+        model_prefix="gpt-6-luna",
+        rate_version="openai-2026-12-25",
+        source="configured_public_rate",
+        uncached_input_per_1m=0.10,
+        cached_input_per_1m=0.01,
+        cache_creation_input_per_1m=0.10,
+        output_per_1m=0.50,
+    ),
     NotionalRate(
         provider="codex_exec",
         model_prefix="gpt-5.6-sol",

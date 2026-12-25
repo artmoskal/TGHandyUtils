@@ -20,7 +20,7 @@ workflow:
 models:
   anki_card:
     provider: openai
-    model: gpt-5.4-mini
+    model: gpt-6-luna
     temperature: 0
     max_retries: 1
   anki_decision:
@@ -53,12 +53,12 @@ models:
     max_retries: 1
   anki_complex_supervisor:
     provider: openai
-    model: gpt-5.5
+    model: gpt-6.1-terra
     temperature: 0
     max_retries: 1
   anki_openai_image:
     provider: openai
-    model: gpt-image-2
+    model: gpt-image-2.6-sunburst
     max_retries: 1
   anki_stable_image:
     provider: openai
@@ -66,11 +66,11 @@ models:
     max_retries: 1
   anki_gemini_image:
     provider: gemini
-    model: gemini-3.1-flash-image
+    model: gemini-nano-banana-3
     max_retries: 1
   anki_elevenlabs_voice:
     provider: elevenlabs
-    model: eleven_multilingual_v2
+    model: eleven_v4
     max_retries: 1
 
 settings:

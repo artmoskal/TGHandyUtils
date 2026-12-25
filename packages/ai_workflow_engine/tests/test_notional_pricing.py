@@ -86,6 +86,8 @@ def test_pricing_uses_uncached_cached_and_inclusive_output_without_reasoning_dou
 @pytest.mark.parametrize(
     ("model", "input_rate", "cached_rate", "cache_write_rate", "output_rate"),
     [
+        ("gpt-6.1-terra", 1.0, 0.05, 1.0, 5.0),
+        ("gpt-6-luna", 0.1, 0.01, 0.1, 0.5),
         ("gpt-5.6", 5.0, 0.5, 6.25, 30.0),
         ("gpt-5.6-sol", 5.0, 0.5, 6.25, 30.0),
         ("gpt-5.6-terra", 2.5, 0.25, 3.125, 15.0),

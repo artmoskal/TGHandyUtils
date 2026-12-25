@@ -10,17 +10,17 @@ workflow:
 models:
   default:
     provider: openai
-    model: gpt-5.4-mini
+    model: gpt-6-luna
     temperature: 0
     max_retries: 1
   supervisor:
     provider: openai
-    model: gpt-5.5
+    model: gpt-6.1-terra
     temperature: 0
     max_retries: 1
 
 settings:
-  task_parsing_model: gpt-5.4-mini
+  task_parsing_model: gpt-6-luna
   openai_prompt_cache_key_prefix: tghandyutils
   openai_prompt_cache_retention: ""
   workflow_usage_tracking_enabled: true

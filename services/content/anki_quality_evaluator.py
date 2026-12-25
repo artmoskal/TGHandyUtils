@@ -64,7 +64,7 @@ class AnkiRenderedCardEvaluator:
             ],
             model_attr="ANKI_QUALITY_MODEL",
             default_model_attr="ANKI_CARD_MODEL",
-            default_model="gpt-5.4-mini",
+            default_model="gpt-6-luna",
             temperature=0.0,
             llm=llm,
             llm_factory=create_anki_text_llm,

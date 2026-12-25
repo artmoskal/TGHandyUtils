@@ -465,20 +465,18 @@ Model profiles are required because different nodes may need different models:
 - image model/provider for visual generation;
 - optional future nano profile for high-volume gates only after evals.
 
-Current OpenAI text profile guidance, checked on 2026-06-04:
+Current OpenAI text profile guidance, checked on 2026-12-25:
 
-- use `gpt-5.4-mini` for decision gates, smoke tests, routine scenario planning, card rendering,
+- use `gpt-6-luna` for decision gates, smoke tests, routine scenario planning, card rendering,
   and quality evaluation by default;
-- treat `gpt-5.4-nano` as a later explicit optimization only after evals show routing and card
-  quality still hold;
-- use `gpt-5.5` only for complex supervisor decisions where higher cost is justified;
+- use `gpt-6.1-terra` only for complex supervisor decisions where higher cost is justified;
 - avoid adding `gpt-4o-mini` defaults in new workflow-engine code. It is legacy for this
   architecture.
 
 Cost visibility and generated-image rollout:
 
-- the local usage meter includes official current prices for `gpt-5.4-mini`/snapshot aliases,
-  `gpt-5.4`, `gpt-5.4-nano`, `gpt-5.5`, `gpt-image-2`,
+- the local usage meter includes official prices for `gpt-6-luna`, `gpt-6.1-terra`, the `gpt-5.4`
+  to `gpt-5.6` families, `gpt-image-2` and `gpt-image-2.6-*`, `gemini-nano-banana-3`,
   `gemini-2.5-flash-image`, `gemini-3.1-flash-image`, and `gemini-3-pro-image`;
 - cached input tokens are charged at cached-input rates when provider usage metadata reports them;
 - for Gemini image models, cached token counts are displayed if returned, but current image-pricing
@@ -499,8 +497,7 @@ Cost visibility and generated-image rollout:
 - `ANKI_AUTO_IMAGE_GENERATION_ENABLED=false` keeps AI-decided generated images opt-in, even when the
   type planner thinks a visual card would be useful.
 - `ANKI_IMAGE_PROVIDER=openai|gemini|comparison` selects the image backend without changing graph
-  topology. OpenAI defaults to `gpt-image-2`; Gemini defaults to `gemini-3.1-flash-image`
-  (Nano Banana 2). Use `ANKI_GEMINI_IMAGE_MODEL=gemini-2.5-flash-image` for cheaper Gemini
+  topology. OpenAI defaults to `gpt-image-2.6-sunburst`; Gemini defaults to `gemini-nano-banana-3`. Use `ANKI_GEMINI_IMAGE_MODEL=gemini-2.5-flash-image` for cheaper Gemini
   comparisons.
 - `AnkiImagePromptPolicy` is the product-level image prompt seam. It keeps the shared PPLA
   visual identity and base learning rules stable first for cache affinity, then appends

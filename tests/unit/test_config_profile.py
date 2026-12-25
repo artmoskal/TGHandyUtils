@@ -58,7 +58,7 @@ def _run_config_probe(extra_env=None):
 def test_application_config_reads_non_secret_defaults_from_yaml():
     data = _run_config_probe()
 
-    assert data["card_model"] == "gpt-5.4-mini"
+    assert data["card_model"] == "gpt-6-luna"
     # ChatGPT-browser subscription is the profile default since FR-1 (reference images)
     # shipped; the browser service exposes no model choice — 'chatgpt-web' is the label.
     assert data["image_provider"] == "chatgpt"
@@ -66,6 +66,21 @@ def test_application_config_reads_non_secret_defaults_from_yaml():
     assert data["style_ref"] == "assets/anki/ppla-design-reference-v2.png"
     assert data["voice_id"] == "bBNhdwrIjl4fcVYiRbT2"
     assert data["max_text_calls"] == 16
+
+
+def test_every_metered_default_model_has_a_price():
+    """A model that the price table does not know would show no cost at all."""
+    from ai_workflow_engine.pricing import estimate_cost_usd
+
+    root = Path(__file__).resolve().parents[2]
+    metered = {(entry["provider"], entry["model"])
+               for name in ("workflow.yaml", "anki.profile.yaml")
+               for entry in yaml.safe_load((root / "config" / name).read_text())["models"].values()
+               if entry["provider"] in ("openai", "gemini")}
+    assert len(metered) >= 5
+    for _, model in metered:
+        operation = "image" if "image" in model or "banana" in model else "chat"
+        assert estimate_cost_usd(model, operation, 1000, 1000), model
 
 
 def test_documented_switches_work_and_ignored_names_are_reported():
@@ -106,7 +121,7 @@ def test_application_config_accepts_product_transition_and_generic_overrides():
 
     assert data["card_model"] == "gpt-5.4"
     assert data["image_provider"] == "gemini"
-    assert data["image_model"] == "gemini-3.1-flash-image"
+    assert data["image_model"] == "gemini-nano-banana-3"
     assert data["max_text_calls"] == 3
 
 

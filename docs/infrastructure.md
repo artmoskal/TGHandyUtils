@@ -37,7 +37,7 @@ Watch the local bot: `docker compose logs -f bot`.
 | Service | Used for | Config | Cost class |
 |---|---|---|---|
 | **ChatGPT-browser service** (Mac mini, private network) | Anki image generation with style refs; optional text via the `chatgpt-web` routable model | `CHATGPT_BROWSER_API_URL` and `CHATGPT_BROWSER_API_TOKEN`; image mode is closed `reuse|fresh` via `anki_chatgpt_browser_conversation_mode` | `subscription_notional` (rides ChatGPT Pro; typed pricing remains `unknown` when no counters/rate exist) |
-| **OpenAI API** | general bot plumbing (classifier/task parsing), whisper/audio, uploaded-photo vision, optional anki backends/image provider | `OPENAI_API_KEY` | metered |
+| **OpenAI API** | general bot plumbing (classifier/task parsing), audio transcription, uploaded-photo vision, optional anki backends/image provider | `OPENAI_API_KEY` | metered |
 | **claude -p CLI** (in the bot image) | DEFAULT for all four anki text roles incl. quality (staged vision: the CLI reads generated card images). `codex-exec` is the sibling backend | `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`; no default, loud if missing). NOTE: shares the owner's Claude-subscription quota with coding sessions | `subscription_notional` |
 | **Gemini** | optional image provider (`anki_image_provider: gemini`) | `GEMINI_API_KEY` | metered |
 | **ElevenLabs** | Anki voice generation | `ELEVENLABS_API_KEY` | metered |
@@ -62,7 +62,7 @@ Watch the local bot: `docker compose logs -f bot`.
 ## Known deliberate deviation — front-door paths run off-engine (owner decision 2026-07-04)
 
 The message classifier (`services/content/classifier.py:36`), task parsing
-(`services/parsing_service.py:40`), whisper transcription, uploaded-photo vision, and the
+(`services/parsing_service.py:40`), audio transcription, uploaded-photo vision, and the
 Todoist/Trello/Calendar platform writes (`platforms/*.py` — no `external_write` gating)
 predate the workflow engine and bypass it: no trace/bundles, no budget gates, no backend
 registry routing, no side-effect policy on platform writes. This contradicts the north
@@ -73,7 +73,7 @@ the engine ships to external consumers first (MageQA/GoPro) and must prove itsel
 next front-door bug that trace-lessness makes painful, whichever comes first. Migration
 shape when triggered (sliced, parity-gated): classifier → one-step engine flow with
 routing-parity fixtures; task parsing → structured node + `external_write`-gated platform
-capabilities with idempotency keys; whisper/vision → engine capabilities. Old paths get
+capabilities with idempotency keys; transcription/vision → engine capabilities. Old paths get
 DELETED on cutover (no duplicate implementations).
 
 ## Planned work (design docs, approved 2026-07-04)

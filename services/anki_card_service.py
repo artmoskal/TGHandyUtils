@@ -118,7 +118,7 @@ class AnkiCardService:
         return getattr(
             self.config,
             "ANKI_RENDER_MODEL",
-            getattr(self.config, "ANKI_CARD_MODEL", "gpt-5.4-mini"),
+            getattr(self.config, "ANKI_CARD_MODEL", "gpt-6-luna"),
         )
 
     @staticmethod

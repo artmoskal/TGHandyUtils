@@ -40,6 +40,14 @@ def test_the_openai_key_is_not_sent_to_another_server(own_key, sent):
     assert create_openai_client(config, api_key="real-key").api_key == sent
 
 
+@pytest.mark.parametrize("model, sent", [("gpt-6-luna", False), ("gpt-6.1-terra", False), ("gpt-4.1", True)])
+def test_a_temperature_goes_only_to_models_that_take_one(monkeypatch, model, sent):
+    captured = {}
+    monkeypatch.setattr("services.llm_factory.ChatOpenAI", lambda **kwargs: captured.update(kwargs))
+    create_chat_llm(SimpleNamespace(OPENAI_API_KEY="test-key"), model=model, temperature=0)
+    assert ("temperature" in captured) is sent
+
+
 def test_create_chat_llm_passes_openai_prompt_cache_kwargs(monkeypatch):
     captured = {}
 
@@ -69,7 +77,7 @@ def test_create_chat_llm_passes_openai_prompt_cache_kwargs(monkeypatch):
 
 
 @pytest.mark.parametrize("card_model, vision_model, used", [
-    ("claude-p", "", "gpt-5.4-mini"), ("gpt-5.4", "", "gpt-5.4"), ("claude-p", "gpt-5.5", "gpt-5.5"),
+    ("claude-p", "", "gpt-6-luna"), ("gpt-5.4", "", "gpt-5.4"), ("claude-p", "gpt-5.5", "gpt-5.5"),
 ])
 async def test_photos_are_read_by_a_model_openai_knows(card_model, vision_model, used):
     asked = []
