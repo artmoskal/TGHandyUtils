@@ -8,7 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from typing import Sequence
+from typing import Awaitable, Callable, Sequence
 
 import logging
 import math
@@ -92,11 +92,8 @@ def _console_effective_bound(explicit_timeout_s: float, *, owner: str) -> Invoca
     return bound
 
 
-def _run_external_process_sync(
-    runner: ExternalProcessCapability,
-    request: ExternalProcessRequest,
-) -> Any:
-    """Use the engine's process owner from a synchronous chat-model interface.
+def _run_sync(call: Callable[[], Awaitable[Any]]) -> Any:
+    """Use an async process owner from a synchronous chat-model interface.
 
     LangChain's sync ``invoke`` may run on a plain worker thread (the normal engine path) or
     directly on an event-loop thread. ``asyncio.run`` handles the former; the latter needs a
@@ -110,7 +107,7 @@ def _run_external_process_sync(
         if cancellation is not None and task is not None:
             cancellation.bind(asyncio.get_running_loop(), task)
         try:
-            return await runner(None, request)
+            return await call()
         finally:
             if cancellation is not None and task is not None:
                 cancellation.unbind(task)
@@ -192,6 +189,11 @@ class ConsoleCliError(RuntimeError):
         self.cli_progress = dict(cli_progress or {})
 
 
+def _check_floor(allowance_floor: float | None) -> None:
+    if allowance_floor is not None and not 0 <= allowance_floor < 1:
+        raise ValueError(f"allowance_floor must be a share from 0 up to 1, got {allowance_floor}")
+
+
 class ConsoleLLMClient:
     """LLMCallable over a CLI runtime for plain text-in, JSON/text-out calls."""
 
@@ -213,8 +215,7 @@ class ConsoleLLMClient:
             raise ValueError(
                 f"cli_max_budget_usd must be a finite positive number, got {cli_max_budget_usd}"
             )
-        if allowance_floor is not None and not 0 <= allowance_floor < 1:
-            raise ValueError(f"allowance_floor must be a share from 0 up to 1, got {allowance_floor}")
+        _check_floor(allowance_floor)
         self.flavor = flavor
         self.timeout_s = timeout_s
         # Not None: every call first checks the subscription allowance and raises an
@@ -515,7 +516,10 @@ class ConsoleChatModel:
         extra_argv: Sequence[str] = (),
         external_runner: ExternalProcessCapability | None = None,
         model: str | None = None,
+        allowance_floor: float | None = None,
     ) -> None:
+        _check_floor(allowance_floor)
+        self.allowance_floor = allowance_floor  # as in ConsoleLLMClient
         self.flavor = flavor
         self.timeout_s = float(timeout_s)
         self.extra_argv = list(extra_argv)
@@ -528,6 +532,8 @@ class ConsoleChatModel:
 
     def invoke(self, messages: Any) -> Any:
         prompt = _flatten_langchain_messages(messages)
+        if self.allowance_floor is not None:
+            _run_sync(lambda: check_subscription_allowance(self.flavor, floor=self.allowance_floor))
         # 5R: inside an engine run the ambient invocation window bounds this call — the
         # model's own timeout_s may only NARROW it; standalone calls keep it as-is.
         # (ContextVars propagate into worker threads via copy_context/to_thread.)
@@ -555,8 +561,8 @@ class ConsoleChatModel:
             )
             started = time.monotonic()
             try:
-                external = _run_external_process_sync(
-                    self.external_runner,
+                external = _run_sync(lambda: self.external_runner(
+                    None,
                     ExternalProcessRequest(
                         command=invocation.argv,
                         cwd=workspace,
@@ -576,7 +582,7 @@ class ConsoleChatModel:
                             "process_execution_bound": process_bound.metadata(),
                         },
                     ),
-                )
+                ))
             except asyncio.CancelledError:
                 elapsed_ms = int((time.monotonic() - started) * 1000)
                 parsed_cancelled = (

@@ -306,17 +306,18 @@ when it runs in a temporary folder.
 ### Allowance check
 
 `check_subscription_allowance` says how much of the subscription is left and refuses when it is too
-little. The two switches do the same before each run:
+little. The switches do the same before each run:
 
 ```python
 from ai_workflow_tools.cli_agents import (
-    AllowanceError, AllowanceExhausted, ConsoleLLMClient, check_subscription_allowance, codex_exec,
+    CliAgentRequest, ConsoleChatModel, ConsoleLLMClient, check_subscription_allowance, claude_p, codex_exec,
 )
 
 reading = await check_subscription_allowance(codex_exec)          # floor=0.02, max_age_s=1800
 reading.windows[0].name, reading.windows[0].left                  # ("weekly", 0.05)
 
 llm = ConsoleLLMClient(codex_exec, allowance_floor=0.02)          # raises AllowanceError
+chat = ConsoleChatModel(claude_p, allowance_floor=0.02)           # raises AllowanceError
 request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "failed", pre_spawn_denial
 ```
 

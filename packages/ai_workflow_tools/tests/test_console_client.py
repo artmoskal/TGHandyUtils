@@ -23,6 +23,7 @@ from ai_workflow_tools.cli_agents import (
     AllowanceError,
     AllowanceExhausted,
     AllowanceUnknown,
+    ConsoleChatModel,
     ConsoleCliError,
     ConsoleLLMClient,
     check_subscription_allowance,
@@ -1675,3 +1676,21 @@ async def test_the_console_client_checks_only_when_asked_and_starts_nothing_when
     assert answer.text == "ok" and allowance_cli.kinds == ["run", "claude-read", "run"]
     with pytest.raises(ValueError, match="allowance_floor"):
         ConsoleLLMClient(flavor, allowance_floor=2)
+
+
+@pytest.mark.parametrize("inside_a_loop", [False, True])
+def test_the_chat_model_checks_from_ordinary_and_async_code(allowance_cli, claude_allowance, inside_a_loop):
+    flavor = allowance_cli.flavor(claude_p, *claude_allowance(0.985))
+    refusing = ConsoleChatModel(flavor, allowance_floor=0.02)
+    allowing = ConsoleChatModel(flavor, allowance_floor=0.01)
+
+    def ask():
+        with pytest.raises(AllowanceExhausted):
+            refusing.invoke("hi")
+        assert allowing.invoke("hi").content == "ok"
+
+    async def in_a_loop():
+        ask()
+
+    asyncio.run(in_a_loop()) if inside_a_loop else ask()
+    assert allowance_cli.kinds == ["claude-read", "run"]
