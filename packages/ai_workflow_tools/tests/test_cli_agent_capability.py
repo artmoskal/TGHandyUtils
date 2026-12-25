@@ -1942,6 +1942,8 @@ async def test_agent_run_is_refused_before_it_starts_when_the_allowance_is_used_
     refused = await capability(capability_context, {**request, "allowance_floor": 0.02})
     assert refused.status == "failed" and "weekly" in refused.error and "1% left" in refused.error
     assert refused.metadata["pre_spawn_denial"] is True
+    assert refused.metadata["allowance_error"] == {
+        "kind": "AllowanceExhausted", "route": "codex_exec", "window": "weekly", "left": 0.01, "resets_at": 4102444800}
     assert allowance_cli.kinds == ["codex-read"]
 
     await capability(capability_context, {**request, "allowance_floor": 0.005})

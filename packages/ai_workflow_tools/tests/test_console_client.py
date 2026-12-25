@@ -1593,8 +1593,10 @@ async def test_a_used_up_allowance_refuses(allowance_cli, codex_allowance, claud
 async def test_just_above_the_floor_runs_and_the_floor_can_be_raised(allowance_cli, codex_allowance):
     flavor = allowance_cli.flavor(codex_exec, codex_allowance(97))
     await check_subscription_allowance(flavor)
-    with pytest.raises(AllowanceExhausted):
+    with pytest.raises(AllowanceExhausted) as refused:
         await check_subscription_allowance(flavor, floor=0.05)
+    said = refused.value
+    assert (said.route, said.window, said.left, said.resets_at) == ("codex_exec", "weekly", 0.03, 4102444800)
     assert allowance_cli.kinds == ["codex-read"]
 
 

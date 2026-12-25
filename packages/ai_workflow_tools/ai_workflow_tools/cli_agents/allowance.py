@@ -20,8 +20,7 @@ from typing import Any, AsyncIterator
 from weakref import WeakKeyDictionary
 
 from .flavors import claude_p, codex_exec
-from .models import CliFlavor
-from .subscription import REFUSED_ENVIRONMENT
+from .models import REFUSED_ENVIRONMENT, CliFlavor
 
 DEFAULT_FLOOR = 0.02
 DEFAULT_MAX_AGE_S = 1800.0
@@ -38,18 +37,32 @@ class AllowanceError(RuntimeError):
         super().__init__(f"{route}: {message}")
         self.route = route
 
+    def metadata(self) -> dict[str, Any]:
+        """What a capability result carries in ``metadata["allowance_error"]``."""
+
+        return {"kind": type(self).__name__, "route": self.route}
+
 
 class AllowanceUnknown(AllowanceError):
     """The allowance could not be read, so nobody can say that some is left."""
 
 
 class AllowanceExhausted(AllowanceError):
-    """The allowance is at or under the floor, or the provider says it is used up."""
+    """The allowance is at or under the floor, or the provider says it is used up.
+
+    ``window`` (its name), ``left`` and ``resets_at`` (Unix seconds) tell which limit stopped the
+    run. All three are None when the provider refused without naming a window.
+    """
 
     def __init__(self, reading: "AllowanceReading", message: str, window: "AllowanceWindow | None" = None) -> None:
         super().__init__(reading.route, message)
         self.reading = reading
-        self.window = window
+        self.window = window.name if window else None
+        self.left = window.left if window else None
+        self.resets_at = window.resets_at if window else None
+
+    def metadata(self) -> dict[str, Any]:
+        return {**super().metadata(), "window": self.window, "left": self.left, "resets_at": self.resets_at}
 
 
 @dataclass(frozen=True)
@@ -105,7 +118,23 @@ async def check_subscription_allowance(
         if reading is None or not _is_current(reading, max_age_s):
             _KEPT.pop(flavor.name, None)
             reading = _KEPT[flavor.name] = await _read(flavor, model)
-    _refuse_if_used_up(reading, floor)
+    refuse_if_used_up(reading, floor)
+    return reading
+
+
+def check_kept_allowance(flavor: CliFlavor, floor: float) -> None:
+    """The check of a run that will read the allowance itself: asks nobody, passes without a reading."""
+
+    reading = _KEPT.get(flavor.name)
+    if reading is not None and _is_current(reading, DEFAULT_MAX_AGE_S):
+        refuse_if_used_up(reading, floor)
+
+
+def keep_claude_event(info: Any) -> AllowanceReading:
+    """Read and keep the ``rate_limit_info`` that a Claude run reported about itself."""
+
+    _KEPT.pop(claude_p.name, None)
+    reading = _KEPT[claude_p.name] = _claude_reading(claude_p, info)
     return reading
 
 
@@ -116,7 +145,7 @@ def _is_current(reading: AllowanceReading, max_age_s: float) -> bool:
     )
 
 
-def _refuse_if_used_up(reading: AllowanceReading, floor: float) -> None:
+def refuse_if_used_up(reading: AllowanceReading, floor: float) -> None:
     if reading.refused_because:
         raise AllowanceExhausted(reading, f"no subscription allowance: {reading.refused_because}")
     for window in reading.windows:

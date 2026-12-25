@@ -35,6 +35,12 @@ class McpServerConfig(BaseModel):
     env: Dict[str, str] = Field(default_factory=dict)
 
 
+# Another way to pay for Claude than the subscription.
+REFUSED_ENVIRONMENT = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+)
+
 # What a locked run may still take as raw arguments, each followed by its value.
 LOCKED_RUN_EXTRA_FLAGS = ("--system-prompt", "--append-system-prompt", "--effort")
 

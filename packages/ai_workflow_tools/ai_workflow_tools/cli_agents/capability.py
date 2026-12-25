@@ -37,7 +37,7 @@ from ai_workflow_engine.usage_contract import new_provider_invocation_id
 
 from ai_workflow_tools.toolsets import BASH_SIDE_EFFECTS, bash_in_tools
 
-from .allowance import AllowanceError, check_subscription_allowance
+from .allowance import AllowanceError, check_kept_allowance, check_subscription_allowance
 from .assembly import build_cli_agent_invocation, resolve_effective_tools
 from .models import CliAgentRequest, CliAgentResult, CliFlavor
 from .subscription import LockedClaudeStream, SubscriptionRunRefused, locked_child_environment
@@ -194,12 +194,19 @@ class CliAgentCapability:
 
         if request.allowance_floor is not None:
             try:
-                await check_subscription_allowance(self.flavor, floor=request.allowance_floor)
+                if request.locked_subscription_run:  # its own stream reports the allowance
+                    check_kept_allowance(self.flavor, request.allowance_floor)
+                else:
+                    await check_subscription_allowance(self.flavor, floor=request.allowance_floor)
             except AllowanceError as refusal:
                 return CapabilityResult(
                     status="failed",
                     error=str(refusal),
-                    metadata={"flavor": self.flavor.name, "pre_spawn_denial": True},
+                    metadata={
+                        "flavor": self.flavor.name,
+                        "pre_spawn_denial": True,
+                        "allowance_error": refusal.metadata(),
+                    },
                 )
 
         # v0.10 Phase 3: the engine's execution window drives the subprocess. Resolve the
@@ -370,6 +377,11 @@ class CliAgentCapability:
             "input_fingerprints": result.input_fingerprints,
             "execution_bound_s": bound.timeout_s,
             "execution_bound_source": bound.source,
+            **(
+                {"allowance_error": locked.allowance_error.metadata()}
+                if locked is not None and locked.allowance_error is not None
+                else {}
+            ),
             "process_execution_bound": bound.metadata(),
             "invocation_id": effective_request.invocation_id,
         }

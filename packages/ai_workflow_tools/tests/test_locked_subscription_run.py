@@ -11,6 +11,7 @@ import asyncio
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from pydantic import ValidationError
@@ -26,7 +27,7 @@ from ai_workflow_tools.cli_agents import (
     claude_p,
     codex_exec,
 )
-from ai_workflow_tools.cli_agents import subscription
+from ai_workflow_tools.cli_agents import allowance, subscription
 from ai_workflow_tools.cli_agents.usage import parse_cli_process_output
 
 pytestmark = pytest.mark.unit
@@ -124,8 +125,9 @@ class _Fake:
 
 @pytest.fixture
 def claude(tmp_path, monkeypatch):
-    for name in subscription.REFUSED_ENVIRONMENT:
+    for name in (*subscription.REFUSED_ENVIRONMENT, subscription.TOKEN_NAME):
         monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(allowance, "_KEPT", {})
     folder = tmp_path / "fake"
     folder.mkdir()
     return _Fake(folder)
@@ -379,3 +381,96 @@ def test_codex_refuses_the_locked_run(tmp_path):
     request = CliAgentRequest(prompt="p", workspace_dir=str(tmp_path), allowed_tools=[], locked_subscription_run=True)
     with pytest.raises(ValueError, match="locked_subscription_run"):
         build_cli_agent_invocation(codex_exec, request)
+
+
+# What `claude auth status` says with CLAUDE_CODE_OAUTH_TOKEN set, and what a made-up token leads to
+# (2.1.358, 25 Dec 2026). No real token was tried.
+TOKEN_SIGN_IN = {"loggedIn": True, "authMethod": "oauth_token", "apiProvider": "firstParty", "loginExpiresAt": None}
+REFUSED_SIGN_IN = [
+    _init(["StructuredOutput"]),
+    {"type": "system", "subtype": "api_retry", "attempt": 1, "error_status": 401, "error": "authentication_failed"},
+    {"type": "assistant", "error": "authentication_failed", "message": {"content": [
+        {"type": "text", "text": "Failed to authenticate. API Error: 401 OAuth access token is invalid."}]}},
+    {**_result(is_error=True, api_error_status=401, api_error_type="authentication_error", structured_output=None,
+               result="Failed to authenticate. API Error: 401 OAuth access token is invalid.", total_cost_usd=0),
+     "usage": {"input_tokens": 0, "output_tokens": 0}},
+]
+
+
+async def test_a_token_signs_the_locked_run_in(claude, capability_context, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token-value")
+    monkeypatch.setenv("SECRET_OF_THE_PARENT", "x")
+    claude.plan(GOOD, sign_in=TOKEN_SIGN_IN)
+    done = await claude.run(capability_context)
+    assert done.status == "accepted", done.error
+    assert claude.seen["env"]["CLAUDE_CODE_OAUTH_TOKEN"] == "token-value"
+    assert "SECRET_OF_THE_PARENT" not in claude.seen["env"] and "token-value" not in repr(claude.seen["argv"])
+
+
+@pytest.mark.parametrize("token, sign_in", [
+    (None, TOKEN_SIGN_IN), ("t", SIGNED_IN), ("t", {**TOKEN_SIGN_IN, "apiProvider": "bedrock"}),
+    ("t", {**TOKEN_SIGN_IN, "loggedIn": False})])
+async def test_the_sign_in_must_be_the_one_that_was_given(claude, capability_context, monkeypatch, token, sign_in):
+    if token:
+        monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", token)
+    claude.plan(GOOD, sign_in=sign_in)
+    done = await claude.run(capability_context)
+    assert done.status == "failed" and "sign" in done.error and not claude.started
+
+
+async def test_a_refused_sign_in_has_its_own_name(claude, capability_context, monkeypatch):
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "made-up")
+    claude.plan(REFUSED_SIGN_IN, sign_in=TOKEN_SIGN_IN, exit=1)
+    done = await claude.run(capability_context)
+    assert done.status == "failed" and "sign-in" in done.error and "overage" not in done.error
+    assert done.metadata["provider_error_diagnostic"]["category"] == "authentication"
+    assert done.output.text == "" and done.output.parsed is None
+    assert [(e.total_tokens, e.success) for e in claude.summary.events] == [(0, False)]
+
+
+LATER = {"resetsAt": 4102444800}
+
+
+@pytest.mark.parametrize("event, reason", [
+    (_rate(unifiedWindows={"seven_day": {"utilization": 0.98, **LATER}}), "weekly .* 2% left"),
+    (_rate(unifiedWindows={"seven_day": {"utilization": 0.1, **LATER}, "five_hour": {"utilization": 1, **LATER}}), "5-hour"),
+    (_rate(status="rejected"), "rejects"),
+    (_rate(usageScopes={"others": {"0a1b": {"utilization": 1, "at_limit": True}}}), "scope")])
+async def test_a_locked_run_stops_at_the_floor_and_the_next_one_does_not_start(
+    claude, capability_context, monkeypatch, event, reason
+):
+    monkeypatch.setattr(subscription, "OVERAGE_GRACE_S", 0.2)
+    claude.plan([_init(), event, 20, _result()])
+    done = await asyncio.wait_for(claude.run(capability_context, allowance_floor=0.02), 15)
+    assert done.status == "failed" and re.search(reason, done.error)
+    assert done.metadata["allowance_error"]["kind"] == "AllowanceExhausted"
+    assert done.output.text == "" and done.output.parsed is None and not (claude.folder / "ended").exists()
+
+    (claude.folder / "seen.json").unlink()
+    refused = await claude.run(capability_context, allowance_floor=0.02)
+    assert refused.status == "failed" and re.search(reason, refused.error) and not claude.started
+    assert refused.metadata["pre_spawn_denial"] and refused.metadata["allowance_error"] == done.metadata["allowance_error"]
+
+
+async def test_a_locked_run_with_enough_left_makes_no_extra_call_and_off_means_off(claude, capability_context):
+    done = await claude.run(capability_context, allowance_floor=0.02)
+    assert done.status == "accepted", done.error
+    assert (claude.folder / "sign_ins").read_text() == "x"
+    assert [window.used for window in allowance._KEPT["claude_p"].windows] == [0.7]
+
+    claude.plan([_init(), _tool("StructuredOutput", {"price": 5}), _rate(status="rejected"), _result()])
+    assert (await claude.run(capability_context)).status == "accepted"
+
+
+async def test_paid_overage_keeps_its_own_reason_and_refuses_the_next_start(claude, capability_context):
+    claude.plan([_init(), _rate(isUsingOverage=True), _result()])
+    done = await claude.run(capability_context, allowance_floor=0.02)
+    assert done.status == "failed" and "overage" in done.error and "allowance_error" not in done.metadata
+    refused = await claude.run(capability_context, allowance_floor=0.02)
+    assert refused.metadata["pre_spawn_denial"] and "overage" in refused.error
+
+
+async def test_an_allowance_the_run_does_not_explain_refuses_the_answer(claude, capability_context):
+    claude.plan([_init(), _rate(unifiedWindows={}), _result()])
+    done = await claude.run(capability_context, allowance_floor=0.02)
+    assert done.status == "failed" and done.metadata["allowance_error"] == {"kind": "AllowanceUnknown", "route": "claude_p"}

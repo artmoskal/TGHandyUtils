@@ -53,6 +53,7 @@ _CODEX_CATEGORY_EVIDENCE = {
 _CLAUDE_QUOTA_MESSAGES = {
     "session_limit": "Claude session limit reached",
     "quota_capacity_rate_limit": "Claude quota, rate, or capacity limit reached",
+    "authentication": "Claude sign-in refused",  # locked runs only
 }
 
 
@@ -68,7 +69,7 @@ class ClaudeQuotaDiagnostic:
 
     @property
     def category(self) -> str:
-        return "quota_capacity_rate_limit"
+        return "authentication" if self.reason == "authentication" else "quota_capacity_rate_limit"
 
     @property
     def message(self) -> str:
