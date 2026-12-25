@@ -592,19 +592,16 @@ the tag (or another already trusted pin), verify the bundle before installation,
 the packages their product needs. Building from source is a producer operation, not consumer
 verification. The exact producer and consumer commands are in
 [`docs/operations.md`](docs/operations.md#release-artifacts-and-verification-v01211).
-The required pre-install door, once the candidate is published, is
-`python3 release_artifacts.py verify-bundle --dir /path/to/engine-v0.12.13`.
+The required check before an install is
+`python3 release_artifacts.py verify-bundle --dir /path/to/the/release/directory`.
 
-Candidate matrix:
+The current versions are at the top of this page. The three packages of one release belong together:
 
 | Package | Install when |
 |---|---|
-| `ai-workflow-engine==0.12.13` | Always. Core builder, executor, memory, waits, observation writer. |
-| `ai-workflow-tools==0.7.12` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
-| `ai-workflow-viewer==0.4.12` | A developer or product service renders observation bundles. |
-
-Do not install this matrix until `engine-v0.12.13` is cut. Until then, consumers remain on their
-verified prior release.
+| `ai-workflow-engine` | Always. Core builder, executor, memory, waits, observation writer. |
+| `ai-workflow-tools` | The product uses provider clients, CLI agents, the tool catalog, or media helpers. |
+| `ai-workflow-viewer` | A developer or product service renders observation bundles. |
 
 Record the engine tag, source commit, and wheel SHA-256 in the consumer repository. A tag already
 consumed by another repository is frozen; fixes require a new tag.
