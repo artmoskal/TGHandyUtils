@@ -1,7 +1,7 @@
 # GoPro Engine Adoption Guide
 
-Status: **`engine-v0.15.12` is the published release (25 December 2026); pin `0.15.12 / 0.7.32 / 0.4.32`.**
-**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it; 0.15.6 and 0.15.7 never shipped, and 0.15.8 changes behaviour in many places: read its [release delta](../README.md) first; 0.15.9 never shipped, and 0.15.10 adds only the opt-in subscription allowance check and token sign-in for locked runs in tools; 0.15.11 adds the opt-in paid API-key choice for them; 0.15.12 counts every Claude model call, so reported tokens can rise):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
+Status: **`engine-v0.15.13` is the release candidate; `engine-v0.15.12` remains the published release.**
+**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it; 0.15.6 and 0.15.7 never shipped, and 0.15.8 changes behaviour in many places: read its [release delta](../README.md) first; 0.15.9 never shipped, and 0.15.10 adds only the opt-in subscription allowance check and token sign-in for locked runs in tools; 0.15.11 adds the opt-in paid API-key choice for them; 0.15.12 counts every Claude model call, so reported tokens can rise; 0.15.13 stops the allowance check from refusing on another model's limit):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
 Native accepted-work continuation is opt-in; existing simple sidecar workflows need no new wiring.
 Explicit terminal-time recovery is also opt-in. It preserves failed history and accounting, not
 fresh paid allowances. Before its first linked registration, upgrade all profile-store readers;
@@ -12,17 +12,17 @@ progress; changing a bound profile requires restoring its settings or draining t
 See [storage, expression and upgrade effects](operations.md#native-accepted-work-continuation-source-candidate).
 All old pending waits retain their matching historical matrix; wrong-release delivery refuses
 retryably before claiming. No automatic importer or source-mount deployment is provided.
-This release retains strict bundle v4 and its bounded engine-owned readers, and makes Codex CLI
+The candidate retains strict bundle v4 and its bounded engine-owned readers, and makes Codex CLI
 failure diagnostics bounded and causal in the optional tools wheel. It does not change GoPro's
 direct-VLM workflow contract; GoPro may continue consuming only the engine wheel.
-The published producer pin tag `engine-v0.15.12` applies; GoPro's own pin file stays authoritative. Before a re-pin it must
-verify the complete v0.15.12 release directory, record the source
+Until the candidate is published, the published producer pin tag `engine-v0.15.12` applies; GoPro's own pin file stays authoritative. After publication it must
+verify the complete v0.15.13 release directory, record the source
 commit and consumed wheel hash, and
 run its sidecar canary before changing the production image. Do not
 infer the actual GoPro pin from this document; the consumer repository's
 pin file is authoritative for deployed state.
 
-`engine-v0.15.12` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.15.13` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's complete-child
 execution breaker shared by
 registered workflow capabilities and declared subworkflows; this is useful for bounded VLM or
@@ -62,14 +62,14 @@ and delivery. Inventory may reuse the same mechanics later without changing the 
 
 | Package | GoPro use |
 |---|---|
-| `ai-workflow-engine==0.15.12` | Runtime for complete-child execution windows and bundle-v4 writing/reading |
-| `ai-workflow-tools==0.7.32` | Add only for provider clients, CLI agents, or media helpers |
-| `ai-workflow-viewer==0.4.32` | Bundle-v4 diagnostic companion; not required in the detector image |
+| `ai-workflow-engine==0.15.13` | Runtime for complete-child execution windows and bundle-v4 writing/reading |
+| `ai-workflow-tools==0.7.33` | Add only for provider clients, CLI agents, or media helpers |
+| `ai-workflow-viewer==0.4.33` | Bundle-v4 diagnostic companion; not required in the detector image |
 
-> **Current matrix:** `engine-v0.15.12` + `ai-workflow-tools==0.7.32` +
-> `ai-workflow-viewer==0.4.32`.
+> **Candidate matrix:** `engine-v0.15.13` + `ai-workflow-tools==0.7.33` +
+> `ai-workflow-viewer==0.4.33`.
 >
-> Verify the release directory before you install this matrix.
+> Do not install this matrix until `engine-v0.15.13` is cut.
 
 
 Vendoring only the engine wheel is the correct lightweight configuration for the current direct-VLM
@@ -198,11 +198,11 @@ second memory, retry, or observation runtime into the sidecar.
 
 ## v0.12 Release Contract
 
-`engine-v0.15.12` is the next **latest-only** contract. It uses strict versioned persisted contracts
+`engine-v0.15.13` is the next **latest-only** contract. It uses strict versioned persisted contracts
 (snapshot `v0.15`, progress `compiled-progress-v3`, bundle meta v4, wait records `wait-v2`), one strict viewer loader, and NO
 migration layer. Old persisted data is rejected loudly naming its historical tag. After publication,
 adopt by re-pinning fresh (verify the published `release-manifest-v2` directory, then install only
-the engine `0.15.12` wheel for the current sidecar) and
+the engine `0.15.13` wheel for the current sidecar) and
 re-run your canaries before changing any deployed pin. The release makes node-context binding
 explicit for every node kind and adds native Codex image attachment in the optional tools wheel;
 the sealed behavior corpus is unchanged. `wait-v1` records written by v0.11.5 are non-current:

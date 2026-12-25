@@ -5,13 +5,24 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.12` is the current release** (25 December 2026, with tools `0.7.32` and viewer `0.4.32`).
-> Verify its immutable release directory with `verify-bundle` before you re-pin.
+> **`engine-v0.15.13` is the release candidate.**
+> `engine-v0.15.12` remains the current release; do not re-pin until it is cut and its immutable
+> release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.13 release delta.** One fix in the tools package. Engine `0.15.13`, tools `0.7.33`, and viewer
+> `0.4.33` provide unique artifact identities; engine and viewer differ from 0.15.12 only in their version.
+>
+> - **The Claude allowance check no longer refuses a run because another model is at its limit.** Since
+>   0.15.10 a used-up Fable limit stopped Opus, Sonnet and Haiku runs with `allowance_floor` too, until
+>   Fable's reset. Now only the called model's own scope refuses, and a reading that names one is not kept
+>   for the next run. The floor on the shared windows, `rejected` and paid overage refuse as before.
+> - The check with its default haiku call does not see the limit of a model with its own scope. See
+>   [its guide](../ai_workflow_tools/README.md#allowance-check).
 >
 > **v0.15.12 release delta.** Only the tools package changes behaviour, apart from new price rows. Engine
 > `0.15.12`, tools `0.7.32`, and viewer `0.4.32` provide unique artifact identities.
@@ -360,8 +371,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Current matrix: engine `0.15.12`, tools `0.7.32`, viewer `0.4.32`; the companions change behaviour
-> too (see the 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.13`, tools `0.7.33`, viewer `0.4.33`; the companions change behaviour
+> too (see the 0.15.13, 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh

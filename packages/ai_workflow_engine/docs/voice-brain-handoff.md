@@ -1,7 +1,7 @@
 # Voice Brain Engine Integration Guide
 
-Status: **`engine-v0.15.12` is the published release (25 December 2026); pin `0.15.12 / 0.7.32 / 0.4.32`.**
-**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it; 0.15.6 and 0.15.7 never shipped, and 0.15.8 changes behaviour in many places: read its [release delta](../README.md) first; 0.15.9 never shipped, and 0.15.10 adds only the opt-in subscription allowance check and token sign-in for locked runs in tools; 0.15.11 adds the opt-in paid API-key choice for them; 0.15.12 counts every Claude model call, so reported tokens can rise):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
+Status: **`engine-v0.15.13` is the release candidate; `engine-v0.15.12` remains the published release.**
+**0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it; 0.15.6 and 0.15.7 never shipped, and 0.15.8 changes behaviour in many places: read its [release delta](../README.md) first; 0.15.9 never shipped, and 0.15.10 adds only the opt-in subscription allowance check and token sign-in for locked runs in tools; 0.15.11 adds the opt-in paid API-key choice for them; 0.15.12 counts every Claude model call, so reported tokens can rise; 0.15.13 stops the allowance check from refusing on another model's limit):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
 Native accepted-work continuation is optional and adds no requirement to the real-time audio path.
 The [explicit terminal-time recovery door](operations.md#explicit-recovery-after-terminal-run-time-exhaustion)
 is optional too; it is not a fresh call/spend allowance or low-latency voice mechanism. Upgrade
@@ -11,16 +11,16 @@ All durable waits bind their effective model/provider/effort settings, even with
 changing a bound profile requires restoring its settings or draining the original wait.
 See [persistent wiring and upgrade effects](operations.md#native-accepted-work-continuation-source-candidate)
 before enabling it; old pending waits stay assigned to their matching installed matrix.
-This release adds bounded, causal Codex CLI failure diagnostics while retaining bundle v4,
+The candidate adds bounded, causal Codex CLI failure diagnostics while retaining bundle v4,
 cache-aware pricing, the optional async OpenAI-compatible HTTP client, and process-backed
 Claude/Codex usage accounting.
 It does not turn subscription CLI workers into a suitable low-latency voice hot path. Adopt only as
 the coherent current matrix below.
-Until it re-pins, the product stays on its verified prior tag. It adopts `engine-v0.15.12`
+Until publication, the product must remain on its verified prior tag. It adopts `engine-v0.15.13`
 only after verifying the complete release directory and running its own latency/cancellation canary. This replaces
 the historical June request/reply transcript.
 
-`engine-v0.15.12` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
+`engine-v0.15.13` carries forward v0.12.1's bounded bulk reader, v0.12.0's bundle-v4 contract,
 and v0.11.18's coarse breaker around complete child
 workflows without changing the voice streaming boundary; a voice product only benefits when it
 delegates bounded non-streaming work to a child workflow. Verify the release directory and run the
@@ -46,17 +46,17 @@ transcript + session context
 
 ## Package Choice
 
-- `ai-workflow-engine==0.15.12` for the runtime and custom `LLMCallable`.
-- `ai-workflow-tools==0.7.32` for bounded non-streaming OpenAI-compatible calls or when using
+- `ai-workflow-engine==0.15.13` for the runtime and custom `LLMCallable`.
+- `ai-workflow-tools==0.7.33` for bounded non-streaming OpenAI-compatible calls or when using
   `CliAgentCapability`/console tools. Voice delta streaming still requires a product-injected
   streaming `LLMCallable`; CLI subscription
   workers are usually unsuitable for a low-latency conversational hot path.
-- `ai-workflow-viewer==0.4.32` in diagnostics, not the real-time audio path.
+- `ai-workflow-viewer==0.4.33` in diagnostics, not the real-time audio path.
 
-> **Current matrix:** `engine-v0.15.12` + `ai-workflow-tools==0.7.32` +
-> `ai-workflow-viewer==0.4.32`.
+> **Candidate matrix:** `engine-v0.15.13` + `ai-workflow-tools==0.7.33` +
+> `ai-workflow-viewer==0.4.33`.
 >
-> Verify the release directory before you install this matrix.
+> Do not install this matrix until `engine-v0.15.13` is cut.
 
 The release makes node-context binding explicit for every node kind and advances the optional
 tools wheel for native Codex image attachment. Persisted schemas and voice workflow behavior are
