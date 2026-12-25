@@ -20,8 +20,11 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > - **Reported Claude tokens rise for runs with side calls, in every `claude_p` run and in
 >   `ConsoleLLMClient` and `ConsoleChatModel`.** The counts now come from Claude's `modelUsage` and cover all
 >   models that worked. Before, they left out side calls (one search: 8 instead of 13,554 input tokens) and
->   were 0 after a stop at the dollar limit. Dollars do not change, nor do runs without side calls. A
->   token limit that was set by the old counts may stop a run earlier.
+>   were 0 after a stop at the dollar limit. Runs without side calls do not change. A token limit that was
+>   set by the old counts may stop a run earlier.
+> - Dollars do not change, neither metered nor the estimated ones of a subscription run: both are the total
+>   that Claude itself reports. **They do rise where dollars are computed from the tokens:** in your own code,
+>   or in the engine if Claude ever reports no total. A cap on such dollars can stop a run earlier.
 > - New: `CliAgentResult.answered_by` is the exact id of the model that answered, `usage_by_model` has the
 >   tokens and dollars per model; `ConsoleLLMClient` puts both in `response.metadata`. Codex names no model,
 >   so there `answered_by` is `None`.
