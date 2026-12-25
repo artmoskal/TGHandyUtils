@@ -513,3 +513,21 @@ def test_compose_env_precedence_cannot_shadow_dotenv_browser_credentials():
                 assert os.getenv(key, "") == declared[key], (
                     f"the .env-declared {key} must reach the container unshadowed"
                 )
+
+
+def test_subscription_routes_stop_at_the_configured_allowance():
+    from types import SimpleNamespace
+
+    from config import Config
+    from services.llm_factory import create_anki_chat_model, create_anki_text_llm
+
+    def floors(config):
+        return [create(config, route).allowance_floor
+                for create in (create_anki_text_llm, create_anki_chat_model) for route in ("claude-p", "codex-exec")]
+
+    assert floors(Config()) == [0.02] * 4
+    for off in (0, 0.0, "", None):
+        assert floors(SimpleNamespace(WORKFLOW_SUBSCRIPTION_ALLOWANCE_FLOOR=off)) == [None] * 4
+    # A Codex on an API key has no subscription limit to read.
+    metered = SimpleNamespace(WORKFLOW_SUBSCRIPTION_ALLOWANCE_FLOOR=0.05, WORKFLOW_CODEX_COST_CLASS="metered")
+    assert floors(metered) == [0.05, None, 0.05, None]

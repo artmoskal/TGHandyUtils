@@ -271,3 +271,46 @@ async def test_cards_join_the_deck_only_after_a_plain_text_delivery():
     sent = message.reply_document.call_args.kwargs
     assert "p < 0.05" in sent["caption"]
     assert sent["parse_mode"] is None
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("refused_at", ["scenario", "cards"])
+@pytest.mark.parametrize("known", [True, False])
+async def test_a_used_up_subscription_is_told_to_the_user_without_a_fallback_call(refused_at, known):
+    from types import SimpleNamespace
+
+    from ai_workflow_tools.cli_agents import AllowanceExhausted, AllowanceReading, AllowanceUnknown
+    from services.anki_card_service import AnkiCardService
+    from services.content.anki_generation_graph import AnkiGenerationGraph
+
+    refusal = (
+        AllowanceExhausted(AllowanceReading("claude_p", (), 0.0),
+                           "the weekly subscription allowance has 1% left (stops at 2%), resets 2026-12-26 22:00 UTC")
+        if known else AllowanceUnknown("claude_p", "provider said: secret detail"))
+    calls = []
+
+    def refuse(*_args, **_kwargs):
+        calls.append(1)
+        raise refusal
+
+    async def plan(*args, **kwargs):
+        refuse()
+
+    svc = AnkiCardService(SimpleNamespace(OPENAI_API_KEY="k", ANKI_CARD_MODEL="claude-p"))
+    svc._llm = SimpleNamespace(invoke=refuse)
+    planner = {"text_scenario_planner": SimpleNamespace(plan=plan)} if refused_at == "scenario" else {}
+    status = Mock(delete=AsyncMock(), edit_text=AsyncMock())
+    ctx = ProcessingContext(
+        message=Mock(reply=AsyncMock(return_value=status)), thread_content=[("U", "A valve controls the flow")],
+        user_id=99993, owner_name="U", location=None,
+    )
+    graph = AnkiGenerationGraph(svc, enable_quality_evaluation=False, **planner)
+    result = await AnkiProcessor(svc, anki_graph=graph).process(ctx)
+
+    assert not result.success and calls == [1]
+    told = status.edit_text.call_args_list[-1].args[0]
+    assert told == (
+        "❌ No flashcards now. claude_p: the weekly subscription allowance has 1% left (stops at 2%), "
+        "resets 2026-12-26 22:00 UTC." if known else
+        "❌ No flashcards now. claude_p: could not read how much of the subscription is left.")
+    assert graph._run_refusals == {}

@@ -42,6 +42,7 @@ from ai_workflow_engine.models import (
     WorkflowProfile,
     WorkflowRunContext,
 )
+from ai_workflow_tools.cli_agents import AllowanceError
 from ai_workflow_tools.media.image_models import ImageGenerationRequest
 from ai_workflow_tools.media.voice_generation import VoiceGenerationRequest
 from ai_workflow_engine.budget import current_usage_context
@@ -246,6 +247,8 @@ class AnkiGenerationGraph:
         self._last_observation_bundle_path: Optional[str] = None
         # Run-scoped uploaded image bytes keyed by image_key (raw media stays in this adapter).
         self._run_image_bytes: Dict[str, Dict[int, bytes]] = {}
+        # The subscription refusal that ended a run, by the same key: the engine returns only text.
+        self._run_refusals: Dict[str, AllowanceError] = {}
         # The Anki workflow now runs on the reusable executable engine (no product-owned graph).
         self._capabilities_registered = False
         self._register_workflow_capabilities()
@@ -335,11 +338,14 @@ class AnkiGenerationGraph:
             )
         finally:
             self._run_image_bytes.pop(image_key, None)
+            refusal = self._run_refusals.pop(image_key, None)
         self.last_run_result = result
         self._last_observation_bundle_path = result.observation_bundle_path
         output = result.read_output()
         final_state = _typed_state(output) if isinstance(output, dict) else {}
         self.last_run_state = final_state
+        if refusal is not None:
+            raise refusal
         if result.status != "completed":
             raise ParsingError(f"Anki run ended as {result.status}: {result.error}")
         rendered = final_state.get("rendered")
@@ -583,6 +589,9 @@ class AnkiGenerationGraph:
             except Exception as exc:
                 elapsed_ms = int((time.monotonic() - start) * 1000)
                 logger.error("Anki workflow node failed %s: %s", name, exc)
+                if isinstance(exc, AllowanceError):
+                    self._run_refusals[state["image_key"]] = exc
+                    raise  # the next call would be refused too, and the user must hear why
                 if name == "fallback_to_text" or _dollar_limit_passed():
                     raise  # a retry or a fallback would only make more paid calls
                 merged = self._merge_trace(

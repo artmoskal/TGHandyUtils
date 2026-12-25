@@ -29,6 +29,7 @@ settings:
   workflow_max_image_calls_per_run: 1
   workflow_max_voice_calls_per_run: 1
   workflow_max_estimated_usd_per_run: 0.0  # written as a decimal, so an override may be one too
+  workflow_subscription_allowance_floor: 0.02  # stop claude-p / codex-exec at 2% left; 0 turns it off
   database_timeout: 30
   default_task_platform: todoist
   scheduler_interval: 20

@@ -87,6 +87,13 @@ in the Docker image; you only provide auth:
    scenario/quality), or edit the yaml. The quality role may use it too: generated card
    images are staged as files the CLI actually reads (real vision).
 
+The bot stops using the subscription when 2% or less of it is left, or when it cannot read how
+much is left. It then says so in the chat, with the reset time when it knows it, and makes no cards.
+For `claude-p` reading it is one tiny call at most every 30 minutes; for `codex-exec` it is free. Change
+`workflow_subscription_allowance_floor` in `config/workflow.yaml`, or set
+`WORKFLOW_SUBSCRIPTION_ALLOWANCE_FLOOR` in `.env`; `0` turns it off. If you route the task parser or the
+message classifier to a subscription, a refusal there keeps their usual fallback and is only logged.
+
 Reading photos you send always uses the OpenAI API, whatever the roles use. Set
 `ANKI_VISION_MODEL` to choose its model.
 

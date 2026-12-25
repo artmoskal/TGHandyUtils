@@ -70,6 +70,7 @@ WORKFLOW_OVERRIDE_MAP = {
     "MAX_IMAGE_CALLS_PER_RUN": ("settings", "workflow_max_image_calls_per_run"),
     "MAX_VOICE_CALLS_PER_RUN": ("settings", "workflow_max_voice_calls_per_run"),
     "MAX_ESTIMATED_USD_PER_RUN": ("settings", "workflow_max_estimated_usd_per_run"),
+    "SUBSCRIPTION_ALLOWANCE_FLOOR": ("settings", "workflow_subscription_allowance_floor"),
     "DEBUG_TRACE_ENABLED": ("settings", "workflow_debug_trace_enabled"),
     "CLAUDE_P_TIMEOUT_SECONDS": ("settings", "anki_claude_p_timeout_seconds"),
     "CODEX_TIMEOUT_SECONDS": ("settings", "anki_codex_timeout_seconds"),
@@ -313,6 +314,9 @@ class Config(IConfig):
     # TG user is kept informed by the processor's progress ticker).
     ANKI_CHATGPT_BROWSER_RATE_WAIT_MAX_SECONDS: int = _int_setting('anki_chatgpt_browser_rate_wait_max_seconds', 1200)
     WORKFLOW_CHATGPT_BROWSER_RATE_WAIT_MAX_SECONDS: int = ANKI_CHATGPT_BROWSER_RATE_WAIT_MAX_SECONDS
+    # claude-p and codex-exec: no run when this share (0.02 = 2%) or less of the subscription is
+    # left, or when that cannot be read. 0 or empty turns the check off.
+    WORKFLOW_SUBSCRIPTION_ALLOWANCE_FLOOR: float = float(_setting('workflow_subscription_allowance_floor', 0.02) or 0)
     # claude -p console backend (routing key 'claude-p' in any anki role model setting).
     # Runtime requirement: the claude CLI installed + authenticated in the bot process env.
     ANKI_CLAUDE_P_TIMEOUT_SECONDS: int = _int_setting('anki_claude_p_timeout_seconds', 240)

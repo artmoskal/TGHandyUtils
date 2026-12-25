@@ -23,6 +23,7 @@ from core.exceptions import ParsingError
 from core.logging import get_logger
 from services.llm_factory import create_anki_chat_model, llm_cost_class, llm_provider_label
 from ai_workflow_engine.usage import invoke_metered_chat
+from ai_workflow_tools.cli_agents import AllowanceError
 from ai_workflow_engine.prompt_loader import load_prompt_template
 
 logger = get_logger(__name__)
@@ -215,7 +216,7 @@ class AnkiCardService:
                     raise ParsingError("LLM returned invalid cloze card(s)")
             logger.info(f"Extracted {len(cards)} flashcard(s) from content")
             return cards
-        except ParsingError:
+        except (ParsingError, AllowanceError):
             raise
         except Exception as e:
             logger.error(f"Flashcard extraction failed: {e}")

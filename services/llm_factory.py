@@ -222,12 +222,18 @@ register_llm_backend(
 # environment (container/Pi: install the CLI + provide CLAUDE_CODE_OAUTH_TOKEN from
 # `claude setup-token`). A missing binary fails loudly at call time with a clear message.
 
+def _allowance_floor(config: IConfig) -> Optional[float]:
+    """Refuse a subscription run when this share or less is left. 0 or empty: no check."""
+    return float(getattr(config, "WORKFLOW_SUBSCRIPTION_ALLOWANCE_FLOOR", 0) or 0) or None
+
+
 def _build_claude_p_text(config: IConfig):
     from ai_workflow_tools.cli_agents import ConsoleLLMClient, claude_p
 
     return ConsoleLLMClient(
         claude_p,
         timeout_s=float(getattr(config, "ANKI_CLAUDE_P_TIMEOUT_SECONDS", 240)),
+        allowance_floor=_allowance_floor(config),
         subscription_mode=True,
     )
 
@@ -238,6 +244,7 @@ def _build_claude_p_chat(config: IConfig):
     return ConsoleChatModel(
         claude_p,
         timeout_s=float(getattr(config, "ANKI_CLAUDE_P_TIMEOUT_SECONDS", 240)),
+        allowance_floor=_allowance_floor(config),
     )
 
 
@@ -268,6 +275,11 @@ register_llm_backend(
 _CODEX_ARGV = ("--skip-git-repo-check",)
 
 
+def _codex_allowance_floor(config: IConfig) -> Optional[float]:
+    # A Codex paid by API key has no subscription limit to read.
+    return _allowance_floor(config) if _codex_cost_class(config) == "subscription_notional" else None
+
+
 def _build_codex_exec_text(config: IConfig):
     from ai_workflow_tools.cli_agents import ConsoleLLMClient, codex_exec
 
@@ -275,6 +287,7 @@ def _build_codex_exec_text(config: IConfig):
         codex_exec,
         extra_argv=_CODEX_ARGV,
         timeout_s=float(getattr(config, "ANKI_CODEX_TIMEOUT_SECONDS", 240)),
+        allowance_floor=_codex_allowance_floor(config),
         subscription_mode=_codex_cost_class(config) == "subscription_notional",
     )
 
@@ -286,6 +299,7 @@ def _build_codex_exec_chat(config: IConfig):
         codex_exec,
         extra_argv=_CODEX_ARGV,
         timeout_s=float(getattr(config, "ANKI_CODEX_TIMEOUT_SECONDS", 240)),
+        allowance_floor=_codex_allowance_floor(config),
     )
 
 

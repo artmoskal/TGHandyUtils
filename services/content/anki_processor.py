@@ -22,6 +22,7 @@ from services.content.anki_directives import parse_directives, HELP_TEXT
 from services.content.anki_source import build_content_source
 from services.content import anki_buffer
 from ai_workflow_engine.usage_rendering import format_usage_summary
+from ai_workflow_tools.cli_agents import AllowanceExhausted, AllowanceUnknown
 
 logger = get_logger(__name__)
 
@@ -145,6 +146,14 @@ def _build_delivery_messages(header: str, cards) -> tuple[str, list[str]]:
 
     followups = _split_text_message("Card preview / details:\n\n" + full_text)
     return caption, followups
+
+
+def _failure_message(error: Exception) -> str:
+    if isinstance(error, AllowanceExhausted):
+        return f"❌ No flashcards now. {error}."
+    if isinstance(error, AllowanceUnknown):  # its text can quote the provider, so it stays in the log
+        return f"❌ No flashcards now. {error.route}: could not read how much of the subscription is left."
+    return "❌ Could not generate flashcards from that. Please try again."
 
 
 def _format_delivery_notes(
@@ -435,10 +444,11 @@ class AnkiProcessor(IContentProcessor):
 
         except Exception as e:
             logger.error(f"Anki processing failed: {e}")
+            text = _failure_message(e)
             try:
-                await status_msg.edit_text("❌ Could not generate flashcards from that. Please try again.")
+                await status_msg.edit_text(text, parse_mode=None)
             except Exception:
-                await message.reply("❌ Could not generate flashcards from that. Please try again.")
+                await message.reply(text, parse_mode=None)
             await self._send_debug_trace(message)
             return ServiceResult.failure(str(e))
         finally:
