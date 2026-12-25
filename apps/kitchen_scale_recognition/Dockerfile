@@ -2,7 +2,7 @@
 # From the repository root:  docker build -f apps/kitchen_scale_recognition/Dockerfile -t kitchen-scale-recognition .
 FROM python:3.14-slim-bookworm@sha256:b295aff0442bf828c71e01c8e6f4eab2076635fd84acc31099132efda6baffb7
 WORKDIR /app
-# arm64 only, like the Mini: another architecture has another file and another hash, and stops the build here.
+# arm64 only: another architecture has another file and another hash, and stops the build here.
 RUN printf '%s\n' \
       'import base64, hashlib, subprocess, tarfile, urllib.request' \
       'arch = subprocess.check_output(["dpkg", "--print-architecture"], text=True).strip()' \
