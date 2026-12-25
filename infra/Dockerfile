@@ -2,7 +2,7 @@
 # To upgrade: change the version or digest here, the Python packages in pyproject.toml (then `uv lock`), and run ./test.sh unit.
 FROM node:24-bookworm-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202 AS clis
 # The routes 'claude-p' and 'codex-exec'. They sign in at runtime (CLAUDE_CODE_OAUTH_TOKEN); no sign-in is baked in.
-RUN npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.177.4
+RUN npm install -g @anthropic-ai/claude-code@2.1.358 @openai/codex@0.180.0
 
 FROM python:3.14-slim-bookworm@sha256:4d84f2ac464feeb211ba2fdc3e8766446938404b01ab71b16171404119d20b85
 WORKDIR /app

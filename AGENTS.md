@@ -1,3 +1,5 @@
+Dependencies last checked: 25 December 2026, everything upgraded to the latest stable version except Python (3.14, not 3.15) and Node (24, the long-term version).
+
 ## Testing Rules - MUST FOLLOW
 - **ALWAYS use ./test.sh from project root** - NO EXCEPTIONS (test_batch.sh / test_all_batches.sh do NOT exist)
 - **NEVER use direct pytest commands**

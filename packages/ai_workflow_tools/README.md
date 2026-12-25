@@ -364,7 +364,7 @@ request = CliAgentRequest(prompt=question, allowance_floor=0.02)  # result "fail
   it is at its limit. Below that the reading just carries it.
 - The command has ended before the check returns. Codex needs a writable `CODEX_HOME` even for the
   check, and one Codex at a time per folder: it renews `auth.json` there.
-- Read for real on 25 Dec 2026: Codex 0.177.4 and 0.169.0, Claude Code 2.1.358. Not tried with
+- Read for real on 25 Dec 2026: Codex 0.180.0, 0.177.4 and 0.169.0, Claude Code 2.1.358. Not tried with
   `CLAUDE_CODE_OAUTH_TOKEN` or on other versions. The Claude check needs a build that knows
   `--safe-mode` and the other isolating flags. An answer of another shape is `AllowanceUnknown`.
 
