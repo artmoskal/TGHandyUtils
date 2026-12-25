@@ -32,6 +32,13 @@ class ParsingError(TGHandyUtilsException):
     """Raised when content parsing fails."""
     pass
 
+class ModelKeyRefused(ParsingError):
+    """The model provider refused the bot's own key. The text is for the user."""
+
+    def __init__(self) -> None:
+        super().__init__("The AI service refused the bot's key, so your message was not read and no task was created. "
+                         "The bot's owner has to replace the key.")
+
 class OAuthError(TGHandyUtilsException):
     """Raised when OAuth operations fail."""
     pass

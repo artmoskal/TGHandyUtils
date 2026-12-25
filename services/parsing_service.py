@@ -11,7 +11,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from models.task import TaskCreate
 from core.interfaces import IParsingService, IConfig, IUserPreferencesRepository
-from core.exceptions import ParsingError
+from core.exceptions import ModelKeyRefused, ParsingError
 from core.logging import get_logger
 from services.llm_factory import create_anki_chat_model, llm_cost_class, llm_provider_label
 from ai_workflow_engine.parsing import reject_cut_answer
@@ -291,6 +291,7 @@ class ParsingService(IParsingService):
             
         Raises:
             ParsingError: If parsing fails
+            ModelKeyRefused: If the provider refuses the key (no fallback, the user must hear why)
         """
         try:
             # Get current UTC time
@@ -367,7 +368,11 @@ class ParsingService(IParsingService):
             return result
             
         except Exception as e:
-            logger.error(f"LLM parsing failed, trying static fallback: {e}")
+            if getattr(e, "status_code", None) == 401:
+                logger.error("The task parsing model %s refused the key (401)", self._model_name())
+                raise ModelKeyRefused() from e
+            logger.warning("The task parsing model %s failed, trying static patterns: %s: %s",
+                           self._model_name(), type(e).__name__, e)
             
             # FALLBACK: Try static patterns only if LLM completely fails
             try:

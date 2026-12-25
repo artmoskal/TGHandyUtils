@@ -12,6 +12,7 @@ import handler or container modules; those are outer-layer wiring details.
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from core.exceptions import ModelKeyRefused
 from core.interfaces import IContentProcessor, ProcessingContext, ServiceResult
 from core.logging import get_logger
 from models.task import TaskCreate
@@ -158,6 +159,9 @@ class ReminderProcessor(IContentProcessor):
             await self.task_creation_responder(message, success, feedback, actions)
             return ServiceResult.success_with_data(feedback, actions)
 
+        except ModelKeyRefused as refusal:
+            await message.reply(f"❌ {refusal}", disable_web_page_preview=True)
+            return ServiceResult.failure(str(refusal))
         except Exception as e:
             logger.error(f"Error processing thread with photos: {e}")
             await message.reply("❌ Error creating task from messages. Please try again.", disable_web_page_preview=True)

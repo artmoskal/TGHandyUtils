@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch, MagicMock
 from datetime import datetime, timezone, timedelta
 
 from services.parsing_service import ParsingService
-from core.exceptions import ParsingError
+from core.exceptions import ModelKeyRefused, ParsingError
 from models.unified_recipient import UnifiedUserPreferences
 
 
@@ -48,6 +48,25 @@ class TestParsingServiceFallback:
                 content_message="remind me tomorrow 3pm", owner_name="Test User", location="UTC"
             )
         assert result["title"] == "remind me tomorrow 3pm"
+
+    def test_a_refused_key_is_said_and_not_guessed_around(self, parsing_service):
+        """It used to look like a normal task, made from the static patterns."""
+        from openai import AuthenticationError
+        import httpx
+
+        refused = AuthenticationError("Incorrect API key provided", body=None, response=httpx.Response(
+            401, request=httpx.Request("POST", "https://api.openai.com/v1/chat/completions")))
+        with patch('services.parsing_service.invoke_metered_chat', side_effect=refused):
+            with pytest.raises(ModelKeyRefused, match="refused the bot's key"):
+                parsing_service.parse_content_to_task("remind me tomorrow 3pm", owner_name="Test User", location="UTC")
+
+    def test_another_model_failure_keeps_the_fallback_and_names_the_cause(self, parsing_service):
+        with patch('services.parsing_service.invoke_metered_chat', side_effect=TimeoutError("no answer in 60 s")), \
+             patch('services.parsing_service.logger') as logger:
+            result = parsing_service.parse_content_to_task("remind me tomorrow 3pm", owner_name="Test User", location="UTC")
+        assert result["title"] == "remind me tomorrow 3pm"
+        said, *values = logger.warning.call_args.args
+        assert "TimeoutError: no answer in 60 s" in said % tuple(values)
 
     def test_llm_failure_fallback_to_static_patterns(self, parsing_service):
         """Test that static patterns work when LLM fails."""

@@ -309,3 +309,28 @@ async def test_voice_task_keeps_the_chat_its_reminder_goes_to(parsed):
     create = container.recipient_task_service.return_value.create_task_for_recipients
     assert create.call_args.kwargs["chat_id"] == 77
     assert create.call_args.kwargs["message_id"] == 88
+
+
+@pytest.mark.asyncio
+async def test_a_refused_model_key_is_said_for_a_typed_and_a_spoken_task():
+    from core.exceptions import ModelKeyRefused
+    from handlers_modular.message.threading_handler import voice_processing
+    from handlers_modular.states import task_creation
+
+    callback = Mock(from_user=Mock(id=5), answer=AsyncMock())
+    callback.message.edit_text = AsyncMock()
+    message = Mock(from_user=Mock(id=5), text="call mum", reply=AsyncMock())
+    state = Mock(clear=AsyncMock(), get_data=AsyncMock(return_value={"transcribed_text": "call mum"}))
+    voice_processing[5] = True
+
+    with patch.object(actions, "container") as spoken, patch.object(task_creation, "container") as typed, \
+         patch("composition.initialization.services") as services:
+        services.get_parsing_service.return_value.parse_content_to_task.side_effect = ModelKeyRefused()
+        await actions.confirm_transcription(callback, state)
+        await task_creation.handle_task_creation(message, state)
+
+    for said in (callback.message.edit_text, message.reply):
+        assert "refused the bot's key" in said.call_args.args[0]
+    for container in (spoken, typed):
+        container.recipient_task_service.return_value.create_task_for_recipients.assert_not_called()
+    assert voice_processing[5] is False  # or the bot would skip this user's next text messages

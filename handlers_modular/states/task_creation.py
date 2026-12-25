@@ -9,6 +9,7 @@ from bot import router
 from states.recipient_states import RecipientState
 from composition.container import container
 from models.task import TaskCreate
+from core.exceptions import ModelKeyRefused
 from core.logging import get_logger
 from helpers.error_messages import ErrorMessages
 
@@ -54,6 +55,8 @@ async def handle_task_creation(message: Message, state: FSMContext):
             else:
                 raise Exception("Parsing returned None")
                 
+        except ModelKeyRefused:
+            raise
         except Exception as e:
             logger.warning(f"Failed to parse task description '{task_description}' for user {user_id}: {e}")
             # Fallback: all tasks without time go to tomorrow 9AM UTC
@@ -111,6 +114,9 @@ async def handle_task_creation(message: Message, state: FSMContext):
         from helpers.task_responses import handle_task_creation_response
         await handle_task_creation_response(message, success, feedback, actions)
         
+    except ModelKeyRefused as refusal:
+        await message.reply(f"❌ {refusal}", disable_web_page_preview=True)
+        await state.clear()
     except Exception as e:
         logger.error(f"Failed to create task for user {user_id}: {e}")
         await message.reply("❌ Error creating task. Please try again.", disable_web_page_preview=True)

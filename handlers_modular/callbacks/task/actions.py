@@ -209,6 +209,9 @@ async def confirm_transcription(callback_query: CallbackQuery, state: FSMContext
         logger.error(f"Error confirming transcription: {e}", exc_info=True)
         await callback_query.answer("❌ Error processing transcription")
         await state.clear()
+        # Otherwise the bot keeps skipping this user's text messages.
+        from handlers_modular.message.threading_handler import voice_processing
+        voice_processing[callback_query.from_user.id] = False
         # Show error to user
         await callback_query.message.edit_text(
             f"❌ Error creating task: {str(e)}", 

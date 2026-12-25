@@ -18,6 +18,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional, TypedDict
 
+from core.exceptions import ModelKeyRefused
 from core.logging import get_logger
 from models.task import TaskCreate
 from ai_workflow_engine import WorkflowBuilder, WorkflowEngine
@@ -78,6 +79,8 @@ class ReminderGenerationGraph:
         self.last_run_state: Optional[ReminderGraphState] = None
         # Run-scoped screenshot payloads (raw media stays in this adapter, never in state).
         self._screenshots: Dict[str, dict] = {}
+        # The engine turns a step's exception into a failed run; this one goes back to the caller.
+        self._refusal: Optional[ModelKeyRefused] = None
 
     async def run(
         self,
@@ -112,11 +115,14 @@ class ReminderGenerationGraph:
             "chat_id": chat_id,
             "message_id": message_id,
         }
+        self._refusal = None
         try:
             result = await engine.run("reminder_generation", initial_state, goal=goal)
         finally:
             if screenshot_key is not None:
                 self._screenshots.pop(screenshot_key, None)
+        if self._refusal is not None:
+            raise self._refusal
         output = result.read_output()
         final_state = output if isinstance(output, dict) else {}
         self.last_run_state = final_state
@@ -198,13 +204,17 @@ class ReminderGenerationGraph:
     # ---------------------------------------------------------------- capabilities
     async def _parse_reminder(self, _context: CapabilityContext, state: ReminderGraphState) -> Dict[str, Any]:
         content = state.get("content") or ""
-        parsed = await asyncio.to_thread(
-            self.parsing_service.parse_content_to_task,
-            content,
-            owner_name=state.get("owner_name"),
-            location=state.get("location"),
-            user_id=state.get("owner_id"),
-        )
+        try:
+            parsed = await asyncio.to_thread(
+                self.parsing_service.parse_content_to_task,
+                content,
+                owner_name=state.get("owner_name"),
+                location=state.get("location"),
+                user_id=state.get("owner_id"),
+            )
+        except ModelKeyRefused as refusal:
+            self._refusal = refusal
+            raise
         if parsed:
             logger.info(f"LLM parsed task title: {parsed['title']}")
             task_data = TaskCreate(

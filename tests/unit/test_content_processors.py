@@ -365,6 +365,23 @@ async def test_reminder_processor_delegates_to_engine_and_replies(monkeypatch):
 
 
 @pytest.mark.unit
+async def test_a_refused_model_key_reaches_the_user_and_makes_no_task():
+    from core.exceptions import ModelKeyRefused
+
+    parsing = Mock(config=None)
+    parsing.parse_content_to_task.side_effect = ModelKeyRefused()
+    task_svc = _FakeTaskSvc(None)
+    message = Mock(reply=AsyncMock(), chat=Mock(id=11), message_id=22)
+    result = await ReminderProcessor(
+        parsing_service=parsing, task_service=task_svc, recipient_service=Mock(), task_creation_responder=AsyncMock(),
+    ).process(ProcessingContext(
+        message=message, thread_content=[("U", "call bob friday")], user_id=7, owner_name="Art", location="Lisbon"))
+
+    assert not result.success and task_svc.calls == []
+    assert "refused the bot's key" in message.reply.call_args.args[0]
+
+
+@pytest.mark.unit
 def test_reminder_graph_engine_composes_the_workflow_bundle():
     # Regression (2026-07-21 live-run finding + codex refinement): the bundle crosses at
     # the WorkflowEngine(config=...) seam — the engine constructor is what consumes
