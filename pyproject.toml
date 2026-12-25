@@ -7,13 +7,13 @@ dependencies = [
     # Telegram
     "aiogram==3.34.0",
     # Models and workflow engine. The last two are this repository's own packages.
-    "openai==2.54.0",
+    "openai==3.76.1",
     "langchain-core==1.9.6",
     "langchain-openai==1.8.11",
     "langgraph==1.3.6",
     "pydantic==2.14.4",
     "ai-workflow-engine",
-    "ai-workflow-tools",
+    "ai-workflow-tools[media,openai]",
     # Application
     "dependency-injector==4.49.1",
     "genanki==0.13.1",
