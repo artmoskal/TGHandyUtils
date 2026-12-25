@@ -5,9 +5,8 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.13` is the release candidate.**
-> `engine-v0.15.12` remains the current release; do not re-pin until it is cut and its immutable
-> release directory verifies.
+> **`engine-v0.15.13` is the current release** (25 December 2026, with tools `0.7.33` and viewer `0.4.33`).
+> Verify its immutable release directory with `verify-bundle` before you re-pin.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
@@ -371,7 +370,7 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.13`, tools `0.7.33`, viewer `0.4.33`; the companions change behaviour
+> Current matrix: engine `0.15.13`, tools `0.7.33`, viewer `0.4.33`; the companions change behaviour
 > too (see the 0.15.13, 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.

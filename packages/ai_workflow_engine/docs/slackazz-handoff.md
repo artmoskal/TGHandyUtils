@@ -1,6 +1,6 @@
 # SlackAzzCovered Engine Adoption Guide
 
-Status: **`engine-v0.15.13` is the release candidate; `engine-v0.15.12` remains the published release.**
+Status: **`engine-v0.15.13` is the published release (25 December 2026); pin `0.15.13 / 0.7.33 / 0.4.33`.**
 **0.13.0+ change the public result contract (S1 reference-backed state; 0.14.0 adds S2 per-element planner/fanout references; 0.15.0 adds the G2 planner summary and G1 saved-run adoption; 0.15.1 re-enters an adopted child's never-registered pause; 0.15.2 sizes the graph step guard from declared loop budgets; 0.15.2, 0.15.3 and 0.15.4 never shipped, so 0.15.5 carries it; 0.15.6 and 0.15.7 never shipped, and 0.15.8 changes behaviour in many places: read its [release delta](../README.md) first; 0.15.9 never shipped, and 0.15.10 adds only the opt-in subscription allowance check and token sign-in for locked runs in tools; 0.15.11 adds the opt-in paid API-key choice for them; 0.15.12 counts every Claude model call, so reported tokens can rise; 0.15.13 stops the allowance check from refusing on another model's limit):** results read through `read()`/`read_output()`/`read_item()`/`export_full()` and rebind with `engine.bind_result()`; typed capabilities declare `input_model=`; snapshot `v0.15` and progress `compiled-progress-v3` are current-only. It is not a drop-in re-pin: adopt it only with this product's own migration and canaries.
 Native accepted-work continuation is opt-in; ordinary approvals remain simple. See
 the [explicit terminal-time recovery contract](operations.md#explicit-recovery-after-terminal-run-time-exhaustion)
@@ -13,7 +13,7 @@ All durable waits bind their effective model/provider/effort settings without re
 store; changing a bound profile requires restoring its settings or draining the original wait.
 Wrong-release delivery leaves old approval waits pending for their matching historical matrix;
 do not import them implicitly or turn a retryable version refusal into cancellation.
-The candidate keeps the `wait-v2` coordinator and strict bundle-v4 contracts, and adds bounded,
+This release keeps the `wait-v2` coordinator and strict bundle-v4 contracts, and adds bounded,
 causal Codex CLI failure diagnostics in the optional tools wheel. It retains the generic
 OpenAI-compatible provider and adds no compatibility path.
 `engine-v0.11.5` has a confirmed registration-exposure race. Do not start or update the Redis
@@ -61,10 +61,10 @@ client event
 | `ai-workflow-tools==0.7.33` | Companion for provider clients, CLI agents, or tool catalog |
 | `ai-workflow-viewer==0.4.33` | Bundle-v4 diagnostics companion |
 
-> **Candidate matrix:** `engine-v0.15.13` + `ai-workflow-tools==0.7.33` +
+> **Current matrix:** `engine-v0.15.13` + `ai-workflow-tools==0.7.33` +
 > `ai-workflow-viewer==0.4.33`.
 >
-> Do not install this matrix until `engine-v0.15.13` is cut.
+> Verify the release directory before you install this matrix.
 
 
 Verify the complete published directory for the immutable tag and record commit/hash. Never copy
