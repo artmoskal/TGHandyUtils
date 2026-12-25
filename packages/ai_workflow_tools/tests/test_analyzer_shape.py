@@ -27,7 +27,7 @@ from ai_workflow_engine import (
     WorkflowEngineBuilder,
 )
 from ai_workflow_engine.models import CriticismEnvelope
-from ai_workflow_tools.cli_agents import CliAgentCapability, CliAgentRequest, claude_p, subscription
+from ai_workflow_tools.cli_agents import CliAgentCapability, CliAgentRequest, claude_p
 
 pytestmark = pytest.mark.unit
 
@@ -146,9 +146,7 @@ def _engine(folder, claude: _Claude):
 
 
 @pytest.fixture
-def claude(monkeypatch):
-    for name in subscription.REFUSED_ENVIRONMENT:
-        monkeypatch.delenv(name, raising=False)
+def claude():
     return _Claude()
 
 

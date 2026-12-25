@@ -70,7 +70,8 @@ here = Path(__file__).parent
 plan = json.loads((here / "plan.json").read_text())
 kind = ("codex-read" if "app-server" in sys.argv else "claude-read" if "stream-json" in sys.argv else "run")
 with (here / "calls.jsonl").open("a") as log:
-    log.write(json.dumps({"kind": kind, "argv": sys.argv[1:], "pid": os.getpid(), "home": os.environ.get("CODEX_HOME")}) + "\\n")
+    log.write(json.dumps({"kind": kind, "argv": sys.argv[1:], "pid": os.getpid(), "home": os.environ.get("CODEX_HOME"),
+                          "paid": [n for n in os.environ if n.startswith("ANTHROPIC_") or "_USE_" in n]}) + "\\n")
 if kind == "codex-read":
     for line in sys.stdin:
         asked = json.loads(line)
@@ -114,7 +115,7 @@ class AllowanceCli:
 def allowance_cli(tmp_path, monkeypatch):
     from ai_workflow_tools.cli_agents import allowance
 
-    for name in allowance.REFUSED_ENVIRONMENT:
+    for name in allowance.PAID_ENVIRONMENT:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(allowance, "_KEPT", {})
     folder = tmp_path / "allowance"

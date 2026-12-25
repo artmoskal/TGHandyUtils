@@ -22,6 +22,10 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 >   `locked_subscription_run=True` needs `ANTHROPIC_API_KEY` and `cli_max_budget_usd`, and is booked as
 >   metered spend. Nothing switches to it by itself. See
 >   [its guide](../ai_workflow_tools/README.md#locked-subscription-run).
+> - One machine can hold a token and an API key. A locked run no longer refuses because of a key in the
+>   environment: it passes on only the credential it chose. The Claude allowance read leaves the key out
+>   too, so **an ordinary run with `allowance_floor` and a key in the environment is no longer refused;
+>   it is paid with that key.**
 > - A locked run that reaches `cli_max_budget_usd` fails with the diagnostic category `budget`.
 >
 > **v0.15.10 release delta.** `engine-v0.15.9` was tagged and never published (one timing-sensitive test

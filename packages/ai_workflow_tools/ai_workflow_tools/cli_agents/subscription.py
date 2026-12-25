@@ -1,7 +1,7 @@
 """The locked-down subscription run of ``claude -p`` (``CliAgentRequest.locked_subscription_run``).
 
-It fails closed: another way to pay in the environment, an API key as the sign-in, other tools than
-asked for, or a run that does not clearly say it is not on paid overage gives an error and no answer.
+The child gets a fixed list of environment values, so a machine can hold a token and an API key.
+It fails closed: a sign-in that was not chosen, other tools than asked for, or a run that does not clearly say it is not on paid overage gives an error and no answer.
 
 Overage is DETECTED, not prevented. Its report has no fixed place: once it came after the answer,
 twice after the first tool call. A run gives one report, so a run that went on after "false" is not
@@ -24,7 +24,7 @@ from ai_workflow_engine.models import CapabilityResult
 
 from .allowance import AllowanceError, keep_claude_event, refuse_if_used_up
 from .assembly import claude_builtin_tools
-from .models import REFUSED_ENVIRONMENT, CliAgentRequest, CliToolUse
+from .models import CliAgentRequest, CliToolUse
 from .usage import (
     ClaudeQuotaDiagnostic,
     ParsedCliOutput,
@@ -34,8 +34,8 @@ from .usage import (
     _stringify_text,
 )
 
-# The token comes from `claude setup-token`: a subscription sign-in for containers.
-CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR", "CLAUDE_CODE_OAUTH_TOKEN")
+CHILD_ENVIRONMENT = ("HOME", "USER", "LOGNAME", "PATH", "LANG", "TMPDIR")
+TOKEN_NAME = "CLAUDE_CODE_OAUTH_TOKEN"  # from `claude setup-token`: a subscription sign-in for containers
 API_KEY_NAME = "ANTHROPIC_API_KEY"
 # After an overage report the result, with its usage, normally follows at once. A run that goes
 # on working instead is stopped.
@@ -44,22 +44,15 @@ MAX_EVENT_BYTES = 4 * 1024 * 1024
 
 
 class SubscriptionRunRefused(RuntimeError):
-    """The run did not start: it might not be paid the way the caller chose."""
+    """The run did not start: the way to pay that the caller chose is missing."""
 
 
 def locked_child_environment(*, paid_api_key: bool = False) -> dict[str, str]:
-    """The child's whole environment. Refuses when the parent's names another way to pay."""
+    """The child's whole environment: the token or the key, whichever this run chose."""
 
-    names = CHILD_ENVIRONMENT
-    if paid_api_key:
-        if not os.environ.get(API_KEY_NAME):
-            raise SubscriptionRunRefused(f"locked paid run refused: {API_KEY_NAME} is not set")
-        names = (*(name for name in names if name != "CLAUDE_CODE_OAUTH_TOKEN"), API_KEY_NAME)
-    found = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name) and name not in names]
-    if found:
-        raise SubscriptionRunRefused(
-            f"locked subscription run refused: {', '.join(found)} is set, so the call might be paid another way"
-        )
+    if paid_api_key and not os.environ.get(API_KEY_NAME):
+        raise SubscriptionRunRefused(f"locked paid run refused: {API_KEY_NAME} is not set")
+    names = (*CHILD_ENVIRONMENT, API_KEY_NAME if paid_api_key else TOKEN_NAME)
     return {name: os.environ[name] for name in names if os.environ.get(name)}
 
 
@@ -230,7 +223,6 @@ class LockedClaudeStream(_BoundedJsonLineAccumulator):
 __all__ = [
     "CHILD_ENVIRONMENT",
     "LockedClaudeStream",
-    "REFUSED_ENVIRONMENT",
     "SubscriptionRunRefused",
     "locked_child_environment",
 ]

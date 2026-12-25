@@ -1627,14 +1627,20 @@ async def test_an_unread_allowance_refuses_and_is_asked_again(
     assert len(allowance_cli.calls) == 2
 
 
-async def test_a_missing_command_or_a_paid_key_is_an_unknown_allowance(allowance_cli, claude_allowance, monkeypatch):
+async def test_a_missing_command_is_an_unknown_allowance():
     missing = codex_exec.model_copy(update={"base_argv": ["/no/such/codex", "exec"]})
     with pytest.raises(AllowanceUnknown):
         await check_subscription_allowance(missing)
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "secret-value")
-    with pytest.raises(AllowanceUnknown, match="ANTHROPIC_API_KEY") as refused:
-        await check_subscription_allowance(allowance_cli.flavor(claude_p, *claude_allowance()))
-    assert "secret-value" not in str(refused.value) and allowance_cli.calls == []
+
+
+async def test_the_claude_read_stays_on_the_subscription_beside_a_key(allowance_cli, claude_allowance, monkeypatch):
+    from ai_workflow_tools.cli_agents import allowance
+
+    for name in allowance.PAID_ENVIRONMENT:
+        monkeypatch.setenv(name, "x")
+    await check_subscription_allowance(allowance_cli.flavor(claude_p, *claude_allowance()))
+    (call,) = allowance_cli.calls
+    assert call["paid"] == []
 
 
 async def test_a_reading_is_kept_for_its_time_and_dropped_at_a_reset(allowance_cli, codex_allowance, monkeypatch):

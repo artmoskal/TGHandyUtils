@@ -21,7 +21,7 @@ from weakref import WeakKeyDictionary
 
 from .flavors import claude_p, codex_exec
 from .assembly import CLAUDE_ISOLATED_ARGV
-from .models import REFUSED_ENVIRONMENT, CliFlavor
+from .models import CliFlavor
 
 DEFAULT_FLOOR = 0.02
 DEFAULT_MAX_AGE_S = 1800.0
@@ -220,14 +220,19 @@ async def _answer(flavor: CliFlavor, process: asyncio.subprocess.Process, number
     raise AllowanceUnknown(flavor.name, "Codex ended without giving the allowance")
 
 
+# Other ways to pay for Claude than the subscription: the read must not see them.
+PAID_ENVIRONMENT = (
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+)
+
+
 async def _read_claude(flavor: CliFlavor, model: str | None) -> AllowanceReading:
-    paid = [name for name in REFUSED_ENVIRONMENT if os.environ.get(name)]
-    if paid:
-        raise AllowanceUnknown(flavor.name, f"{', '.join(paid)} is set, so the check itself might be paid")
+    env = {name: value for name, value in os.environ.items() if name not in PAID_ENVIRONMENT}
     argv = [*flavor.base_argv, "--model", model or "haiku", "--tools", "", *CLAUDE_ISOLATED_ARGV]
     started = False
     with tempfile.TemporaryDirectory(prefix="ai-workflow-allowance-") as folder:
-        async with _child(argv, cwd=folder) as process:
+        async with _child(argv, cwd=folder, env=env) as process:
             process.stdin.write(b"Reply ok")
             await process.stdin.drain()
             process.stdin.close()
@@ -300,11 +305,13 @@ async def _messages(process: asyncio.subprocess.Process) -> AsyncIterator[dict[s
 
 
 @asynccontextmanager
-async def _child(argv: list[str], cwd: str | None = None) -> AsyncIterator[asyncio.subprocess.Process]:
-    """The command with the inherited environment (its sign-in may be there), always reaped."""
+async def _child(
+    argv: list[str], cwd: str | None = None, env: dict[str, str] | None = None
+) -> AsyncIterator[asyncio.subprocess.Process]:
+    """The command, always reaped. Without ``env`` it inherits ours: its sign-in may be there."""
 
     process = await asyncio.create_subprocess_exec(
-        *argv, cwd=cwd, limit=MAX_LINE_BYTES, start_new_session=True,
+        *argv, cwd=cwd, env=env, limit=MAX_LINE_BYTES, start_new_session=True,
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
     )
     try:

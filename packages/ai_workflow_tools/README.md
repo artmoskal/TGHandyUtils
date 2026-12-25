@@ -188,18 +188,18 @@ result = await claude(context, CliAgentRequest(
 
 - To pay with an API key instead, add `paid_api_key=True, cli_max_budget_usd=0.50` and set
   `ANTHROPIC_API_KEY`. Everything else stays locked. The rules about overage and allowance do not
-  apply, `CLAUDE_CODE_OAUTH_TOKEN` is not passed on, and the run is stopped unless Claude reports that
-  key. Its cost is booked as metered spend. At the dollar limit it fails with the diagnostic category
+  apply, and the run is stopped unless Claude reports that key. Its cost is booked as metered spend. At the dollar limit it fails with the diagnostic category
   `budget`; the limit is checked after the model has worked, so the cost can end above it. Nothing
   switches to the paid way by itself.
-- Without `paid_api_key` it does not start when the environment names another way to pay
-  (`ANTHROPIC_API_KEY` and similar).
+- One machine can hold both the token and the key: the run gets only the one it chose, and never
+  `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL` or a cloud switch.
 - It uses the machine's Claude sign-in, or `CLAUDE_CODE_OAUTH_TOKEN` when that is set (containers).
   Without a sign-in, or with one that Claude refuses, it fails with
   `metadata["provider_error_diagnostic"]["category"] == "authentication"`. Seen on 2.1.358 with no
   sign-in and with a made-up token; no real token was tried.
 - It is stopped at the start when Claude reports an API key as the sign-in, also a stored console
-  login. That counts even if the token is set too: use a home folder without the console login.
+  login. That counts even if the token is set too, because the report then does not show which one
+  pays: use a home folder without the console login.
 - With `allowance_floor` the run makes no extra call. It reads its own allowance event by the rules of
   "Allowance check" below and fails when too little is left, even if the answer was already there. The
   reading is kept, so the next run within 30 minutes is refused before it starts.
@@ -283,8 +283,10 @@ they use whatever sign-in that command line finds. The package adds none of its 
   the Mac mini host said so over ssh while `/Users/ocl/.claude/.credentials.json` existed.
 - Share one sign-in folder between containers, or use the token. Do not copy the credentials
   file: the copies may invalidate each other when the sign-in renews (not reproduced by us).
-- On the subscription, keep `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_BASE_URL` out
-  of the service environment, or the same command becomes paid use: the key wins over a sign-in. An API-key sign-in of Codex is metered too,
+- An ordinary run (`ConsoleLLMClient`, `CliAgentRequest` without the lock) inherits the environment.
+  With `ANTHROPIC_API_KEY` set the command line uses that key and the run is paid, even with
+  `subscription_mode=True` and `allowance_floor`, which only label it and read the subscription.
+  Use a locked run there, or keep the key out of that service. An API-key sign-in of Codex is metered too,
   and the command line does not report which one it used.
 - `locked_subscription_run` accepts an interactive claude.ai sign-in, the token, or with
   `paid_api_key=True` the API key. It refuses Codex.

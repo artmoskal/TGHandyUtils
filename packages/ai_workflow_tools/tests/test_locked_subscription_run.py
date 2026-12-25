@@ -119,7 +119,7 @@ class _Fake:
 
 @pytest.fixture
 def claude(tmp_path, monkeypatch):
-    for name in (*subscription.REFUSED_ENVIRONMENT, "CLAUDE_CODE_OAUTH_TOKEN"):
+    for name in ("ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(allowance, "_KEPT", {})
     folder = tmp_path / "fake"
@@ -184,13 +184,22 @@ async def test_the_child_gets_only_the_listed_environment_and_the_isolating_flag
     assert claude.seen["files"] == []
 
 
-@pytest.mark.parametrize("name", ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-                                  "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"])
-async def test_another_way_to_pay_in_the_environment_refuses_the_run(claude, capability_context, monkeypatch, name):
-    monkeypatch.setenv(name, "secret-value")
-    done = await claude.run(capability_context)
-    assert done.status == "failed" and name in done.error and "secret-value" not in done.error
-    assert not claude.started and claude.summary.events == []
+OTHER_PAY = ("ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+             "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+
+@pytest.mark.parametrize("paid", [False, True])
+async def test_with_token_and_key_on_one_machine_each_run_gets_the_one_it_chose(
+    claude, capability_context, monkeypatch, paid
+):
+    for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", *OTHER_PAY):
+        monkeypatch.setenv(name, "x")
+    claude.plan([_init(key="ANTHROPIC_API_KEY" if paid else "none"), *GOOD[1:]])
+    done = await claude.run(capability_context, **(PAID if paid else {}))
+    assert done.status == "accepted", done.error
+    given = {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", *OTHER_PAY} & set(claude.seen["env"])
+    assert given == {"ANTHROPIC_API_KEY" if paid else "CLAUDE_CODE_OAUTH_TOKEN"}
+    assert [e.cost_class for e in claude.summary.events] == ["metered" if paid else "subscription_notional"]
 
 
 @pytest.mark.parametrize("change", [
@@ -415,13 +424,11 @@ PAID = {"paid_api_key": True, "cli_max_budget_usd": 0.5}
 
 async def test_a_paid_run_uses_the_key_and_is_booked_as_spend(claude, capability_context, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
-    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "token-value")
     claude.plan([_init(key="ANTHROPIC_API_KEY"), _tool("StructuredOutput", {"price": 5}), _result()])
     done = await claude.run(capability_context, **PAID)
     assert done.status == "accepted", done.error
     assert done.output.parsed == {"price": 5}
     assert claude.seen["env"]["ANTHROPIC_API_KEY"] == "key-value"
-    assert "CLAUDE_CODE_OAUTH_TOKEN" not in claude.seen["env"]
     argv = claude.seen["argv"]
     assert argv[argv.index("--max-budget-usd") + 1] == "0.5" and "key-value" not in repr(argv)
     (event,) = claude.summary.events
@@ -437,14 +444,10 @@ async def test_a_paid_run_on_another_sign_in_is_stopped(claude, capability_conte
     assert not (claude.folder / "ended").exists()
 
 
-@pytest.mark.parametrize("name", [None, *(n for n in subscription.REFUSED_ENVIRONMENT if n != "ANTHROPIC_API_KEY")])
-async def test_a_paid_run_needs_its_key_and_no_other_way_to_pay(claude, capability_context, monkeypatch, name):
-    if name:
-        monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
-        monkeypatch.setenv(name, "x")
+async def test_a_paid_run_without_its_key_does_not_start(claude, capability_context):
     done = await claude.run(capability_context, **PAID)
-    assert done.status == "failed" and (name or "ANTHROPIC_API_KEY is not set") in done.error
-    assert done.metadata["pre_spawn_denial"] and not claude.started and "key-value" not in done.error
+    assert done.status == "failed" and "ANTHROPIC_API_KEY is not set" in done.error
+    assert done.metadata["pre_spawn_denial"] and not claude.started
 
 
 async def test_a_run_that_reached_its_dollar_limit_says_so_and_keeps_the_cost(claude, capability_context, monkeypatch):
@@ -459,12 +462,10 @@ async def test_a_run_that_reached_its_dollar_limit_says_so_and_keeps_the_cost(cl
 
 
 async def test_a_refused_subscription_run_does_not_become_a_paid_one(claude, capability_context, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
     claude.plan(_refused_sign_in("Not logged in"), exit=1)
     assert (await claude.run(capability_context)).status == "failed"
-    assert (claude.folder / "calls").read_text() == "x"
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "key-value")
-    refused = await claude.run(capability_context)
-    assert refused.metadata["pre_spawn_denial"] and (claude.folder / "calls").read_text() == "x"
+    assert (claude.folder / "calls").read_text() == "x" and "ANTHROPIC_API_KEY" not in claude.seen["env"]
 
 
 @pytest.mark.parametrize("fields, word", [
