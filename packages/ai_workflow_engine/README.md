@@ -5,14 +5,24 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.10` is the release candidate.**
-> `engine-v0.15.8` remains the current release; do not re-pin until it is cut and its immutable
+> **`engine-v0.15.11` is the release candidate.**
+> `engine-v0.15.10` remains the current release; do not re-pin until it is cut and its immutable
 > release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.11 release delta.** Only the tools package changes behaviour. Engine `0.15.11`, tools `0.7.31`,
+> and viewer `0.4.31` provide unique artifact identities; engine and viewer differ from 0.15.10 only in
+> their version.
+>
+> - **New and off by default: a locked Claude run paid with an API key.** `paid_api_key=True` beside
+>   `locked_subscription_run=True` needs `ANTHROPIC_API_KEY` and `cli_max_budget_usd`, and is booked as
+>   metered spend. Nothing switches to it by itself. See
+>   [its guide](../ai_workflow_tools/README.md#locked-subscription-run).
+> - A locked run that reaches `cli_max_budget_usd` fails with the diagnostic category `budget`.
 >
 > **v0.15.10 release delta.** `engine-v0.15.9` was tagged and never published (one timing-sensitive test
 > failed); never pin it. Only the tools package changes behaviour. Engine `0.15.10`, tools `0.7.30`,
@@ -319,8 +329,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Candidate matrix: engine `0.15.10`, tools `0.7.30`, viewer `0.4.30`; the companions change behaviour
-> too (see the 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.11`, tools `0.7.31`, viewer `0.4.31`; the companions change behaviour
+> too (see the 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
