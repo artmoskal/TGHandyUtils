@@ -24,6 +24,13 @@ from pathlib import Path
 PNG_BYTES = b"\x89PNG\r\n\x1a\nfake-png\n"
 
 
+def _publish_pid(target: str, pid: int) -> None:
+    """In one step: the test reads the file as soon as it exists."""
+    draft = Path(f"{target}.draft")
+    draft.write_text(str(pid), encoding="utf-8")
+    os.replace(draft, target)
+
+
 def main() -> int:
     argv = sys.argv
     mode = os.environ.get("FAKE_CLI_MODE", "envelope")
@@ -42,10 +49,10 @@ def main() -> int:
         )
         descendant_file = os.environ.get("FAKE_CLI_DESCENDANT_FILE")
         if descendant_file:
-            Path(descendant_file).write_text(str(child.pid), encoding="utf-8")
+            _publish_pid(descendant_file, child.pid)
         ready = os.environ.get("FAKE_CLI_READY_FILE")
         if ready:
-            Path(ready).write_text(str(os.getpid()), encoding="utf-8")
+            _publish_pid(ready, os.getpid())
         _record_invocation(argv, "")
         time.sleep(float(os.environ.get("FAKE_CLI_SLEEP_S", "60")))
         return 0
@@ -55,7 +62,7 @@ def main() -> int:
         # would deadlock instead of honouring its execution window. Never read stdin here.
         ready = os.environ.get("FAKE_CLI_READY_FILE")
         if ready:
-            Path(ready).write_text(str(os.getpid()), encoding="utf-8")
+            _publish_pid(ready, os.getpid())
         _record_invocation(argv, "")
         time.sleep(float(os.environ.get("FAKE_CLI_SLEEP_S", "30")))
         return 0
@@ -104,7 +111,7 @@ def main() -> int:
         sys.stdout.flush()
         ready_file = os.environ.get("FAKE_CLI_READY_FILE")
         if ready_file:
-            Path(ready_file).write_text(str(os.getpid()), encoding="utf-8")
+            _publish_pid(ready_file, os.getpid())
         if mode == "usage_then_sleep":
             time.sleep(float(os.environ.get("FAKE_CLI_SLEEP_S", "30")))
             return 0

@@ -1663,6 +1663,14 @@ async def test_codex_caller_cancellation_mid_stdin_drain_reaps_and_reraises(
     # start_new_session, so the child is its own group leader and the grandchild joins that group;
     # a group id outlives its leader while any member is alive. Probing the group is therefore the
     # assertion that distinguishes real tree cleanup from killing only the direct child.
+    # A killed grandchild stays listed until the container's first process collects it, up to about
+    # 20 ms later. One that was not killed sleeps for 600 seconds, so this wait cannot hide it.
+    for _ in range(500):
+        try:
+            os.killpg(pid, 0)
+        except ProcessLookupError:
+            break
+        await asyncio.sleep(0.01)
     with pytest.raises(ProcessLookupError):
         os.killpg(pid, 0)
     with pytest.raises(ProcessLookupError):

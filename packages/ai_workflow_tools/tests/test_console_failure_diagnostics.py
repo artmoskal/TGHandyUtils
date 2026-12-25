@@ -37,7 +37,8 @@ def _claude_result_client(
         "sys.stdin.read()\n"
         f"sys.stdout.write({json.dumps(envelope)!r})\n"
         "sys.stdout.flush()\n"
-        + (f"Path({str(tmp_path / 'ready')!r}).write_text(str(os.getpid()))\n"
+        + (f"Path({str(tmp_path / 'draft')!r}).write_text(str(os.getpid()))\n"
+           f"os.replace({str(tmp_path / 'draft')!r}, {str(tmp_path / 'ready')!r})\n"
            "time.sleep(20)\n" if hold else "")
         + f"raise SystemExit({returncode})\n",
         encoding="utf-8",
