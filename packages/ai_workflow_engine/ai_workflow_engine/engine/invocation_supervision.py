@@ -201,24 +201,13 @@ async def _run_bounded(
         return inner.result()
     inner.cancel()
     try:
-        if cancellation_grace_s == 0:
-            await asyncio.sleep(0)
-            if not inner.done():
-                raise asyncio.TimeoutError
-            await inner
-        else:
-            await asyncio.wait_for(asyncio.shield(inner), timeout=cancellation_grace_s)
+        await asyncio.wait({inner}, timeout=cancellation_grace_s)
     except asyncio.CancelledError:
-        if asyncio.current_task() is not None and asyncio.current_task().cancelling():
-            inner.cancel()
-            _detach_cancelled_inner(inner)
-            raise
-        raise ExecutionTimeout(
-            f"capability '{name}' exceeded its {work_timeout_s:g}s execution window "
-            "(work deadline)",
-            window=window,
-        )
-    except asyncio.TimeoutError:
+        inner.cancel()
+        _detach_cancelled_inner(inner)
+        raise
+    # The grace is how long we wait. What the task did by now decides, on every Python version.
+    if not inner.done():
         inner.cancel()
         _detach_cancelled_inner(inner)
         raise CancellationContainmentError(
@@ -226,19 +215,19 @@ async def _run_bounded(
             f"{cancellation_grace_s:g}s of its work window",
             window=window,
         )
-    except Exception:
+    error = None if inner.cancelled() else inner.exception()
+    if inner.cancelled() or error is not None:
         raise ExecutionTimeout(
             f"capability '{name}' exceeded its {work_timeout_s:g}s execution window "
             "(work deadline)",
             window=window,
-        )
-    else:
-        # cancelled but returned a value anyway → suppression → containment FAILURE.
-        raise CancellationContainmentError(
-            f"capability '{name}' suppressed cancellation at its execution window and "
-            f"returned anyway",
-            window=window,
-        )
+        ) from error
+    # cancelled but returned a value anyway → suppression → containment FAILURE.
+    raise CancellationContainmentError(
+        f"capability '{name}' suppressed cancellation at its execution window and "
+        f"returned anyway",
+        window=window,
+    )
 
 
 # v0.11.18: descendant settlement truth across NESTED cancellation.

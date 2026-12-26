@@ -1439,6 +1439,48 @@ async def test_graph_failsafe_stops_a_hang_outside_a_capability_boundary():
     assert event.metadata["graph_failsafe"] == result["graph_failsafe"]
 
 
+@pytest.mark.parametrize("level", ["capability", "graph"])
+@pytest.mark.parametrize("after_cancel, stopped", [
+    ("ends at once", True), ("ends late", True), ("fails late", True),
+    ("returns at once", False), ("returns late", False), ("still running", False)])
+async def test_what_the_task_did_decides_whether_it_stopped(level, after_cancel, stopped):
+    """Not how long it took: since Python 3.12 ``wait_for`` reports a timeout also for a task that has ended."""
+
+    import asyncio as _a
+    import time as _t
+
+    from ai_workflow_engine.engine import invocation_supervision as supervision
+    from ai_workflow_engine.engine import runner
+
+    grace = 0.02
+    cancelled = _a.Event()
+
+    async def work():
+        try:
+            await _a.sleep(30)
+        except _a.CancelledError:
+            cancelled.set()
+            if after_cancel == "still running":
+                await _a.sleep(30)
+            if "late" in after_cancel:
+                _t.sleep(grace * 2)  # blocks the loop, so the grace is over before anyone can look
+            if "returns" in after_cancel:
+                return {"status": "completed"}
+            if "fails" in after_cancel:
+                raise RuntimeError("cleanup failed")
+            raise
+
+    if level == "capability":
+        expected = supervision.ExecutionTimeout if stopped else supervision.CancellationContainmentError
+        with pytest.raises(expected):
+            await supervision._run_bounded("work", work(), 0.01, grace, None)
+    else:
+        with pytest.raises(runner._GraphFailsafeExpired) as expired:
+            await runner._invoke_graph_with_failsafe(work(), runner.GraphFailsafeWindow(0.01, grace))
+        assert expired.value.containment_failed is not stopped
+    assert cancelled.is_set()
+
+
 async def test_exhausted_graph_failsafe_never_starts_graph_code():
     from ai_workflow_engine.engine.runner import (
         GraphFailsafeWindow,

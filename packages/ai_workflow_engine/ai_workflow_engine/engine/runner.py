@@ -186,41 +186,27 @@ async def _invoke_graph_task(
 
     task.cancel()
     try:
-        if window.cancellation_grace_s == 0:
-            await asyncio.sleep(0)
-            if not task.done():
-                raise asyncio.TimeoutError
-            await task
-        else:
-            await asyncio.wait_for(
-                asyncio.shield(task), timeout=window.cancellation_grace_s
-            )
+        await asyncio.wait({task}, timeout=window.cancellation_grace_s)
     except asyncio.CancelledError:
-        if asyncio.current_task() is not None and asyncio.current_task().cancelling():
-            task.cancel()
-            note_unsettled_descendant(task)
-            task.add_done_callback(_consume_background_task)
-            raise
-        # The graph acknowledged the stop, but a nested capability may have detached work that
-        # never settled — that is containment failure, not a clean bounded stop.
-        raise _GraphFailsafeExpired(
-            window, containment_failed=descendants_unsettled()
-        ) from None
-    except asyncio.TimeoutError:
         task.cancel()
         note_unsettled_descendant(task)
         task.add_done_callback(_consume_background_task)
-        raise _GraphFailsafeExpired(window, containment_failed=True) from None
-    except BaseException:
-        # Work expired first. An exception while acknowledging cancellation is cleanup
-        # evidence, not permission to relabel the timeout as an unrelated graph failure.
-        raise _GraphFailsafeExpired(
-            window, containment_failed=descendants_unsettled()
-        ) from None
-    else:
+        raise
+    # The grace is how long we wait. What the graph did by now decides, on every Python version.
+    if not task.done():
+        task.cancel()
+        note_unsettled_descendant(task)
+        task.add_done_callback(_consume_background_task)
+        raise _GraphFailsafeExpired(window, containment_failed=True)
+    if not task.cancelled() and task.exception() is None:
         # Returning after cancellation means the graph swallowed the stop request. The work
         # cannot be trusted as a successful completion, even if it happened inside grace.
-        raise _GraphFailsafeExpired(window, containment_failed=True) from None
+        raise _GraphFailsafeExpired(window, containment_failed=True)
+    # Work expired first. An exception while acknowledging cancellation is cleanup evidence, not
+    # permission to relabel the timeout as an unrelated graph failure. The graph acknowledged the
+    # stop, but a nested capability may have detached work that never settled — that is
+    # containment failure, not a clean bounded stop.
+    raise _GraphFailsafeExpired(window, containment_failed=descendants_unsettled())
 
 
 class WorkflowRunner:
