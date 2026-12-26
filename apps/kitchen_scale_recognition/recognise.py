@@ -44,7 +44,7 @@ class Meta(BaseModel):
 
 
 class Part(BaseModel):
-    name: str = Field(description="short food name; empty when seen but not recognised")
+    name: str = Field(description="short name; empty when seen but not recognised")
     share: float = Field(ge=0, le=100, description="percent of the newest addition's weight")
     sure: bool
 
