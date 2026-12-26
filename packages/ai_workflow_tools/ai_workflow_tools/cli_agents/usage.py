@@ -48,6 +48,23 @@ _CODEX_CATEGORY_EVIDENCE = {
     ),
     "policy": ("policy violation", "content policy", "content filter"),
 }
+# Fixed values of ``error.code``, ``error.type`` and ``status``, from OpenAI's error page and Codex 0.180.0
+# (codex-api/src/api_bridge.rs). Left out on purpose: ``invalid_prompt`` can mean a policy block or a bad input.
+_CODEX_ERROR_CODES = {
+    "invalid_api_key": "authentication",
+    "model_not_found": "model_access",
+    **dict.fromkeys(
+        (
+            "rate_limit_exceeded", "rate_limit_error", "slow_down", "server_is_overloaded",
+            "usage_limit_reached", "insufficient_quota", "credit_balance_exhausted", "spend_limit_reached",
+            "organization_usage_limit_exceeded", "organization_spend_limit_exceeded",
+            "project_spend_limit_exceeded", "api_key_spend_limit_exceeded",
+        ),
+        "quota_capacity_rate_limit",
+    ),
+    **dict.fromkeys(("cyber_policy", "bio_policy", "misalignment_policy_violation"), "policy"),
+}
+_CODEX_ERROR_STATUSES = {401: "authentication", 429: "quota_capacity_rate_limit"}
 
 
 _CLAUDE_QUOTA_MESSAGES = {
@@ -698,6 +715,23 @@ def _bounded_usage_diagnostic(provider: str, raw_usage: Any) -> str:
     return f"{provider} usage counters: {rendered}"[:500]
 
 
+def _codex_json_error_category(message: str) -> str | None:
+    """The category when the whole message is the provider's JSON error, else None. Never reads its prose."""
+
+    try:
+        body = json.loads(message)
+    except (ValueError, RecursionError):
+        return None
+    error = body.get("error") if isinstance(body, dict) and body.get("type", "error") == "error" else None
+    if not isinstance(error, dict):
+        return None
+    for value in (error.get("code"), error.get("type")):
+        if isinstance(value, str) and value in _CODEX_ERROR_CODES:
+            return _CODEX_ERROR_CODES[value]
+    status = body.get("status")
+    return _CODEX_ERROR_STATUSES.get(status, "unknown") if type(status) is int else "unknown"
+
+
 def _codex_failure_diagnostic(event: dict[str, Any]) -> CodexProtocolState:
     raw_subtype = event.get("type")
     subtype = "error" if raw_subtype == "error" else "turn.failed"
@@ -711,6 +745,9 @@ def _codex_failure_diagnostic(event: dict[str, Any]) -> CodexProtocolState:
         return CodexProtocolState(subtype=subtype, category="malformed")
     if raw_size > _CODEX_FAILURE_MESSAGE_MAX_BYTES:
         return CodexProtocolState(subtype=subtype, category="oversized")
+    category = _codex_json_error_category(raw_message)
+    if category is not None:
+        return CodexProtocolState(subtype=subtype, category=category)
     # Refuse to classify any JSON-shaped tail: it may be a quoted request body.
     normalized = " ".join(raw_message.casefold().split()).split("{", 1)[0]
     category = "unknown"

@@ -114,9 +114,33 @@ def test_codex_turn_failed_is_terminal_and_classified():
     assert diagnostic.category == "model_access"
 
 
+def _json_error(status=400, kind="invalid_request_error", code=None, text="TOP SECRET", **top):
+    return json.dumps({"type": "error", "status": status, **top,
+                       "error": {"type": kind, "code": code, "message": text}})
+
+
 @pytest.mark.parametrize(
     ("message", "category"),
     [
+        (_json_error(code="model_not_found"), "model_access"),
+        ("\n" + json.dumps(json.loads(_json_error(code="model_not_found")), indent=2) + "\n", "model_access"),
+        (json.dumps({"error": {"code": "model_not_found", "message": "TOP SECRET"}}), "model_access"),
+        (_json_error(401, code="invalid_api_key"), "authentication"),
+        (_json_error(401, kind="made_up_error"), "authentication"),
+        (_json_error(429, kind="usage_limit_reached"), "quota_capacity_rate_limit"),
+        (_json_error(429, kind="made_up_error"), "quota_capacity_rate_limit"),
+        (_json_error(503, kind="service_unavailable_error", code="server_is_overloaded"),
+         "quota_capacity_rate_limit"),
+        (_json_error(code="cyber_policy"), "policy"),
+        # its words are never read, and an unclear or odd value stays unknown
+        (_json_error(text="model not found, rate limit, unauthorized TOP SECRET"), "unknown"),
+        (_json_error(code="invalid_prompt"), "unknown"),
+        (_json_error(status="429", code=["model_not_found"], kind={"a": 1}), "unknown"),
+        # not the provider's error object, or not the whole message
+        (_json_error(429, code="model_not_found", type="response.create"), "unknown"),
+        ('{"error": "model_not_found TOP SECRET"}', "unknown"),
+        ("request failed: " + _json_error(429, code="model_not_found"), "unknown"),
+        ("rate limit: " + _json_error(code="model_not_found"), "quota_capacity_rate_limit"),
         ("authentication failed TOP SECRET", "authentication"),
         ("model not found TOP SECRET", "model_access"),
         ("rate limit exceeded TOP SECRET", "quota_capacity_rate_limit"),
