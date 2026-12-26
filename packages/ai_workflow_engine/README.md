@@ -5,13 +5,29 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.13` is the current release** (25 December 2026, with tools `0.7.33` and viewer `0.4.33`).
-> Verify its immutable release directory with `verify-bundle` before you re-pin.
+> **`engine-v0.15.14` is the release candidate.**
+> `engine-v0.15.13` remains the current release; do not re-pin until it is cut and its immutable
+> release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.14 release delta.** Three fixes, in the engine and in tools. Engine `0.15.14`, tools `0.7.34`, and
+> viewer `0.4.34` provide unique artifact identities; the viewer differs from 0.15.13 only in its version.
+>
+> - **On Python 3.12 and later some results change from `failed` to `partial`.** When a capability or a child
+>   workflow runs into its time limit, the engine cancels it and waits a short grace. Work that had stopped
+>   could still be reported as not stopped, mostly on a loaded machine. Now what the work did decides: ended
+>   by the cancellation or by an error is a clean stop, a returned value or work still running is a
+>   containment failure as before. A whole run that hits its limit still says `failed`, but now has
+>   `containment_failed: false` in this case, which time recovery needs. Python 3.11 does not change.
+> - **A Codex error that is JSON as a whole gets its real category instead of `unknown`,** from its fixed
+>   fields only: for example `model_access` for `model_not_found`. For a quota or rate limit the
+>   `failure_kind` of `ConsoleCliError` therefore changes from `provider` to `cap`.
+> - On macOS, stopping a command that had just ended could fail with `PermissionError`. It no longer does; a
+>   living process that may not be stopped still raises, now in the allowance check too.
 >
 > **v0.15.13 release delta.** One fix in the tools package. Engine `0.15.13`, tools `0.7.33`, and viewer
 > `0.4.33` provide unique artifact identities; engine and viewer differ from 0.15.12 only in their version.
@@ -370,8 +386,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Current matrix: engine `0.15.13`, tools `0.7.33`, viewer `0.4.33`; the companions change behaviour
-> too (see the 0.15.13, 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.14`, tools `0.7.34`, viewer `0.4.34`; the companions change behaviour
+> too (see the 0.15.14, 0.15.13, 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh

@@ -960,11 +960,12 @@ def test_tools_wheel_identity_advanced_for_changed_code():
         publication, so the next fix-forward advances it to 0.7.30. engine-v0.15.10 shipped;
         the paid locked run advances it to 0.7.31. engine-v0.15.11 shipped; Claude's token
         counts per model advance it to 0.7.32. engine-v0.15.12 shipped; the allowance check
-        that refused on another model's limit advances it to 0.7.33."""
+        that refused on another model's limit advances it to 0.7.33. engine-v0.15.13 shipped;
+        the category of a Codex error sent as JSON advances it to 0.7.34."""
 
     import ai_workflow_tools
 
-    assert ai_workflow_tools.__version__ == "0.7.33", (
+    assert ai_workflow_tools.__version__ == "0.7.34", (
         "tools code changed since the last released wheel identity; the version must "
         f"advance (found {ai_workflow_tools.__version__})"
     )
