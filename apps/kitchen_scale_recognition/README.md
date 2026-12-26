@@ -1,6 +1,6 @@
 # Kitchen scale recognition
 
-One small HTTP service. It takes a photo of the food on a kitchen scale and names what the newest addition brought in, with rough shares.
+One small HTTP service. It takes a photo of what is on a kitchen scale, usually food but any object is named, and names what the newest addition brought in, with rough shares.
 It asks Claude Code under a subscription, through this repository's engine. It never uses a paid API key.
 
 ## Request and answer
