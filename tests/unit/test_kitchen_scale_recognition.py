@@ -540,6 +540,22 @@ async def test_a_serving_is_no_unit(scale):
         assert said["serving"] == said["label"]["serving"] == one and said["units"] == {"count": 2, **amount(500, "ml")}
 
 
+async def test_the_serving_is_always_said_with_ok(scale):
+    for answer, whole, part in ((seen(barcode_digits="96385074"), {"serving": None}, None),
+                                (seen(label=label()), {"serving": None}, {"serving": None}),
+                                (seen(label=label(readable=False)), {"serving": None}, {}),
+                                (seen(), {}, None)):
+        scale.plan(answer)
+        _, said = await scale.post("/photo")
+        assert {key: said[key] for key in said if key == "serving"} == whole and (said["state"] == "ok") == bool(whole)
+        table = said.get("label")
+        assert (table and {key: table[key] for key in table if key == "serving"}) == part
+    for answer, expected in ((label(), {"serving": None}), (label(readable=False), {})):
+        scale.plan(answer)
+        _, said = await scale.post("/label")
+        assert {key: said[key] for key in said if key == "serving"} == expected
+
+
 async def test_a_food_without_a_pack_has_a_portion(scale):
     scale.plan(seen(food=named("Banana"), packed=False, portion_grams=118.4))
     assert await scale.post("/photo") == (200, {

@@ -52,7 +52,7 @@ Multipart form with a `photo` as above.
 
 - `values` holds what is printed of `energy_kcal`, `energy_kj`, `fat`, `saturated_fat`, `carbohydrates`, `sugars`, `fiber`, `proteins`, `salt` and `sodium`. All are grams except energy; milligrams on the pack are converted. A trace is given as 0, not sure.
 - `"less_than": true` marks a value, also in `other`, that is printed as less than its number: "<0.5 g" is `{"value": 0.5, "sure": true, "less_than": true}`, so anything from 0 to 0.5. `sure` then says only how well the number was read. The key is there only when it is true.
-- `serving` is the serving that the pack or its table counts by, in `g` or `ml`. `count` is how many the pack holds ("about 7" is 7; it can be a fraction such as 2.5), or null when that is not printed. `serving` is null when no g or ml is printed for one. Nothing in it is computed from other numbers.
+- `serving` is the serving that the pack or its table counts by, in `g` or `ml`. `count` is how many the pack holds ("about 7" is 7; it can be a fraction such as 2.5), or null when that is not printed. `serving` is null when no g or ml is printed for one; the key is in every answer with state `ok`. Nothing in it is computed from other numbers.
 - `other` keeps the printed unit. Names are Open Food Facts' keys where our list has one, otherwise plain English.
 - `basis` is `100 g` or `100 ml`. With no column per 100, our code computes the values from the serving size in g or ml, and `derived_from_serving` is true.
 - `as` is empty for the food as sold, which is taken if the pack has both. Otherwise it is the state the table is for, such as `prepared` or `drained`.
