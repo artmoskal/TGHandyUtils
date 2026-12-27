@@ -9,6 +9,7 @@ Rules:
 - Ignore percentages of a daily amount.
 - "serving_size" is the printed size of one serving in g or ml, such as 30 for "2 biscuits (30 g)"; null if no g or ml is printed. "serving_sure" is about this number.
 - Fat, saturated fat, carbohydrates, sugars, fiber, protein, salt and sodium have their own "nutrient" values. Salt and sodium are different: copy the one that is printed. Vitamins, minerals and a few others have one too: thiamin is "vitamin-b1", riboflavin "vitamin-b2", niacin "vitamin-pp", folic acid or folate "vitamin-b9", cobalamin "vitamin-b12". What has none is "other" with its name in plain English.
+- "fiber_included" is about the layout, not the numbers. It is true when the table says "total carbohydrate", or prints fiber as a part of the carbohydrates: "of which fibre", or indented under them like the sugars. It is false when fiber is a line of its own beside carbohydrates, protein and salt, as usual in the EU, and when no fiber is printed.
 - A decimal comma is a decimal point. For "<0.5" copy 0.5, for "trace" copy 0, both with "sure" false.
 - Otherwise "sure" is true when you read that number clearly, digit by digit.
 - "confidence" is about the whole reading.

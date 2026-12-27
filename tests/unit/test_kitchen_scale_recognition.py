@@ -263,7 +263,7 @@ RICE = {"known": True, "per": "g", "energy_kcal": 130, "fat": 0.3, "saturated_fa
 
 def label(rows=BISCUITS, **more):
     return result(json.dumps({"readable": True, "per_100_unit": "g", "serving_size": None, "serving_unit": None,
-                              "serving_sure": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
+                              "serving_sure": False, "fiber_included": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
                               "confidence": "high", **more}))
 
 
@@ -286,7 +286,7 @@ async def test_a_label_as_printed(scale, caplog):
             "energy_kj": 1870, "energy_kcal": 445, "fat": 15, "saturated_fat": 1.5, "carbohydrates": 66, "sugars": 20,
             "fiber": 7, "proteins": 8, "salt": 0.9, "sodium": 0.36}.items()}
     assert said == {"state": "ok", "basis": "100 g", "as": "", "confidence": "high", "derived_from_serving": False,
-                    "name": "Oat biscuits", "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": True},
+                    "fiber_included": False, "name": "Oat biscuits", "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": True},
                                                       {"name": "Lutein", "value": 3, "unit": "mg", "sure": False}]}
     call, = scale.calls()
     assert call["photos"] == [PHOTO.hex()] and "You copy the nutrition table" in call["said"]
@@ -343,6 +343,14 @@ async def test_what_lowers_the_confidence(scale, changed, confidence):
     assert (await scale.post("/label"))[1]["confidence"] == confidence
     scale.plan(label(list(given.values()), confidence="low"))  # our checks never raise it
     assert (await scale.post("/label"))[1]["confidence"] == "low"
+
+
+async def test_carbohydrates_that_include_the_fiber(scale):
+    scale.plan(label(fiber_included=True))
+    _, said = await scale.post("/label")
+    assert said["fiber_included"] is True and said["values"]["carbohydrates"]["value"] == 66  # copied, nothing taken off
+    scale.plan(label([one for one in BISCUITS if one["nutrient"] != "fiber"], fiber_included=True))
+    assert (await scale.post("/label"))[1]["fiber_included"] is False
 
 
 async def test_energy_from_fiber_is_no_contradiction(scale):

@@ -47,6 +47,7 @@ class Label(BaseModel):
     serving_size: float | None = Field(ge=0, description="printed serving size in g or ml, only the number")
     serving_unit: Unit | None
     serving_sure: bool
+    fiber_included: bool = Field(description="whether the printed carbohydrates include the fiber")
     prepared_as: str = Field(description="empty when the copied column is for the food as sold")
     rows: list[Row]
     product: str = Field(description="printed product name, or empty")
@@ -113,7 +114,8 @@ def label_answer(label: Label) -> dict:
         confidence = "low"
     return {"state": "ok", "basis": f"100 {basis}", "as": label.prepared_as.strip()[:MAX_NAME].rstrip(),
             "values": values, "other": other[:MAX_OTHER], "confidence": confidence,
-            "derived_from_serving": derived, "name": label.product.strip()[:MAX_PRODUCT].rstrip()}
+            "derived_from_serving": derived, "fiber_included": label.fiber_included and "fiber" in values,
+            "name": label.product.strip()[:MAX_PRODUCT].rstrip()}
 
 
 def name_answer(named: Named) -> dict:
