@@ -8,6 +8,7 @@ error and every other failure here are assumptions: the real call had none.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -17,8 +18,15 @@ import sys
 from pydantic import ValidationError
 import pytest
 
+from ai_workflow_engine import (
+    ObservationConfig,
+    ObservationReader,
+    WorkflowBuilder,
+    WorkflowEngineBuilder,
+)
 from ai_workflow_engine.budget import WorkflowBudget, WorkflowUsageContext, workflow_usage_scope
 from ai_workflow_engine.models import WorkflowUsageSummary
+from ai_workflow_engine.transport_models import ImageInput
 from ai_workflow_tools.cli_agents import (
     CliAgentCapability,
     CliAgentRequest,
@@ -335,6 +343,101 @@ async def test_the_raw_stream_does_not_reach_the_run_record(claude, capability_c
 def test_a_request_that_would_open_the_lock_is_refused(fields, word):
     with pytest.raises(ValidationError, match=word):
         CliAgentRequest(**{"prompt": "p", "allowed_tools": [], "locked_subscription_run": True, **fields})
+
+
+STARTS = {"image/jpeg": b"\xff\xd8\xff\xe0", "image/png": b"\x89PNG\r\n\x1a\n", "image/webp": b"RIFF\0\0\0\0WEBP",
+          "image/gif": b"GIF89a"}
+
+
+def photo(kind="image/jpeg", size=40, *, raw=None):
+    raw = raw or STARTS[kind] + (b"photo-%d-" % size * size)[:size]
+    return ImageInput(source="base64", media_type=kind, data=base64.b64encode(raw).decode())
+
+
+async def test_photos_go_into_the_question_before_the_text(claude, capability_context):
+    photos = [photo(kind) for kind in STARTS]
+    done = await claude.run(capability_context, images=photos, extra_argv=["--effort", "low"])
+    assert done.status == "accepted", done.error
+    with_photos = claude.seen
+    line, rest = with_photos["stdin"].split("\n")
+    assert rest == "" and json.loads(line) == {"type": "user", "message": {"role": "user", "content": [
+        *({"type": "image", "source": {"type": "base64", "media_type": one.media_type, "data": one.data}} for one in photos),
+        {"type": "text", "text": "What does it cost?"}]}}
+
+    await claude.run(capability_context, extra_argv=["--effort", "low"])
+    without = claude.seen  # the exact command and stdin of a run without photos are asserted above
+    assert without["stdin"] == "What does it cost?"
+    at = with_photos["argv"].index("--input-format")
+    assert with_photos["argv"][at:at + 2] == ["--input-format", "stream-json"]
+    assert with_photos["argv"][:at] + with_photos["argv"][at + 2:] == without["argv"]
+    assert with_photos["files"] == []
+
+
+async def test_twelve_photos_of_two_and_a_half_megabytes_arrive_whole(claude, capability_context):
+    photos = [photo(kind, 2_500_000 + n) for n, kind in enumerate(list(STARTS)[:3] * 4)]
+    done = await claude.run(capability_context, images=photos)
+    assert done.status == "accepted", done.error
+    *sent, _ = json.loads(claude.seen["stdin"])["message"]["content"]
+    assert [part["source"]["data"] for part in sent] == [one.data for one in photos]
+
+
+@pytest.mark.parametrize("images, reason", [
+    ([photo(), ImageInput(source="path", data="/tmp/x.jpg")], "photo 2: .* base64, not as path"),
+    ([photo(), photo(), ImageInput(source="url", data="https://example.com/x.jpg")], "photo 3: .* not as url"),
+    ([ImageInput(source="base64", data="/9j/", media_type="image/heic")], "photo 1: its media type"),
+    ([photo(), ImageInput(source="base64", data="/9j/\nAAAA")], "photo 2: its data is not base64"),
+    ([photo(), photo(raw=STARTS["image/webp"])], "photo 2: it is given as image/jpeg, but its bytes are image/webp"),
+    ([photo(raw=b"<html>")], "photo 1: .* none of the known types"),
+    ([photo()] * 21, "21 photos, at most 20"),
+    ([photo(), photo(size=7_500_001)], "photo 2: 10,000,\\d+ bytes as base64, at most 10,000,000"),
+    ([photo(size=7_000_000)] * 11, "photo 11: with it the photos have .* at most 100,000,000 together"),
+])
+def test_a_photo_that_cannot_be_sent_is_refused_by_its_position(images, reason):
+    with pytest.raises(ValidationError, match=reason) as refused:
+        CliAgentRequest(prompt="p", allowed_tools=[], locked_subscription_run=True, images=images)
+    assert not any(one.data[:20] in str(refused.value) for one in images if len(one.data) > 30)
+
+
+async def test_photos_need_the_locked_run_and_are_checked_again_at_the_start(claude, capability_context, tmp_path):
+    with pytest.raises(ValidationError, match="images"):
+        CliAgentRequest(prompt="p", images=[photo()])
+    request = CliAgentRequest(prompt="p", allowed_tools=[], timeout_s=30, locked_subscription_run=True,
+                              images=[photo()], workspace_dir=str(tmp_path))
+    with pytest.raises(ValueError, match="locked_subscription_run"):
+        build_cli_agent_invocation(codex_exec, request)
+    request.images.append(photo("image/png", raw=b"other"))
+    done = await CliAgentCapability(claude.flavor)(capability_context, request)
+    assert done.status == "failed" and "photo 2" in done.error and not claude.started
+
+
+@pytest.mark.parametrize("size", [40, 5_000])  # short data does not look like base64 to the record's own filter
+async def test_nothing_of_a_photo_reaches_the_record_of_a_run(claude, tmp_path, size, caplog):
+    ask, one = CliAgentCapability(claude.flavor, name="ask"), photo("image/png", size)
+
+    async def judge(context, payload):  # the engine takes no photo as the input of a step, so the step adds it
+        return await ask(context, CliAgentRequest(
+            prompt=payload["question"], allowed_tools=[], json_schema=SCHEMA, timeout_s=30,
+            locked_subscription_run=True, images=[one]))
+
+    engine = (WorkflowEngineBuilder().with_observation(
+        ObservationConfig(enabled=True, bundle_dir=str(tmp_path / "bundles"), capture="full"))
+        .register_capability("judge", judge, kind="agent")
+        .register_workflow(WorkflowBuilder("ad").step("judge").build()).build())
+    with caplog.at_level("DEBUG"):
+        result = await engine.run("ad", {"question": "What does it cost?"})
+    assert result.status == "completed", result
+    record = "".join(path.read_text() for path in (tmp_path / "bundles").rglob("*") if path.is_file())
+    assert "What does it cost?" in record and one.data[:30] not in record + caplog.text + repr(result)
+    bodies = [json.loads(detail.body_bytes) for detail in ObservationReader(result.observation_bundle_path)
+              .iter_detail_bodies(kinds={"rendered_prompt"}, max_body_bytes=10_000)]
+    assert [body["images"] for body in bodies] == [[{"media_type": "image/png", "bytes": len(base64.b64decode(one.data))}]]
+
+
+def test_an_error_about_a_request_quotes_neither_the_prompt_nor_a_photo():
+    image = {**photo().model_dump(), "source": "disk"}
+    with pytest.raises(ValidationError) as refused:
+        CliAgentRequest(prompt="secret question", timeout_s=-1, images=[image])
+    assert "secret question" not in str(refused.value) and image["data"][:20] not in str(refused.value)
 
 
 def test_a_schema_outside_the_locked_run_is_refused():

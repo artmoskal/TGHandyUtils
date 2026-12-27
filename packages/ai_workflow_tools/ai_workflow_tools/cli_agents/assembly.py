@@ -170,6 +170,17 @@ def _locked_tools_argv(allowed_tools: "list[str] | tuple[str, ...]") -> list[str
     return [*argv, "--allowedTools", *allowed_tools] if allowed_tools else argv
 
 
+def _claude_question_line(request: CliAgentRequest) -> str:
+    """The question as one ``--input-format stream-json`` line: the photos, then the text."""
+
+    content: list[dict[str, object]] = [
+        {"type": "image", "source": {"type": "base64", "media_type": image.media_type, "data": image.data}}
+        for image in request.images
+    ]
+    content.append({"type": "text", "text": request.prompt})
+    return json.dumps({"type": "user", "message": {"role": "user", "content": content}}) + "\n"
+
+
 def _build_locked_claude_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
     """The command only. ``CliAgentCapability`` checks the sign-in, the environment and the stream."""
 
@@ -181,7 +192,12 @@ def _build_locked_claude_invocation(flavor: CliFlavor, request: CliAgentRequest)
     ]
     if request.json_schema is not None:
         argv.extend(["--json-schema", json.dumps(request.json_schema)])
-    return CliAgentInvocation(argv=[*argv, *request.extra_argv], stdin_data=request.prompt)
+    if request.images:
+        argv.extend(["--input-format", "stream-json"])
+    return CliAgentInvocation(
+        argv=[*argv, *request.extra_argv],
+        stdin_data=_claude_question_line(request) if request.images else request.prompt,
+    )
 
 
 def _build_claude_p_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:

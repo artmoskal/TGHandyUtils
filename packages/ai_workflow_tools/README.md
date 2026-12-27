@@ -38,7 +38,7 @@ are provider- or CLI-specific:
   it reads no environment variables and has no implicit paid endpoint.
 - `run_openai_compatible_provider_conformance`: reusable text/image/tool/usage/error/cancellation/
   concurrency checks for product adapters and endpoints.
-- `CliAgentRequest`: prompt, workspace, MCP servers, allowed tools, `input_assets`,
+- `CliAgentRequest`: prompt, workspace, MCP servers, allowed tools, `input_assets`, `images`,
   salvage globs, model/reasoning flags, timeout, and subscription-mode cost behavior.
 - `McpServerConfig.env`: zero-trust MCP environment config passed through flavor assembly.
 - `CliAgentResult`: parsed text/JSON, salvaged `EvidenceRef`s, `new_artifact_count`,
@@ -228,6 +228,40 @@ result = await claude(context, CliAgentRequest(
   2.1.358 reported only the weekly one in three real events, and we never saw the other.
 - The run sets `DISABLE_UPDATES=1` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` for Claude. Ordinary
   runs and the allowance check do not: they inherit what the machine sets.
+
+**Photos in the question.** `images` puts photos into the question itself, before the prompt text, so
+Claude sees them with no tools at all. That is the way for photos from strangers: a staged file needs
+the `Read` tool.
+
+```python
+from ai_workflow_engine.transport_models import ImageInput
+
+result = await claude(context, CliAgentRequest(
+    prompt="What does the photo of the ad say about the memory?",
+    images=[ImageInput(source="base64", media_type="image/jpeg", data=base64.b64encode(raw).decode())],
+    allowed_tools=[], json_schema=answer_schema, timeout_s=120, locked_subscription_run=True,
+))
+```
+
+- Only in a locked run of `claude_p`, on the subscription or with `paid_api_key`. Everything else about
+  the run stays as above, and a run without photos is sent exactly as before.
+- Limits, checked before the start: jpeg, png, webp or gif; 20 photos; 10,000,000 bytes per photo as
+  base64 (7.5 MB as a file); 100,000,000 for all of them together. The first and third are
+  [Anthropic's](https://platform.claude.com/docs/en/build-with-claude/vision). 20 is ours, because with
+  more than 20 no side may be over 3,000 pixels; so is the total, under Anthropic's 128 MB per request.
+  Not checked: Anthropic also refuses a photo with a side over 8,000 pixels.
+- A refusal names the photo by its position, counted from 1, and the reason, for example `photo 3: it is
+  given as image/jpeg, but its bytes are image/webp`. It is a `ValidationError` where you build the request.
+- The engine takes no photo as the input of a step. Build the request inside the step, from a path or an id.
+- Records and errors hold no photo: the run's record has media type and size in bytes of each one.
+- An order written in a photo is still text that Claude reads. Without tools it can only spoil the answer.
+- Tried for real on 27 Dec 2026 (Claude Code 2.1.358, subscription, generated pictures): one photo in 1.4
+  to 2 s, 12 photos of about 2.4 MB in 5 to 9 s, 20 photos of 88 MB as base64 in 12 s, one photo of 7.4 MB,
+  one photo beside `WebSearch`, and a photo with a written order, which was reported and not followed.
+  The 12 photos were about 40,000 tokens (Anthropic's page gives at most 4,784 for one) and took $0.16
+  of the allowance with sonnet and $0.32 with opus, by Claude's own figure.
+- **Not tested:** a container with the token, `paid_api_key` with photos, gif, and real photos.
+- Memory for 12 such photos: about 230 MB in your process and 450 MB in Claude.
 
 **The overage check detects a paid call; it does not prevent one.** The report comes when the model
 has already worked, and its place varies: in one real run it came after the answer, in two after the

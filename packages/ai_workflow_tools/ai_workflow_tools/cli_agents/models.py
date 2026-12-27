@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 from dataclasses import dataclass
 from typing import Any, Dict, List, Literal, Optional
 
 from ai_workflow_engine.models import EvidenceRef
+from ai_workflow_engine.transport_models import ImageInput
 from ai_workflow_engine.usage_contract import (
     NormalizedTokenUsage,
     ProviderInvocationId,
     UsageError,
 )
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CliFlavor(BaseModel):
@@ -39,9 +42,51 @@ class McpServerConfig(BaseModel):
 # What a locked run may still take as raw arguments, each followed by its value.
 LOCKED_RUN_EXTRA_FLAGS = ("--system-prompt", "--append-system-prompt", "--effort")
 
+# Photos in the question of a locked run. Anthropic's limits (platform.claude.com/docs/en/build-with-claude/vision,
+# "Request limits", read 27 Dec 2026): these four types, 10 MB per image as base64, 128 MB per request. More than
+# 20 images in one request may have no side over 3,000 pixels, so 20 is our limit. Our limit for all of them
+# together leaves room for the text.
+IMAGE_SIGNATURES = {
+    "image/jpeg": lambda raw: raw.startswith(b"\xff\xd8\xff"),
+    "image/png": lambda raw: raw.startswith(b"\x89PNG\r\n\x1a\n"),
+    "image/webp": lambda raw: raw.startswith(b"RIFF") and raw[8:12] == b"WEBP",
+    "image/gif": lambda raw: raw.startswith((b"GIF87a", b"GIF89a")),
+}
+MAX_IMAGES = 20
+MAX_IMAGE_BASE64 = 10_000_000
+MAX_IMAGES_BASE64 = 100_000_000
+
+
+def _check_images(images: "List[ImageInput]") -> None:
+    """Refuse what Claude would refuse, and say which photo it is. Nothing of its data is in the message."""
+
+    if len(images) > MAX_IMAGES:
+        raise ValueError(f"{len(images)} photos, at most {MAX_IMAGES} in one question")
+    together = 0
+    for number, image in enumerate(images, start=1):
+        if image.source != "base64":
+            raise ValueError(f"photo {number}: it must be given as base64, not as {image.source}")
+        if image.media_type not in IMAGE_SIGNATURES:
+            raise ValueError(f"photo {number}: its media type is not one of {', '.join(IMAGE_SIGNATURES)}")
+        if len(image.data) > MAX_IMAGE_BASE64:
+            raise ValueError(f"photo {number}: {len(image.data):,} bytes as base64, at most {MAX_IMAGE_BASE64:,}")
+        together += len(image.data)
+        if together > MAX_IMAGES_BASE64:
+            raise ValueError(f"photo {number}: with it the photos have {together:,} bytes as base64, "
+                             f"at most {MAX_IMAGES_BASE64:,} together")
+        try:
+            raw = base64.b64decode(image.data, validate=True)
+        except (binascii.Error, ValueError):
+            raise ValueError(f"photo {number}: its data is not base64") from None
+        if not IMAGE_SIGNATURES[image.media_type](raw):
+            real = next((name for name, fits in IMAGE_SIGNATURES.items() if fits(raw)), "none of the known types")
+            raise ValueError(f"photo {number}: it is given as {image.media_type}, but its bytes are {real}")
+
 
 class CliAgentRequest(BaseModel):
     """Request for one bounded CLI-agent run."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)  # an error text must not quote the prompt or a photo
 
     prompt: str
     # v0.10 (defect 5): NO hidden default. The subprocess bound is the engine's execution
@@ -85,6 +130,9 @@ class CliAgentRequest(BaseModel):
     paid_api_key: bool = False
     # JSON Schema for the answer (claude --json-schema); locked runs only. ``parsed`` holds it.
     json_schema: Optional[Dict[str, Any]] = None
+    # Photos inside the question, before the prompt text; locked runs only. Claude sees them without
+    # any tool. Each is an ``ImageInput(source="base64", ...)``; the limits are above.
+    images: List[ImageInput] = Field(default_factory=list)
     expect_json_result: bool = True
     metadata: Dict[str, Any] = Field(default_factory=dict)
     invocation_id: Optional[ProviderInvocationId] = None
@@ -96,7 +144,10 @@ class CliAgentRequest(BaseModel):
                 raise ValueError("json_schema works only with locked_subscription_run=True")
             if self.paid_api_key:
                 raise ValueError("paid_api_key works only with locked_subscription_run=True")
+            if self.images:
+                raise ValueError("images works only with locked_subscription_run=True")
             return self
+        _check_images(self.images)
         if self.allowed_tools is None:
             raise ValueError("a locked subscription run needs allowed_tools; [] means no tools")
         if self.mcp_servers or any(tool.startswith("mcp__") for tool in self.allowed_tools):
@@ -195,7 +246,7 @@ class CliAgentInvocation(BaseModel):
     """Concrete subprocess invocation assembled from a flavor and request."""
 
     argv: List[str]
-    stdin_data: Optional[str] = None
+    stdin_data: Optional[str] = Field(default=None, repr=False)
     result_file: Optional[str] = None
     # Holds MCP secrets: private to this user, and the caller deletes it after the run.
     mcp_config_path: Optional[str] = None

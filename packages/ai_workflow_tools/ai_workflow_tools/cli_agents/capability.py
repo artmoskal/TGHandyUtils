@@ -466,6 +466,10 @@ class CliAgentCapability:
                 "flavor": self.flavor.name,
                 "prompt": request.prompt,
                 "input_fingerprints": input_fingerprints,
+                **({"images": [
+                    {"media_type": image.media_type, "bytes": len(image.data) * 3 // 4 - image.data.count("=", -2)}
+                    for image in request.images
+                ]} if request.images else {}),
                 "model": request.model,
             },
             metadata={
