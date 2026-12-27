@@ -60,6 +60,8 @@ def resolve_effective_tools(flavor: CliFlavor, request: CliAgentRequest) -> tupl
 def build_cli_agent_invocation(flavor: CliFlavor, request: CliAgentRequest) -> CliAgentInvocation:
     """Build the subprocess invocation for a supported CLI flavor."""
 
+    if request.images and not request.locked_subscription_run:  # only a locked run sends them
+        raise ValueError("images works only with locked_subscription_run=True")
     if flavor.name == claude_p.name:
         return _build_claude_p_invocation(flavor, request)
     if flavor.name == codex_exec.name:

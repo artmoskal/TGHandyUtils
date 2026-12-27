@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import binascii
 from dataclasses import dataclass
-from typing import Any, Dict, List, Literal, Optional
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 from ai_workflow_engine.models import EvidenceRef
 from ai_workflow_engine.transport_models import ImageInput
@@ -14,7 +14,7 @@ from ai_workflow_engine.usage_contract import (
     ProviderInvocationId,
     UsageError,
 )
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 
 class CliFlavor(BaseModel):
@@ -57,7 +57,14 @@ MAX_IMAGE_BASE64 = 10_000_000
 MAX_IMAGES_BASE64 = 100_000_000
 
 
-def _check_images(images: "List[ImageInput]") -> None:
+class _QuestionPhoto(ImageInput):
+    """A checked photo. The run's record keeps its media type and size, not the usual hash and role."""
+
+    def fingerprint(self) -> Dict[str, Any]:
+        return {"media_type": self.media_type, "bytes": len(self.data) * 3 // 4 - self.data.count("=", -2)}
+
+
+def _checked_photos(images: "Tuple[ImageInput, ...]") -> "Tuple[ImageInput, ...]":
     """Refuse what Claude would refuse, and say which photo it is. Nothing of its data is in the message."""
 
     if len(images) > MAX_IMAGES:
@@ -81,12 +88,13 @@ def _check_images(images: "List[ImageInput]") -> None:
         if not IMAGE_SIGNATURES[image.media_type](raw):
             real = next((name for name, fits in IMAGE_SIGNATURES.items() if fits(raw)), "none of the known types")
             raise ValueError(f"photo {number}: it is given as {image.media_type}, but its bytes are {real}")
+    return tuple(_QuestionPhoto(source="base64", data=image.data, media_type=image.media_type) for image in images)
 
 
 class CliAgentRequest(BaseModel):
     """Request for one bounded CLI-agent run."""
 
-    model_config = ConfigDict(hide_input_in_errors=True)  # an error text must not quote the prompt or a photo
+    model_config = ConfigDict(hide_input_in_errors=True)  # see also _errors_without_input
 
     prompt: str
     # v0.10 (defect 5): NO hidden default. The subprocess bound is the engine's execution
@@ -131,8 +139,9 @@ class CliAgentRequest(BaseModel):
     # JSON Schema for the answer (claude --json-schema); locked runs only. ``parsed`` holds it.
     json_schema: Optional[Dict[str, Any]] = None
     # Photos inside the question, before the prompt text; locked runs only. Claude sees them without
-    # any tool. Each is an ``ImageInput(source="base64", ...)``; the limits are above.
-    images: List[ImageInput] = Field(default_factory=list)
+    # any tool. Each is an ``ImageInput(source="base64", ...)``; the limits are above. A tuple, so that no
+    # unchecked photo can be added later.
+    images: Tuple[ImageInput, ...] = ()
     expect_json_result: bool = True
     metadata: Dict[str, Any] = Field(default_factory=dict)
     invocation_id: Optional[ProviderInvocationId] = None
@@ -147,7 +156,7 @@ class CliAgentRequest(BaseModel):
             if self.images:
                 raise ValueError("images works only with locked_subscription_run=True")
             return self
-        _check_images(self.images)
+        self.images = _checked_photos(self.images)
         if self.allowed_tools is None:
             raise ValueError("a locked subscription run needs allowed_tools; [] means no tools")
         if self.mcp_servers or any(tool.startswith("mcp__") for tool in self.allowed_tools):
@@ -171,6 +180,20 @@ class CliAgentRequest(BaseModel):
                 f"{', '.join(LOCKED_RUN_EXTRA_FLAGS)}, each with its value as the next item"
             )
         return self
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _errors_without_input(cls, data: Any, handler: Any) -> "CliAgentRequest":
+        """``errors()`` and ``json()`` of a refusal would hold the whole input: the prompt and the photos."""
+
+        try:
+            return handler(data)
+        except ValidationError as refused:
+            problems = [
+                {key: error[key] for key in ("type", "loc", "ctx") if key in error} | {"input": None}
+                for error in refused.errors(include_url=False)
+            ]
+        raise ValidationError.from_exception_data(cls.__name__, problems, hide_input=True)
 
 
 class CliToolUse(BaseModel):

@@ -25,6 +25,7 @@ from ai_workflow_engine import (
     WorkflowEngineBuilder,
 )
 from ai_workflow_engine.budget import WorkflowBudget, WorkflowUsageContext, workflow_usage_scope
+from ai_workflow_engine.engine.capabilities import CapabilityRegistry, CapabilityRuntime, InMemoryDetailSink
 from ai_workflow_engine.models import WorkflowUsageSummary
 from ai_workflow_engine.transport_models import ImageInput
 from ai_workflow_tools.cli_agents import (
@@ -405,9 +406,21 @@ async def test_photos_need_the_locked_run_and_are_checked_again_at_the_start(cla
                               images=[photo()], workspace_dir=str(tmp_path))
     with pytest.raises(ValueError, match="locked_subscription_run"):
         build_cli_agent_invocation(codex_exec, request)
-    request.images.append(photo("image/png", raw=b"other"))
+    request.images += (photo("image/png", raw=b"other"),)
     done = await CliAgentCapability(claude.flavor)(capability_context, request)
     assert done.status == "failed" and "photo 2" in done.error and not claude.started
+
+
+@pytest.mark.parametrize("flavor", ["claude_p", "codex_exec"])
+async def test_photos_added_later_to_an_ordinary_run_do_not_start_it(claude, capability_context, tmp_path, flavor):
+    flavor = claude.flavor.model_copy(update={"name": flavor})
+    request = CliAgentRequest(prompt="p", timeout_s=30, workspace_dir=str(tmp_path / "w"), allowance_floor=0.02)
+    request.images = (photo(),)
+    done = await CliAgentCapability(flavor)(capability_context, request)
+    assert done.status == "failed" and "images" in done.error and done.metadata["pre_spawn_denial"]
+    assert not claude.started and not (claude.folder / "calls").exists()  # nor was the allowance asked
+    with pytest.raises(ValueError, match="images"):
+        build_cli_agent_invocation(flavor, request)
 
 
 @pytest.mark.parametrize("size", [40, 5_000])  # short data does not look like base64 to the record's own filter
@@ -433,11 +446,36 @@ async def test_nothing_of_a_photo_reaches_the_record_of_a_run(claude, tmp_path, 
     assert [body["images"] for body in bodies] == [[{"media_type": "image/png", "bytes": len(base64.b64decode(one.data))}]]
 
 
-def test_an_error_about_a_request_quotes_neither_the_prompt_nor_a_photo():
-    image = {**photo().model_dump(), "source": "disk"}
-    with pytest.raises(ValidationError) as refused:
-        CliAgentRequest(prompt="secret question", timeout_s=-1, images=[image])
-    assert "secret question" not in str(refused.value) and image["data"][:20] not in str(refused.value)
+async def test_the_engines_own_record_of_the_request_has_only_type_and_size(claude, capability_context):
+    details, registry = InMemoryDetailSink(), CapabilityRegistry()
+    ask, one = CliAgentCapability(claude.flavor, name="ask", side_effects=[]), photo(size=5_000)
+    registry.register(ask.spec, ask)
+    request = CliAgentRequest(
+        prompt="What does it cost?", allowed_tools=[], json_schema=SCHEMA, timeout_s=30, locked_subscription_run=True,
+        images=[one.model_copy(update={"role": "bedroom-of-the-seller", "metadata": {"file": "seller.jpg"}})])
+    with workflow_usage_scope(WorkflowUsageContext(capability_context.run_context, claude.summary, WorkflowBudget())):
+        done = await CapabilityRuntime(registry, detail_sink=details, capture_detail_text=True).invoke(
+            "ask", request, capability_context)
+    assert done.status == "accepted", done.error
+    record, = [detail for detail in details.details if detail.kind == "tool_payload"]
+    record = record.model_dump_json()
+    assert '{"media_type":"image/jpeg","bytes":5004}' in record.replace(" ", "")
+    for hidden in (one.data[:30], one.fingerprint()["sha12"], "seller"):
+        assert hidden not in record
+
+
+@pytest.mark.parametrize("change, wrong", [
+    ({"media_type": "image/png"}, {}), ({"source": "disk"}, {}), ({"data": None}, {}), ({}, {"timeout_s": -1})])
+def test_no_form_of_an_error_holds_the_prompt_or_a_photo(change, wrong):
+    image = {**photo(size=5_000).model_dump(), "role": "seller", **change}
+    image = {key: value for key, value in image.items() if value is not None}
+    given = {"prompt": "secret question", "allowed_tools": [], "locked_subscription_run": True, "images": [image], **wrong}
+    for build in (lambda: CliAgentRequest(**given), lambda: CliAgentRequest.model_validate(given)):
+        with pytest.raises(ValidationError) as refused:
+            build()
+        for text in (str(refused.value), repr(refused.value.errors()), refused.value.json()):
+            assert "secret question" not in text and photo(size=5_000).data[:30] not in text and "seller" not in text
+        assert refused.value.errors()[0]["msg"]
 
 
 def test_a_schema_outside_the_locked_run_is_refused():

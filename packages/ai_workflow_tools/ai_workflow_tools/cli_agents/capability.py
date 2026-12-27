@@ -143,7 +143,7 @@ class CliAgentCapability:
     ) -> CapabilityResult:
         if isinstance(request, dict):
             request = CliAgentRequest.model_validate(request)
-        elif request.locked_subscription_run:
+        elif request.locked_subscription_run or request.images:
             # The lists of a built request can still be changed. Check it again, and use only this copy.
             try:
                 request = CliAgentRequest.model_validate(request.model_dump())
@@ -466,10 +466,7 @@ class CliAgentCapability:
                 "flavor": self.flavor.name,
                 "prompt": request.prompt,
                 "input_fingerprints": input_fingerprints,
-                **({"images": [
-                    {"media_type": image.media_type, "bytes": len(image.data) * 3 // 4 - image.data.count("=", -2)}
-                    for image in request.images
-                ]} if request.images else {}),
+                **({"images": [image.fingerprint() for image in request.images]} if request.images else {}),
                 "model": request.model,
             },
             metadata={
