@@ -6,7 +6,7 @@ Claude copies or estimates numbers. All arithmetic is here.
 from __future__ import annotations
 
 import re
-from typing import Literal
+from typing import Iterable, Literal
 
 from pydantic import BaseModel, Field
 
@@ -34,21 +34,34 @@ LISTED = (
 )
 
 
+class Amount(BaseModel):
+    value: float = Field(ge=0)
+    unit: Literal["g", "kg", "ml", "cl", "dl", "l"]
+    sure: bool
+
+
+class Units(Amount):
+    count: int = Field(ge=1)
+
+
+class Serving(Amount):
+    count: float | None = Field(ge=0, description="printed number of servings in the pack; null if not printed")
+
+
 class Row(BaseModel):
     nutrient: Literal["energy", *MAIN, *LISTED, "other"]
     name: str = Field(description="only for other: the printed name in short plain English; else empty")
     per_100: float | None = Field(ge=0, description="number in the column per 100 g or 100 ml; null if not printed")
     per_serving: float | None = Field(ge=0, description="number in the column per serving; null if not printed")
     unit: str = Field(description="unit printed with the number: kcal, kJ, g, mg, µg, IU")
+    less_than: bool = Field(description="whether the number is printed as less than, such as <0.5")
     sure: bool
 
 
 class Label(BaseModel):
     readable: bool
     per_100_unit: Unit | None = Field(description="g or ml, as printed with the 100; null if there is no such column")
-    serving_size: float | None = Field(ge=0, description="printed serving size in g or ml, only the number")
-    serving_unit: Unit | None
-    serving_sure: bool
+    serving: Serving | None = Field(description="printed size of one serving")
     fiber_included: bool = Field(description="whether the printed carbohydrates include the fiber")
     prepared_as: str = Field(description="empty when the copied column is for the food as sold")
     rows: list[Row]
@@ -76,30 +89,23 @@ class Guess(BaseModel):
     confidence: Confidence
 
 
-class NetQuantity(BaseModel):
-    value: float = Field(ge=0)
-    unit: Literal["g", "kg", "ml", "cl", "dl", "l"]
-    sure: bool
-
-
-class Units(NetQuantity):
-    count: int = Field(ge=1)
-
-
 class Seen(BaseModel):
     barcode_seen: bool
     barcode_digits: str | None = Field(description="every printed digit, left to right")
     label: Label | None
     food: Named | None
     packed: bool
-    net_quantity: NetQuantity | None = Field(description="printed total of the whole pack")
-    units: Units | None = Field(description="printed number of units and the amount in one of them")
+    net_quantity: Amount | None = Field(description="printed total of the whole pack")
+    units: Units | None = Field(description="printed number of separate pieces and the amount in one of them")
+    serving: Serving | None = Field(description="printed size of one serving; the same as in label")
     portion_grams: float | None = Field(ge=0)
 
 
 def label_answer(label: Label) -> dict:
     derived = all(row.per_100 is None for row in label.rows)
-    basis, size = (label.serving_unit, label.serving_size) if derived else (label.per_100_unit, 100)
+    serving = _printed(label.serving)
+    one = serving or {"unit": None, "value": None, "sure": False}
+    basis, size = (one["unit"], one["value"]) if derived else (label.per_100_unit, 100)
     if not basis or not size:  # g or ml is never assumed
         return {"state": "unreadable"}
     factor = 100 / size
@@ -110,13 +116,14 @@ def label_answer(label: Label) -> dict:
         printed = row.per_serving if derived else row.per_100
         if printed is None:
             continue
-        sure = row.sure and (label.serving_sure or not derived)
+        sure = row.sure and (one["sure"] or not derived)
+        below = {"less_than": True} if row.less_than else {}
         unit = row.unit.strip()
         if row.nutrient == "other" or row.nutrient in LISTED:
             name = row.name.strip()[:MAX_NAME].rstrip() if row.nutrient == "other" else row.nutrient
             if name:
                 other.append({"name": name, "value": _times(printed, factor),
-                              "unit": unit[:10], "sure": sure})
+                              "unit": unit[:10], "sure": sure, **below})
             continue
         if row.nutrient == "energy":
             key, scale = ENERGY.get(unit.lower()), 1
@@ -125,18 +132,20 @@ def label_answer(label: Label) -> dict:
         if key is None or scale is None:  # a unit that cannot be right, such as fat in %
             all_clear = False
             continue
-        value = {"value": _times(printed, factor * scale), "sure": sure}
-        if values.setdefault(key, value)["value"] != value["value"]:  # the same nutrient read twice, differently
+        value = {"value": _times(printed, factor * scale), "sure": sure, **below}
+        first = values.setdefault(key, value)
+        if (first["value"], "less_than" in first) != (value["value"], row.less_than):  # the same nutrient read twice, differently
             values[key]["sure"], conflict = False, True
     if not label.readable or not values:
         return {"state": "unreadable"}
     confidence = label.confidence
     if confidence == "high" and not (all_clear and all(value["sure"] for value in values.values())):
         confidence = "medium"
-    if conflict or contradictory({key: value["value"] for key, value in values.items()}):
+    if conflict or contradictory({key: value["value"] for key, value in values.items()},
+                                 less_than=[key for key, value in values.items() if "less_than" in value]):
         confidence = "low"
     return {"state": "ok", "basis": f"100 {basis}", "as": label.prepared_as.strip()[:MAX_NAME].rstrip(),
-            "values": values, "other": other[:MAX_OTHER], "confidence": confidence,
+            "values": values, "other": other[:MAX_OTHER], "serving": serving, "confidence": confidence,
             "derived_from_serving": derived, "fiber_included": label.fiber_included and "fiber" in values,
             "name": label.product.strip()[:MAX_FOOD_NAME].rstrip()}
 
@@ -161,7 +170,9 @@ def estimate_answer(guess: Guess) -> dict:
 
 
 def photo_answer(seen: Seen) -> dict:
-    label = label_answer(seen.label) if seen.label else None
+    # One serving for the whole answer. The table's comes first: values per serving are computed from it.
+    serving = seen.label and seen.label.serving or seen.serving
+    label = label_answer(seen.label.model_copy(update={"serving": serving})) if seen.label else None
     food = name_answer(seen.food) if seen.food else None
     if food and food["state"] == "unknown":
         food = None
@@ -171,17 +182,20 @@ def photo_answer(seen: Seen) -> dict:
     portion = seen.portion_grams if food and not seen.packed else None
     return {"state": "ok", "kinds": kinds, "barcode": barcode(seen.barcode_digits or "") if seen.barcode_seen else None,
             "barcode_seen": seen.barcode_seen, "label": label, "food": food, "net_quantity": _printed(seen.net_quantity),
-            "units": _printed(seen.units),
+            "units": _printed(seen.units), "serving": _printed(serving),
             "portion_grams": {"value": round(portion), "sure": False} if portion else None}
 
 
-def _printed(amount: NetQuantity | None) -> dict | None:
-    """In g or ml. Units are never multiplied into a total: that is the caller's decision."""
+def _printed(amount: Amount | None) -> dict | None:
+    """In g or ml. Pieces or servings are never multiplied into a total: that is the caller's decision."""
 
     if amount is None or not amount.value:
         return None
     unit, factor = PACK_UNITS[amount.unit]
-    count = {"count": amount.count} if isinstance(amount, Units) else {}
+    count = {}
+    if isinstance(amount, (Units, Serving)):
+        whole = amount.count is not None and float(amount.count).is_integer()
+        count = {"count": (int(amount.count) if whole else amount.count) or None}
     return {**count, "value": _times(amount.value, factor), "unit": unit, "sure": amount.sure}
 
 
@@ -197,24 +211,28 @@ def barcode(printed: str) -> str | None:
     return digits if total and total % 10 == 0 else None
 
 
-def contradictory(values: dict[str, float]) -> bool:
-    """Whether the numbers cannot all be right. A check whose numbers are missing is left out."""
+def contradictory(values: dict[str, float], less_than: Iterable[str] = ()) -> bool:
+    """Whether the numbers cannot all be right. A check whose numbers are missing is left out.
 
-    get = values.get
-    kcal, kj = get("energy_kcal"), get("energy_kj")
-    if kcal is not None and kj is not None and abs(kj - kcal * KJ_PER_KCAL) > 10 + 0.05 * kj:
+    A value in ``less_than`` can be anything from 0 to its number.
+    """
+    least = {**values, **dict.fromkeys(less_than, 0)}
+    kcal, kj = values.get("energy_kcal"), values.get("energy_kj")
+    least_kcal, least_kj = least.get("energy_kcal"), least.get("energy_kj")
+    if kcal is not None and kj is not None and max(
+            least_kj - kcal * KJ_PER_KCAL, least_kcal * KJ_PER_KCAL - kj) > 10 + 0.05 * kj:
         return True
     for part, whole in (("sugars", "carbohydrates"), ("saturated_fat", "fat")):
-        if part in values and whole in values and values[part] > values[whole]:
+        if part in values and whole in values and least[part] > values[whole]:
             return True
     if kcal is None and kj is not None:
-        kcal = kj / KJ_PER_KCAL
+        kcal, least_kcal = kj / KJ_PER_KCAL, least_kj / KJ_PER_KCAL
     if kcal is None or not {"proteins", "carbohydrates", "fat"} <= values.keys():
         return False
-    expected = 4 * values["proteins"] + 4 * values["carbohydrates"] + 9 * values["fat"]
+    expected, least_expected = (4 * of["proteins"] + 4 * of["carbohydrates"] + 9 * of["fat"] for of in (values, least))
     fiber = values.get("fiber", 0)  # counted inside the carbohydrates (USA) or beside them (EU), with less energy
     slack = 20 + 0.15 * max(kcal, expected)  # labels round
-    return not expected - 4 * fiber - slack <= kcal <= expected + 2 * fiber + slack
+    return least_expected - 4 * fiber - slack > kcal or least_kcal > expected + 2 * fiber + slack
 
 
 def _times(value: float, factor: float) -> float:

@@ -48,14 +48,16 @@ Multipart form with a `photo` as above.
     {"state": "ok", "basis": "100 g", "as": "",
      "values": {"energy_kj": {"value": 1046, "sure": true}, "energy_kcal": {"value": 250, "sure": true}, "fat": {"value": 3.5, "sure": true}},
      "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": true}],
-     "confidence": "high", "derived_from_serving": false, "fiber_included": false, "name": "Oat biscuits"}
+     "serving": {"value": 30, "unit": "g", "sure": true, "count": 8}, "confidence": "high", "derived_from_serving": false, "fiber_included": false, "name": "Oat biscuits"}
 
-- `values` holds what is printed of `energy_kcal`, `energy_kj`, `fat`, `saturated_fat`, `carbohydrates`, `sugars`, `fiber`, `proteins`, `salt` and `sodium`. All are grams except energy; milligrams on the pack are converted. "<0.5 g" is given as 0.5 and a trace as 0, both not sure.
+- `values` holds what is printed of `energy_kcal`, `energy_kj`, `fat`, `saturated_fat`, `carbohydrates`, `sugars`, `fiber`, `proteins`, `salt` and `sodium`. All are grams except energy; milligrams on the pack are converted. A trace is given as 0, not sure.
+- `"less_than": true` marks a value, also in `other`, that is printed as less than its number: "<0.5 g" is `{"value": 0.5, "sure": true, "less_than": true}`, so anything from 0 to 0.5. `sure` then says only how well the number was read. The key is there only when it is true.
+- `serving` is the serving that the pack or its table counts by, in `g` or `ml`. `count` is how many the pack holds ("about 7" is 7; it can be a fraction such as 2.5), or null when that is not printed. `serving` is null when no g or ml is printed for one. Nothing in it is computed from other numbers.
 - `other` keeps the printed unit. Names are Open Food Facts' keys where our list has one, otherwise plain English.
 - `basis` is `100 g` or `100 ml`. With no column per 100, our code computes the values from the serving size in g or ml, and `derived_from_serving` is true.
 - `as` is empty for the food as sold, which is taken if the pack has both. Otherwise it is the state the table is for, such as `prepared` or `drained`.
 - `fiber_included` is true when the printed carbohydrates include the fiber: the table says "total carbohydrate" or prints fiber as a part of the carbohydrates. Only then do net carbohydrates need the fiber taken off; we do not subtract it. It is false when no fiber is printed.
-- `confidence` is `high`, `medium` or `low`. It is at most `medium` if one of the `values` is not sure, and `low` if the numbers contradict each other: the same value read twice differently, sugars above carbohydrates, saturated fat above fat, kJ far from kcal, or energy far from what protein, carbohydrates and fat give. That sum knows neither alcohol nor sugar alcohols, so drinks and sweets with much of them come out `low`.
+- `confidence` is `high`, `medium` or `low`. It is at most `medium` if one of the `values` is not sure, and `low` if the numbers contradict each other: the same value read twice differently, sugars above carbohydrates, saturated fat above fat, kJ far from kcal, or energy far from what protein, carbohydrates and fat give. A `less_than` value counts as anything from 0 to its number. That sum knows neither alcohol nor sugar alcohols, so drinks and sweets with much of them come out `low`.
 - `{"state": "unreadable"}` and nothing else: blurred, cut off, no table, or no g or ml to say what the values are for.
 
 ### `/name`
@@ -73,13 +75,15 @@ Multipart form with a `photo` as above.
     {"state": "ok", "kinds": ["barcode", "label", "food"], "barcode": "4006381333931", "barcode_seen": true,
      "label": {"state": "ok", "basis": "100 g", ...}, "food": {"state": "ok", "name": "Plain yoghurt", "sure": true, "also": []},
      "net_quantity": {"value": 500, "unit": "g", "sure": true}, "units": {"count": 4, "value": 125, "unit": "g", "sure": true},
+     "serving": {"value": 125, "unit": "g", "sure": true, "count": null},
      "portion_grams": null}
 
 - `kinds` lists what was found. `{"state": "unreadable"}` and nothing else: none of the three.
 - `barcode` holds the printed digits of an EAN-13, EAN-8 or UPC-A, only when our code finds the check digit right. Otherwise it is null, and `barcode_seen` says whether one is in the photo. One wrong reading in ten passes a check digit by chance, so compare the product you find with `food`.
 - `label` is exactly the answer of `/label`, so it can be `{"state": "unreadable"}`; null without a table.
 - `food` is exactly the answer of `/name`, also when only the pack's text says what is inside. It is null for anything that is not food, and when it cannot be told.
-- `net_quantity` is the printed total of the pack in `g` or `ml`, never computed. `units` is what a pack prints as "4 x 125 g". With only one of the two printed, the other is null. We do not multiply.
+- `net_quantity` is the printed total of the pack in `g` or `ml`, never computed. `units` is only for separate pieces, printed as "4 x 125 g" or "6 cans of 330 ml". With only one of the two printed, the other is null. We do not multiply.
+- `serving` is as in `/label`, and the same one as in `label` here. It is also given without a table: "4 portions of 250 ml" is `{"value": 250, "unit": "ml", "sure": true, "count": 4}` with `units` null.
 - `portion_grams`, such as `{"value": 118, "sure": false}`, is only for food without a pack. It is a guess from one picture and never sure. On 18 plates that were weighed (67 to 558 g, from the public Nutrition5k set) half of the guesses were within 18% of the weight, and the worst was 89% off.
 
 ### `/estimate`

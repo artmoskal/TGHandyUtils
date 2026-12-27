@@ -307,8 +307,13 @@ async def test_a_photo_of_several_megabytes(scale):
     assert list(scale.left.iterdir()) == []
 
 
-def row(nutrient, per_100, unit="g", *, serving=None, sure=True, name=""):
-    return {"nutrient": nutrient, "name": name, "per_100": per_100, "per_serving": serving, "unit": unit, "sure": sure}
+def row(nutrient, per_100, unit="g", *, serving=None, sure=True, name="", less_than=False):
+    return {"nutrient": nutrient, "name": name, "per_100": per_100, "per_serving": serving, "unit": unit, "sure": sure,
+            "less_than": less_than}
+
+
+def amount(value, unit, sure=True, **count):
+    return {"value": value, "unit": unit, "sure": sure, **count}
 
 
 BISCUITS = [row("energy", 1870, "kJ"), row("energy", 445, "kcal"), row("fat", 15), row("saturated_fat", 1.5),
@@ -318,8 +323,7 @@ RICE = {"known": True, "per": "g", "energy_kcal": 130, "fat": 0.3, "saturated_fa
 
 
 def label(rows=BISCUITS, **more):
-    return result(json.dumps({"readable": True, "per_100_unit": "g", "serving_size": None, "serving_unit": None,
-                              "serving_sure": False, "fiber_included": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
+    return result(json.dumps({"readable": True, "per_100_unit": "g", "serving": None, "fiber_included": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
                               "confidence": "high", **more}))
 
 
@@ -331,7 +335,8 @@ def seen(**what):
     """What Claude says about a photo; ``label`` and ``food`` take the answers that ``label()`` and ``named()`` make."""
     what = {key: json.loads(value[0]["result"]) if key in ("label", "food") else value for key, value in what.items()}
     return result(json.dumps({"barcode_seen": bool(what.get("barcode_digits")), "barcode_digits": None, "label": None, "food": None,
-                              "packed": True, "net_quantity": None, "units": None, "portion_grams": None, **what}))
+                              "packed": True, "net_quantity": None, "units": None, "serving": None, "portion_grams": None,
+                              **what}))
 
 
 NAME_JSON = json.dumps({"name": "Cooked white rice"})
@@ -350,7 +355,7 @@ async def test_a_label_as_printed(scale, caplog):
             "energy_kj": 1870, "energy_kcal": 445, "fat": 15, "saturated_fat": 1.5, "carbohydrates": 66, "sugars": 20,
             "fiber": 7, "proteins": 8, "salt": 0.9, "sodium": 0.36}.items()}
     assert said == {"state": "ok", "basis": "100 g", "as": "", "confidence": "high", "derived_from_serving": False,
-                    "fiber_included": False, "name": "Oat biscuits", "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": True},
+                    "fiber_included": False, "serving": None, "name": "Oat biscuits", "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": True},
                                                       {"name": "Lutein", "value": 3, "unit": "mg", "sure": False}]}
     call, = scale.calls()
     assert call["photos"] == [PHOTO.hex()] and "You copy the nutrition table" in call["said"]
@@ -362,15 +367,16 @@ async def test_a_label_as_printed(scale, caplog):
 async def test_a_label_with_values_per_serving_only(scale):
     rows = [row("energy", None, "kcal", serving=90), row("fat", None, serving=3), row("sodium", None, "mg", serving=50),
             row("iron", None, "mg", serving=1.5), row("proteins", None)]
-    serving = dict(per_100_unit=None, serving_size=30, serving_unit="ml", serving_sure=True, prepared_as="prepared")
+    serving = dict(per_100_unit=None, serving=amount(3, "cl", count=None), prepared_as="prepared")
     scale.plan(label(rows, **serving))
     _, said = await scale.post("/label")
     assert (said["basis"], said["as"], said["derived_from_serving"], said["confidence"]) == ("100 ml", "prepared", True, "high")
     assert said["values"] == {"energy_kcal": {"value": 300, "sure": True}, "fat": {"value": 10, "sure": True},
                               "sodium": {"value": 0.1667, "sure": True}}
     assert said["other"] == [{"name": "iron", "value": 5, "unit": "mg", "sure": True}]
+    assert said["serving"] == amount(30, "ml", count=None)
 
-    scale.plan(label(rows, **{**serving, "serving_sure": False}))
+    scale.plan(label(rows, **{**serving, "serving": amount(30, "ml", False, count=None)}))
     _, said = await scale.post("/label")
     assert not any(value["sure"] for value in said["values"].values()) and said["confidence"] == "medium"
 
@@ -383,8 +389,8 @@ async def test_a_label_with_values_per_serving_only(scale):
 
 @pytest.mark.parametrize("what", [
     {"readable": False}, {"rows": []}, {"rows": [row("fat", None)]},
-    {"per_100_unit": None}, {"per_100_unit": None, "serving_size": 30, "serving_unit": "ml", "serving_sure": True},
-    {"rows": [row("fat", None, serving=3)]}, {"rows": [row("fat", None, serving=3)], "serving_size": 0, "serving_unit": "g"},
+    {"per_100_unit": None}, {"per_100_unit": None, "serving": amount(30, "ml", count=4)},
+    {"rows": [row("fat", None, serving=3)]}, {"rows": [row("fat", None, serving=3)], "serving": amount(0, "g", count=4)},
 ])
 async def test_an_unreadable_label_has_no_values(scale, what):
     scale.plan(label(**what))
@@ -407,6 +413,39 @@ async def test_what_lowers_the_confidence(scale, changed, confidence):
     assert (await scale.post("/label"))[1]["confidence"] == confidence
     scale.plan(label(list(given.values()), confidence="low"))  # our checks never raise it
     assert (await scale.post("/label"))[1]["confidence"] == "low"
+
+
+ZERO_DRINK = [row("energy", 27, "kJ"), row("energy", 6, "kcal"), row("fat", 0.5, less_than=True), row("saturated_fat", 0.1, less_than=True),
+              row("carbohydrates", 1.6), row("sugars", 1.2), row("proteins", 0.5, less_than=True), row("salt", 0.01)]
+
+
+async def test_a_value_printed_as_less_than(scale):
+    scale.plan(label([*ZERO_DRINK, row("vitamin-c", 2, "mg", less_than=True), row("fiber", 0, sure=False)], confidence="medium"))
+    _, said = await scale.post("/label")
+    assert {key for key, value in said["values"].items() if value.get("less_than") is True} == {"fat", "saturated_fat", "proteins"}
+    assert said["values"]["fat"] == {"value": 0.5, "sure": True, "less_than": True}
+    assert said["values"]["salt"] == {"value": 0.01, "sure": True} and said["values"]["fiber"] == {"value": 0, "sure": False}
+    assert said["other"] == [{"name": "vitamin-c", "value": 2, "unit": "mg", "sure": True, "less_than": True}]
+
+    scale.plan(label([row("fat", None, serving=0.5, less_than=True)], per_100_unit=None, serving=amount(250, "ml", count=6)))
+    assert (await scale.post("/label"))[1]["values"] == {"fat": {"value": 0.2, "sure": True, "less_than": True}}
+
+
+@pytest.mark.parametrize("rows, confidence", [
+    (ZERO_DRINK, "high"),
+    ([row("energy", 0, "kcal"), row("fat", 5, less_than=True), row("carbohydrates", 0), row("proteins", 0)], "high"),  # 45 kcal if it were 5
+    ([row("energy", 0, "kcal"), row("fat", 5), row("carbohydrates", 0), row("proteins", 0)], "low"),
+    ([row("energy", 90, "kcal"), row("fat", 5, less_than=True), row("carbohydrates", 5), row("proteins", 5)], "high"),
+    ([row("energy", 190, "kcal"), row("fat", 5, less_than=True), row("carbohydrates", 5), row("proteins", 5)], "low"),  # too much, even with 5
+    ([row("energy", 20, "kcal", less_than=True), row("energy", 0, "kJ")], "high"),
+    ([row("energy", 20, "kcal", less_than=True), row("energy", 400, "kJ")], "low"),
+    ([row("fat", 0), row("saturated_fat", 0.1, less_than=True)], "high"),
+    ([row("fat", 0.5, less_than=True), row("saturated_fat", 1)], "low"),
+    ([row("fat", 0.5, less_than=True), row("fat", 0.5)], "low"),  # read twice, differently
+])
+async def test_less_than_counts_as_anything_from_nothing_to_its_number(scale, rows, confidence):
+    scale.plan(label(rows))
+    assert (await scale.post("/label"))[1]["confidence"] == confidence
 
 
 async def test_carbohydrates_that_include_the_fiber(scale):
@@ -471,7 +510,7 @@ async def test_a_pack_with_everything_on_it(scale, caplog):
     assert said == (200, {
         "state": "ok", "kinds": ["barcode", "label", "food"], "barcode": "4006381333931", "barcode_seen": True,
         "label": as_label, "food": as_name, "net_quantity": {"value": 500, "unit": "g", "sure": True},
-        "units": {"count": 4, "value": 125, "unit": "g", "sure": False}, "portion_grams": None})  # a pack is no portion
+        "units": {"count": 4, "value": 125, "unit": "g", "sure": False}, "serving": None, "portion_grams": None})  # a pack is no portion
     call = scale.calls()[-1]
     assert call["photos"] == [PHOTO.hex()] and "{label_rules}" not in call["said"]
     for rule in ("A decimal comma is a decimal point.", "No brand, variety, amount or comment."):  # those of /label and /name
@@ -486,12 +525,27 @@ async def test_units_are_not_multiplied(scale):
     assert said["net_quantity"] is None and said["units"] == {"count": 4, "value": 250, "unit": "ml", "sure": True}
 
 
+async def test_a_serving_is_no_unit(scale):
+    printed = amount(25, "cl", count=4)
+    scale.plan(seen(food=named("Soup"), serving=printed, net_quantity=amount(1, "l")))  # "4 portions of 250 ml", no table in the photo
+    _, said = await scale.post("/photo")
+    assert (said["units"], said["serving"], said["net_quantity"]) == (None, amount(250, "ml", count=4), amount(1000, "ml"))
+    assert "Servings or portions are never units" in scale.calls()[-1]["said"]
+
+    for table, pack, one in ((printed, None, amount(250, "ml", count=4)), (None, printed, amount(250, "ml", count=4)),
+                             (amount(200, "ml", False, count=2.5), printed, amount(200, "ml", False, count=2.5)),
+                             (amount(200, "ml", count=0), None, amount(200, "ml", count=None))):
+        scale.plan(seen(label=label(serving=table), serving=pack, units={"count": 2, **amount(500, "ml")}))
+        _, said = await scale.post("/photo")
+        assert said["serving"] == said["label"]["serving"] == one and said["units"] == {"count": 2, **amount(500, "ml")}
+
+
 async def test_a_food_without_a_pack_has_a_portion(scale):
     scale.plan(seen(food=named("Banana"), packed=False, portion_grams=118.4))
     assert await scale.post("/photo") == (200, {
         "state": "ok", "kinds": ["food"], "barcode": None, "barcode_seen": False, "label": None,
         "food": {"state": "ok", "name": "Banana", "sure": True, "also": []}, "net_quantity": None, "units": None,
-        "portion_grams": {"value": 118, "sure": False}})
+        "serving": None, "portion_grams": {"value": 118, "sure": False}})
 
 
 @pytest.mark.parametrize("printed, digits", [

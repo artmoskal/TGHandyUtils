@@ -7,7 +7,8 @@ Rules:
 - "food" names what the photo is about, from what you see or from what the pack says. It is null when that is not food or drink, or when you cannot tell. Leave out what stands in the background.
 - "packed" is true when the food is in a pack for sale, also when you can see it through the pack.
 - "net_quantity" is the net amount of the whole pack exactly as printed, with its unit. Never calculate it. It is not a serving size, the 100 g of a table or a drained weight. It is null when no total is printed or visible, also when only units are printed.
-- "units" is for a pack that prints how many equal units or portions it holds and how much is in one: "4 x 125 g" or "4 portions of 250 ml" is count 4 and value 125 or 250. If the total is printed too, fill in both. Without a printed count it is null.
+- "units" is only for a pack of separate pieces, such as pots, cans or bars, that prints how many there are and how much is in one: "4 x 125 g" is count 4 and value 125, "6 cans of 330 ml" is count 6 and value 330. If the total is printed too, fill in both. Without a printed count it is null. Servings or portions are never units: a bottle that prints "1.5 L = 6 x 250 ml" or "4 portions of 250 ml" is one piece, so units is null.
+- "serving" is the serving that the pack counts by, with the rules for the label's "serving" below, also when no nutrition table is in the photo. With a table, give the same in both places. A piece of a multipack is a serving only if the pack also calls it one.
 - "portion_grams" is only for food that is not packed: your estimate of the weight in grams of the edible part of all of it in the photo. Judge by things of known size, such as a plate or cutlery. Otherwise it is null.
 - "label" is null when no nutrition table is in the photo.
 
