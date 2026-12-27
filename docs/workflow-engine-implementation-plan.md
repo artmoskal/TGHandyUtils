@@ -563,8 +563,7 @@ Goal: close the hardening wave with reproducible evidence and no transient-doc d
   pre-existing failure.
 - **H4.2** Run the manual Anki smoke scenario against the wave code. AC: card delivered, observation
   bundle exists under `data/observations/<run_id>/`, viewer can render it, usage/cost remains visible.
-- **H4.3** Commit logical units after owner confirmation; do not push from the local machine. Suggested
-  units: docs/guardrails, H1+guards, H2, H3.
+- **H4.3** Commit logical units. Suggested units: docs/guardrails, H1+guards, H2, H3.
 - **H4.4** Tag recommendation after green verification: `engine-v0.6.1` unless a public API change
   forces a larger version step.
 - **H4.5** Delete migrated transient discussion docs after their durable content is in permanent docs
