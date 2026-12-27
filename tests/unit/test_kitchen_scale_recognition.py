@@ -218,6 +218,18 @@ async def test_a_run_that_is_not_what_we_asked_for_gives_no_answer(scale, wrong,
     assert await scale.ask() == (200, {**ECHO, "state": "failed", "reason": reason})
 
 
+@pytest.mark.parametrize("event", [
+    allowance_answer(0.98)[1],
+    {"type": "rate_limit_event", "rate_limit_info": {
+        **allowance_answer(0.5)[1]["rate_limit_info"], "isUsingOverage": True}},
+])
+async def test_what_a_run_says_about_the_allowance_stops_the_next_one(scale, event):
+    scale.plan(result("no JSON"), event=event)  # without the stop this would be asked again
+    for _ in range(2):  # the second photo does not reach Claude at all
+        assert await scale.ask() == (200, {**ECHO, "state": "failed", "reason": "allowance"})
+        assert len(scale.calls()) == 1 and len(scale.calls("allowance")) == 1
+
+
 async def test_a_photo_that_waits_is_not_read_into_memory(scale):
     scale.plan(named("Banana"), sleep=0.5)
     recogniser, clock = recognise.Recogniser("claude-p", "sonnet"), asyncio.get_running_loop().time

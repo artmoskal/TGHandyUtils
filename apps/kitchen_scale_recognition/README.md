@@ -14,7 +14,7 @@ A run that has a tool, or does not clearly say that it is not paid overage, give
 ## Requests and answers
 
 Every request needs the header `Authorization: Bearer <key>`. All four share the limits, the failure reasons and the error codes below.
-They are handled one at a time. A second request waits, and its 80 seconds count from its arrival. Its photo waits in `/tmp`, not in our memory.
+They are handled one at a time. A second request waits, and its 80 seconds count from its arrival. Until then our code does not read its photo: above 1 MiB it waits as a file in `/tmp`.
 `GET /healthz` needs no key and says only that the service is up, not that Claude is signed in.
 
 | Case | HTTP | Body |

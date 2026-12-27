@@ -67,8 +67,8 @@ class LockedClaude:
 
     provider_label, subscription_mode = claude_p.name, True
 
-    def __init__(self, model: str | None) -> None:
-        self._model = model
+    def __init__(self, model: str | None, allowance_floor: float | None = None) -> None:
+        self._model, self._floor = model, allowance_floor
         self._run = CliAgentCapability(claude_p, name="kitchen_scale", side_effects=[])
         self._context = CapabilityContext(
             goal=WorkflowGoal(workflow_type="kitchen_scale", objective="answer one question"),
@@ -79,7 +79,7 @@ class LockedClaude:
             done = await self._run(self._context, CliAgentRequest(
                 prompt=request.user, images=request.images, model=self._model, allowed_tools=[], workspace_dir=folder,
                 timeout_s=ANSWER_LIMIT_S, expect_json_result=False, locked_subscription_run=True,
-                invocation_id=request.invocation_id))
+                allowance_floor=self._floor, invocation_id=request.invocation_id))
         if done.status != "accepted":
             raise _RunFailed(_reason(done))
         said = done.output
@@ -96,6 +96,8 @@ def _reason(done: CapabilityResult) -> str:
         return "signin"
     if done.metadata.get("agent_status") == "truncated":
         return "timeout"
+    if "allowance_error" in done.metadata:
+        return "allowance"
     # A finished run that is paid as overage, or does not say: the subscription has nothing left that we may use.
     overage = "overage" in (done.error or "") and not getattr(done.output, "returncode", None)
     return "allowance" if overage or category == "quota_capacity_rate_limit" else "model"
@@ -106,10 +108,12 @@ class Recogniser:
         self._one_at_a_time = asyncio.Lock()
         self._flavor, extra_argv = ROUTES[route]
         if self._flavor is claude_p:
-            llm, self._small = LockedClaude(model), LockedClaude("haiku")
+            # With the floor, a run also keeps what it says about the allowance for the next one, a repair included.
+            llm, self._small = LockedClaude(model, ALLOWANCE_FLOOR), LockedClaude("haiku")
         else:
-            llm = self._small = ConsoleLLMClient(
-                self._flavor, model=model, timeout_s=ANSWER_LIMIT_S, extra_argv=extra_argv)
+            llm, self._small = (
+                ConsoleLLMClient(self._flavor, model=model, timeout_s=ANSWER_LIMIT_S, extra_argv=extra_argv, allowance_floor=floor)
+                for floor in (ALLOWANCE_FLOOR, None))
 
         def node(prompt: str, output_model: type[BaseModel], *inputs: str) -> StructuredVisionLLMNode:
             return StructuredVisionLLMNode(
