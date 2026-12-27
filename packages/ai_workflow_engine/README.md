@@ -5,13 +5,26 @@ declare a workflow, register typed capabilities, and call one engine door. The e
 transitions, retries, fan-out, budgets, waits, trace, usage, and observation bundles; products own
 domain models, provider clients, storage adapters, clocks, and side-effect delivery.
 
-> **`engine-v0.15.14` is the current release** (27 December 2026, with tools `0.7.34` and viewer `0.4.34`).
-> Verify its immutable release directory with `verify-bundle` before you re-pin.
+> **`engine-v0.15.15` is the release candidate.**
+> `engine-v0.15.14` remains the current release; do not re-pin until it is cut and its immutable
+> release directory verifies.
 > The engine owner publishes wheels bound to
 > immutable tags; consumer
 > canaries still decide whether each product changes its deployed pin. Never depend on a live
 > branch. The binding contract is the repository-level
 > [`executable-workflow-engine-spec.md`](../../docs/executable-workflow-engine-spec.md).
+>
+> **v0.15.15 release delta.** One addition, in tools. Engine `0.15.15`, tools `0.7.35`, and viewer
+> `0.4.35` provide unique artifact identities; engine and viewer differ from 0.15.14 only in their version.
+>
+> - **A locked Claude run takes photos inside its question** (`CliAgentRequest.images`), on the subscription
+>   or with `paid_api_key`. Claude sees them without any tool, so a photo from a stranger no longer needs
+>   `Read`. Limits, checked before the start: jpeg, png, webp and gif; 20 photos; 10 MB each and 100 MB
+>   together, counted as base64. A refusal names the photo by its position and the reason. Records keep
+>   only media type and size. A run without photos has the same command and input as before.
+> - Not tested: a container with the token, the paid key with photos, gif, and real photos. Tried for
+>   real with generated pictures: see "Photos in the question" in the tools README.
+> - A `ValidationError` of any `CliAgentRequest` no longer holds the input: `errors()[i]["input"]` is `None`.
 >
 > **v0.15.14 release delta.** Three fixes, in the engine and in tools. Engine `0.15.14`, tools `0.7.34`, and
 > viewer `0.4.34` provide unique artifact identities; the viewer differs from 0.15.13 only in its version.
@@ -385,8 +398,8 @@ domain models, provider clients, storage adapters, clocks, and side-effect deliv
 > suspension is still unsupported; equivalent sub-units are declared at top level. See
 > [the supported storage, expression and upgrade recipe](docs/operations.md#native-accepted-work-continuation-source-candidate).
 > This is deterministic producer proof, not consumer/provider acceptance or a released guarantee.
-> Current matrix: engine `0.15.14`, tools `0.7.34`, viewer `0.4.34`; the companions change behaviour
-> too (see the 0.15.14, 0.15.13, 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
+> Candidate matrix: engine `0.15.15`, tools `0.7.35`, viewer `0.4.35`; the companions change behaviour
+> too (see the 0.15.15, 0.15.14, 0.15.13, 0.15.12, 0.15.11, 0.15.10 and 0.15.8 deltas above), and both require engine `>=0.15.0,<0.16`. Declared-node timing is retained. Every rebuilt wheel has a distinct version.
 > This successor also recovers a committed delivery's full result or next full wait handle after
 > a caller-save loss: redeliver the original handle AND exact event, without effect replay.
 > In-flight duplicates still have no result. Outcomes are bound immutable values behind fresh
