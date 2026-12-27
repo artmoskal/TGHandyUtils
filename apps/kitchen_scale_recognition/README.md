@@ -11,6 +11,10 @@ It asks Claude Code under a subscription, through this repository's engine. It n
 The photo goes inside the question and Claude has no tools at all, so nothing written on a photo can make it open a file.
 A run that has a tool, or does not clearly say that it is not paid overage, gives no answer.
 
+The service stops when 2% or less of the subscription's allowance is left. It asks before the first call, and after that every call reports it.
+The call that reports 2% or less, or paid overage, withholds its own answer (`"reason": "allowance"`), and the next request does not start one.
+Paid overage shows only after a call has begun, so one such call can happen. To rule it out, switch overage off in the account.
+
 ## Requests and answers
 
 Every request needs the header `Authorization: Bearer <key>`. All four share the limits, the failure reasons and the error codes below.
