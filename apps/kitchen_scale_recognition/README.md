@@ -77,7 +77,22 @@ The values have the same keys and the same contradiction checks as `/label`; wha
     docker build -f apps/kitchen_scale_recognition/Dockerfile -t kitchen-scale-recognition .    # from the repository root, arm64 only
     docker run --read-only --tmpfs /tmp:size=64m -p 127.0.0.1:8080:8080 -e KITCHEN_SCALE_KEY -e CLAUDE_CODE_OAUTH_TOKEN kitchen-scale-recognition
 
-It runs as uid 10001, writes only to `/tmp` and needs no volume. Memory, measured on Linux: about 90 MiB at rest and 430 MiB at most with one 16 MiB photo, 470 with three at once; some 165 MiB of that is file cache. With a limit of 320 MiB these photos still worked. The pod is described in `.infra-k8s/kitchen-scale-recognition.app.yaml`.
+It runs as uid 10001, writes only to `/tmp` and needs no volume. The pod is described in `.infra-k8s/kitchen-scale-recognition.app.yaml`.
+
+Memory, as the highest use of the whole container in MiB (27 Dec 2026):
+
+| Request | With the `Read` tool (`8c2f5b4`) | Photo in the question |
+|---|---|---|
+| At rest | 92 to 94 | 91 to 93 |
+| Small photo | 272 | 271 |
+| 16 MiB photo | 411 to 413 | 422 to 436 |
+| Photo with a side of 9,856 pixels | 328 to 333 | 335 to 338 |
+| 9 MB photo, 24 megapixels | 365 | 379 |
+| Three 16 MiB photos at once | 485 to 486 | 467 to 468 |
+
+About 165 MiB of each peak is file cache, mostly Claude's own program file, which Linux takes back when memory is short.
+With a limit of 384 MiB both versions answered the largest photos, also three at once. With 320 MiB the new one still did; the old one was killed with three.
+Measured with this image, a limit of 512 MiB, `/tmp` in memory, the real Claude Code 2.1.358 and a stand-in for Anthropic's API. Not measured in a real pod.
 
 | Environment | Meaning |
 |---|---|
