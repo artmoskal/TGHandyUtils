@@ -31,7 +31,7 @@ They are handled one at a time. A second request waits, and its 80 seconds count
 
 Multipart form:
 
-- `photo`: a complete JPEG (its start and end markers are checked), at most 16 MiB for the whole request.
+- `photo`: a complete JPEG (one that is not built like a JPEG inside is refused too, so its metadata cannot reach Claude), at most 16 MiB for the whole request.
 - `meta`: `{"row": "...", "photo": "<file name>", "grams": 35.0, "earlier": [{"grams": 120.0, "parts": [["Tomatoes", 100]]}]}`
 
 | Case | HTTP | Body, always with the same `row` and `photo` |
@@ -130,7 +130,7 @@ It stops asking when 2% of the subscription's allowance is left. To learn that, 
 
 - Log: one line per request with the row (or which reading it was), state, reason and duration. No photo, prompt, value or food name.
 - Anthropic gets the photo, and for `/recognise` the grams and the names, shares and grams of the earlier rows. For `/estimate` it gets only the name.
-- Before Claude sees a photo, our code takes out what the camera wrote into it: place, time, device, comments, and the second picture that phones add. Only the rotation and the colour profile stay. The picture itself is not changed.
+- Before Claude sees a photo, our code takes out what the camera wrote into it: place, time, device, comments, small preview pictures, and the second picture that phones add. Only the rotation and the colour profile stay. The picture itself is not changed.
 - The photo is a temporary file during the call and is deleted afterwards, also after an error. Claude is told to keep no session.
 
 ## Tests

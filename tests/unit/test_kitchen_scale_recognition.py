@@ -21,7 +21,14 @@ from apps.kitchen_scale_recognition.jpeg import without_metadata
 
 pytestmark = pytest.mark.unit
 
-PHOTO = b"\xff\xd8\xff\xe0" + b"not a real picture" * 100 + b"\xff\xd9"
+
+
+def block(marker, body):
+    return bytes([0xFF, marker]) + (len(body) + 2).to_bytes(2) + body
+
+
+JFIF = block(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0")
+PHOTO = b"\xff\xd8" + JFIF + block(0xDA, b"scan") + b"not a real picture" * 100 + b"\xff\xd9"
 META = {"row": "1798473980_35.0g", "photo": "scale 1.jpg", "grams": 35.0,
         "earlier": [{"grams": 120.0, "parts": [["Tomatoes", 100]]}, {"grams": 5.0, "parts": []},
                     {"grams": 40.0, "parts": [["Rice", 80], ["", 20]]}]}
@@ -495,16 +502,12 @@ async def test_a_photo_that_shows_nothing_of_use(scale):
     assert (said["state"], said["kinds"], said["label"]) == ("ok", ["label"], {"state": "unreadable"})
 
 
-def block(marker, body):
-    return bytes([0xFF, marker]) + (len(body) + 2).to_bytes(2) + body
-
-
 def exif(*entries, order=">"):
     head = {">": b"MM", "<": b"II"}[order] + struct.pack(order + "HIH", 42, 8, len(entries))
     return block(0xE1, b"Exif\0\0" + head + b"".join(struct.pack(order + "HHIHH", *entry, 0) for entry in entries) + b"GPS 38.7 N")
 
 
-JFIF, ICC, ADOBE = block(0xE0, b"JFIF\0\1\1"), block(0xE2, b"ICC_PROFILE\0\1\1P3"), block(0xEE, b"Adobe\0d")
+ICC, ADOBE = block(0xE2, b"ICC_PROFILE\0\1\1P3"), block(0xEE, b"Adobe\0d\0\0\0\0\1")
 PICTURE = block(0xDB, b"table") + block(0xDA, b"scan") + b"\x12\xff\x00\x34\xff\xd0\x56" + block(0xC4, b"more") + block(0xDA, b"scan") + b"\x78\xff\xd9"
 ROTATION, PLACE = (0x0112, 3, 1, 6), (0x8825, 4, 1, 0)
 TURNED = block(0xE1, b"Exif\0\0MM\0*\0\0\0\x08\0\1\1\x12\0\3\0\0\0\1\0\6\0\0\0\0\0\0")
@@ -518,14 +521,29 @@ TURNED = block(0xE1, b"Exif\0\0MM\0*\0\0\0\x08\0\1\1\x12\0\3\0\0\0\1\0\6\0\0\0\0
     (block(0xE1, b"http://ns.adobe.com/xap/1.0/\0GPS") + block(0xED, b"Photoshop GPS") + block(0xFE, b"GPS") + PICTURE, PICTURE),
     (block(0xE2, b"MPF\0GPS") + PICTURE + b"\xff\xd8" + exif(PLACE) + PICTURE, PICTURE),  # the second picture of a phone
     *((block(0xE1, b"Exif\0\0" + broken) + PICTURE, PICTURE) for broken in (b"", b"GPS 38.7 N", b"MM\0*\xff\xff\xff\xffGPS", b"MM\0*\0\0\0\x08\0\x09GPS")),
-    (b"\xff\xe1\xff\xffExif", b"\xff\xe1\xff\xffExif"),  # not built like a JPEG
+    *((block(marker, name + b" GPS 38.7 N") + PICTURE, PICTURE) for marker in (0xFE, 0xE5, 0xF3) for name in (b"Adobe", b"JFIF\0", b"ICC_PROFILE\0")),
+    (block(0xE0, JFIF[4:-2] + b"\3\1GPS 38.7 N") + block(0xEE, ADOBE[4:] + b"GPS") + PICTURE, JFIF + ADOBE + PICTURE),
+    (exif(PLACE, ROTATION)[:-6] + b"8.7 N " + b"GPS 38.7 N" + PICTURE, TURNED + PICTURE),  # its length is too short
 ])
 async def test_claude_gets_the_photo_without_metadata(scale, before, after):
-    before, after = (b"\xff\xd8" + photo + (b"" if photo.endswith(b"\xff\xd9") else b"\xff\xd9") for photo in (before, after))
+    before, after = b"\xff\xd8" + before, b"\xff\xd8" + after
     scale.plan(named("Banana"))
     assert (await scale.post("/name", photo=before))[1]["state"] == "ok"
     assert scale.calls()[-1]["photos"] == [after.hex()]
     assert without_metadata(after) == after
+
+
+@pytest.mark.parametrize("inside", [
+    b"", b"GPS 38.7 N", exif(PLACE), exif(PLACE) + b"\xff\xe1\xff\xffExif", exif(PLACE) + b"\xff\xe1\0\1" + PICTURE,
+    b"\xff\xe1\0\x08Exif\0\0GPS" + b"\xff\xd8" + PICTURE,  # a block that ends too early, with a preview picture in it
+])
+async def test_a_file_without_a_clear_picture_never_reaches_claude(scale, inside):
+    scale.plan(named("Banana"))
+    photo = b"\xff\xd8" + inside + b"\xff\xd9"
+    assert await scale.ask(photo=photo) == (415, {**ECHO, "error": "the photo is not a JPEG"})
+    for path in ("/label", "/name", "/photo"):
+        assert await scale.post(path, photo=photo) == (415, {"error": "the photo is not a JPEG"})
+    assert scale.calls() == []
 
 
 async def test_an_estimate_from_a_name(scale):

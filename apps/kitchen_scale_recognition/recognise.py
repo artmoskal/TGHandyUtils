@@ -20,7 +20,7 @@ from ai_workflow_tools.cli_agents import (
     AllowanceError, AllowanceUnknown, CliAgentCapability, CliAgentRequest, ConsoleCliError, ConsoleLLMClient,
     check_subscription_allowance, claude_p, codex_exec)
 
-from .jpeg import without_metadata
+from .jpeg import NotAJpeg, without_metadata
 from .nutrition import (
     MAX_NAME, Guess, Label, Named, Seen, estimate_answer, label_answer, name_answer, photo_answer)
 
@@ -163,6 +163,8 @@ class Recogniser:
                     source="base64", data=base64.b64encode(without_metadata(photo.read())).decode("ascii"),
                     media_type="image/jpeg")]
                 return to_answer(await node.run(values, images=images))
+        except NotAJpeg:  # the caller's mistake, not a failed reading
+            raise
         except AllowanceError:
             return _failed("allowance")
         except TimeoutError:

@@ -8,16 +8,18 @@ import hmac
 import logging
 import os
 import sys
-from typing import IO, Annotated, Mapping
+from typing import IO, Annotated, Awaitable, Mapping
 
 from aiohttp import web
 from pydantic import AfterValidator, BaseModel, StringConstraints, ValidationError
 
+from .jpeg import NotAJpeg
 from .recognise import ROUTES, Meta, Recogniser
 
 logger = logging.getLogger("kitchen_scale_recognition")
 
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # aiohttp's own limit of 1 MiB is less than many photos
+NOT_A_JPEG = "the photo is not a JPEG"
 OTHER_WAYS_TO_PAY = {
     "claude-p": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"),
     "codex-exec": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "OPENAI_API_KEY", "CODEX_API_KEY"),
@@ -88,8 +90,17 @@ def _jpeg(photo: web.FileField, /, **echo: str) -> IO[bytes]:
     end = file.read()
     file.seek(0)
     if (start, end) != (b"\xff\xd8\xff", b"\xff\xd9"):
-        raise Refused(415, "the photo is not a JPEG", **echo)
+        raise Refused(415, NOT_A_JPEG, **echo)
     return file
+
+
+async def _read(reading: Awaitable[dict], /, **echo: str) -> dict:
+    """The answer, or 415 when the photo turns out at its turn not to be built like a JPEG. Claude never sees such a file."""
+
+    try:
+        return await reading
+    except NotAJpeg:
+        raise Refused(415, NOT_A_JPEG, **echo) from None
 
 
 def create_app(settings: Settings) -> web.Application:
@@ -108,7 +119,7 @@ def create_app(settings: Settings) -> web.Application:
         except ValidationError:
             raise Refused(400, "'meta' does not have the agreed shape") from None
         echo = {"row": asked.row, "photo": asked.photo}
-        answer = await recogniser.addition(_jpeg(photo, **echo), asked, arrived)
+        answer = await _read(recogniser.addition(_jpeg(photo, **echo), asked, arrived), **echo)
         return {**echo, **answer}, f"row={asked.row!r}"
 
     async def photo_only(request: web.Request) -> IO[bytes]:
@@ -118,13 +129,13 @@ def create_app(settings: Settings) -> web.Application:
         return _jpeg(photo)
 
     async def label(request: web.Request, arrived: float) -> tuple[dict, str]:
-        return await recogniser.label(await photo_only(request), arrived), "label"
+        return await _read(recogniser.label(await photo_only(request), arrived)), "label"
 
     async def name(request: web.Request, arrived: float) -> tuple[dict, str]:
-        return await recogniser.name(await photo_only(request), arrived), "name"
+        return await _read(recogniser.name(await photo_only(request), arrived)), "name"
 
     async def photo(request: web.Request, arrived: float) -> tuple[dict, str]:
-        return await recogniser.photo(await photo_only(request), arrived), "photo"
+        return await _read(recogniser.photo(await photo_only(request), arrived)), "photo"
 
     async def estimate(request: web.Request, arrived: float) -> tuple[dict, str]:
         try:
