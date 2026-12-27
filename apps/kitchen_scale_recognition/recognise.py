@@ -6,16 +6,19 @@ import asyncio
 import base64
 import json
 from pathlib import Path
-from typing import Any, Callable
+import tempfile
+from typing import IO, Any, Callable
 
 from pydantic import BaseModel, Field
 
-from ai_workflow_engine.engine.external import ExternalProcessCapability
-from ai_workflow_engine.llm_protocol import LLMRequest
+from ai_workflow_engine.llm_protocol import LLMRequest, LLMResponse
+from ai_workflow_engine.models import CapabilityContext, CapabilityResult, WorkflowGoal, WorkflowRunContext
 from ai_workflow_engine.parsing import WEAK_MODEL_CLEANER
 from ai_workflow_engine.transport_models import ImageInput
 from ai_workflow_engine.vision import StructuredVisionLLMNode
-from ai_workflow_tools.cli_agents import AllowanceError, AllowanceUnknown, ConsoleCliError, ConsoleLLMClient, claude_p, codex_exec
+from ai_workflow_tools.cli_agents import (
+    AllowanceError, AllowanceUnknown, CliAgentCapability, CliAgentRequest, ConsoleCliError, ConsoleLLMClient,
+    check_subscription_allowance, claude_p, codex_exec)
 
 from .nutrition import MAX_NAME, Guess, Label, Named, estimate_answer, label_answer, name_answer
 
@@ -24,11 +27,7 @@ ALLOWANCE_FLOOR = 0.02
 MAX_PARTS = 6
 
 ROUTES = {
-    "claude-p": (claude_p, (
-        "--no-session-persistence",  # otherwise Claude keeps a session file, probably with the photo
-        "--safe-mode", "--strict-mcp-config", "--setting-sources", "",  # nothing of the host's own Claude set-up
-        "--tools", "Read", "--allowedTools", "Read(./inputs/**)",
-    )),
+    "claude-p": (claude_p, ()),
     "codex-exec": (codex_exec, ("--skip-git-repo-check", "--ephemeral")),  # ephemeral: no session file
 }
 
@@ -55,36 +54,62 @@ class Answer(BaseModel):
     parts: list[Part] = Field(description="what the newest addition brought in; empty when nothing new can be seen")
 
 
-class _Runner(ExternalProcessCapability):
-    """Notes a refused Claude sign-in: the client reports it only as a failed run."""
+class _RunFailed(Exception):
+    """Claude gave no answer. ``reason`` is the caller's word for it."""
 
-    sign_in_refused = False
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
 
-    async def __call__(self, context, request):
-        self.sign_in_refused = False
-        result = await super().__call__(context, request)
-        try:
-            said = json.loads((result.output or {}).get("stdout") or "")
-        except (AttributeError, ValueError):
-            return result
-        if isinstance(said, dict) and said.get("is_error") is True:
-            self.sign_in_refused = (
-                said.get("api_error_status") == 401 or str(said.get("result")).startswith("Not logged in"))
-        return result
+
+class LockedClaude:
+    """Claude with the photo inside the question and no tools, so nothing written on a photo can make it open a file."""
+
+    provider_label, subscription_mode = claude_p.name, True
+
+    def __init__(self, model: str | None) -> None:
+        self._model = model
+        self._run = CliAgentCapability(claude_p, name="kitchen_scale", side_effects=[])
+        self._context = CapabilityContext(
+            goal=WorkflowGoal(workflow_type="kitchen_scale", objective="answer one question"),
+            run_context=WorkflowRunContext(workflow_id="kitchen_scale", workflow_type="kitchen_scale"))
+
+    async def __call__(self, request: LLMRequest) -> LLMResponse:
+        with tempfile.TemporaryDirectory(prefix="kitchen-scale-") as folder:
+            done = await self._run(self._context, CliAgentRequest(
+                prompt=request.user, images=request.images, model=self._model, allowed_tools=[], workspace_dir=folder,
+                timeout_s=ANSWER_LIMIT_S, expect_json_result=False, locked_subscription_run=True,
+                invocation_id=request.invocation_id))
+        if done.status != "accepted":
+            raise _RunFailed(_reason(done))
+        said = done.output
+        return LLMResponse(
+            text=said.text, model=said.answered_by or self._model or "", input_tokens=said.input_tokens,
+            output_tokens=said.output_tokens, total_tokens=said.input_tokens + said.output_tokens,
+            cost_class="subscription_notional", notional_usd=said.notional_cost_usd,
+            normalized_usage=said.normalized_usage, usage_error=said.usage_error, invocation_id=said.invocation_id)
+
+
+def _reason(done: CapabilityResult) -> str:
+    category = done.metadata.get("provider_error_diagnostic", {}).get("category")
+    if category == "authentication":
+        return "signin"
+    if done.metadata.get("agent_status") == "truncated":
+        return "timeout"
+    # A finished run that is paid as overage, or does not say: the subscription has nothing left that we may use.
+    overage = "overage" in (done.error or "") and not getattr(done.output, "returncode", None)
+    return "allowance" if overage or category == "quota_capacity_rate_limit" else "model"
 
 
 class Recogniser:
     def __init__(self, route: str, model: str | None) -> None:
-        flavor, extra_argv = ROUTES[route]
         self._one_at_a_time = asyncio.Lock()
-        self._runner = _Runner()
-        # Without the allowance check, only to learn why that check got no answer.
-        self._bare = ConsoleLLMClient(
-            flavor, model="haiku" if route == "claude-p" else model, timeout_s=ANSWER_LIMIT_S,
-            extra_argv=extra_argv, external_runner=self._runner)
-        llm = ConsoleLLMClient(
-            flavor, model=model, timeout_s=ANSWER_LIMIT_S, extra_argv=extra_argv,
-            external_runner=self._runner, allowance_floor=ALLOWANCE_FLOOR)
+        self._flavor, extra_argv = ROUTES[route]
+        if self._flavor is claude_p:
+            llm, self._small = LockedClaude(model), LockedClaude("haiku")
+        else:
+            llm = self._small = ConsoleLLMClient(
+                self._flavor, model=model, timeout_s=ANSWER_LIMIT_S, extra_argv=extra_argv)
 
         def node(prompt: str, output_model: type[BaseModel], *inputs: str) -> StructuredVisionLLMNode:
             return StructuredVisionLLMNode(
@@ -99,39 +124,43 @@ class Recogniser:
 
     # Each returns the answer's ``state`` with its fields or ``reason``. ``arrived`` is the event loop's time of the request.
 
-    async def addition(self, photo: bytes, meta: Meta, arrived: float) -> dict:
+    async def addition(self, photo: IO[bytes], meta: Meta, arrived: float) -> dict:
         values = {"grams": f"{meta.grams:g}", "earlier": _earlier_text(meta.earlier)}
         return await self._ask(self._addition, values, photo, arrived, _parts_answer)
 
-    async def label(self, photo: bytes, arrived: float) -> dict:
+    async def label(self, photo: IO[bytes], arrived: float) -> dict:
         return await self._ask(self._label, {}, photo, arrived, label_answer)
 
-    async def name(self, photo: bytes, arrived: float) -> dict:
+    async def name(self, photo: IO[bytes], arrived: float) -> dict:
         return await self._ask(self._name, {}, photo, arrived, name_answer)
 
     async def estimate(self, name: str, arrived: float) -> dict:
         return await self._ask(
             self._estimate, {"name": json.dumps(name, ensure_ascii=False)}, None, arrived, estimate_answer)
 
-    async def _ask(self, node: StructuredVisionLLMNode, values: dict[str, str], photo: bytes | None, arrived: float,
+    async def _ask(self, node: StructuredVisionLLMNode, values: dict[str, str], photo: IO[bytes] | None, arrived: float,
                    to_answer: Callable[[Any], dict]) -> dict:
-        images = [] if photo is None else [
-            ImageInput(source="base64", data=base64.b64encode(photo).decode("ascii"), media_type="image/jpeg")]
         try:
             async with asyncio.timeout_at(arrived + ANSWER_LIMIT_S), self._one_at_a_time:
                 try:
-                    return to_answer(await node.run(values, images=images))
+                    await check_subscription_allowance(self._flavor, floor=ALLOWANCE_FLOOR)
                 except AllowanceUnknown:
                     # A refused sign-in shows here first, as "unknown". One tiny text call tells the two apart.
-                    await self._bare(LLMRequest(user="Reply ok"))
+                    await self._small(LLMRequest(user="Reply ok"))
                     raise
+                # Read only now: a photo that waits for its turn stays in /tmp.
+                images = [] if photo is None else [ImageInput(
+                    source="base64", data=base64.b64encode(photo.read()).decode("ascii"), media_type="image/jpeg")]
+                return to_answer(await node.run(values, images=images))
         except AllowanceError:
             return _failed("allowance")
         except TimeoutError:
             return _failed("timeout")
-        except ConsoleCliError as error:
+        except _RunFailed as error:
+            return _failed(error.reason)
+        except ConsoleCliError as error:  # only Codex
             category = getattr(error.provider_error_diagnostic, "category", "")
-            if self._runner.sign_in_refused or category == "authentication":
+            if category == "authentication":
                 return _failed("signin")
             if error.failure_kind == "timeout":
                 return _failed("timeout")

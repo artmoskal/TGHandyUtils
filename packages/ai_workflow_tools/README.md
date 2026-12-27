@@ -245,11 +245,14 @@ result = await claude(context, CliAgentRequest(
 
 - Only in a locked run of `claude_p`, on the subscription or with `paid_api_key`. Everything else about
   the run stays as above, and a run without photos is sent exactly as before.
-- Limits, checked before the start: jpeg, png, webp or gif; 20 photos; 10,000,000 bytes per photo as
-  base64 (7.5 MB as a file); 100,000,000 for all of them together. The first and third are
+- Limits, checked before the start: jpeg, png, webp or gif; 20 photos; 23,000,000 bytes per photo as
+  base64 (17 MB as a file); 100,000,000 for all of them together. The types are
   [Anthropic's](https://platform.claude.com/docs/en/build-with-claude/vision). 20 is ours, because with
   more than 20 no side may be over 3,000 pixels; so is the total, under Anthropic's 128 MB per request.
-  Not checked: Anthropic also refuses a photo with a side over 8,000 pixels.
+- **Anthropic itself takes at most 10 MB per photo as base64 and 8,000 pixels per side. Above that we rely
+  on Claude Code making the photo smaller before it sends it.** Its documentation does not say so. Seen on
+  2.1.358 with photos of 12 and 22 MB as base64 and with a side of 9,856 pixels. A version that stops doing
+  it gives a failed run, not a refusal before the start.
 - A refusal names the photo by its position, counted from 1, and the reason, for example `photo 3: it is
   given as image/jpeg, but its bytes are image/webp`. It is a `ValidationError` where you build the request.
 - The engine takes no photo as the input of a step. Build the request inside the step, from a path or an id.

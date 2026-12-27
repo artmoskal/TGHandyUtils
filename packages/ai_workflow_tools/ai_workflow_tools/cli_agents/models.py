@@ -45,7 +45,8 @@ LOCKED_RUN_EXTRA_FLAGS = ("--system-prompt", "--append-system-prompt", "--effort
 # Photos in the question of a locked run. Anthropic's limits (platform.claude.com/docs/en/build-with-claude/vision,
 # "Request limits", read 27 Dec 2026): these four types, 10 MB per image as base64, 128 MB per request. More than
 # 20 images in one request may have no side over 3,000 pixels, so 20 is our limit. Our limit for all of them
-# together leaves room for the text.
+# together leaves room for the text. Ours for one is above 10 MB, because Claude Code makes larger photos smaller
+# itself (seen on 2.1.358 up to 22.2 MB and 9,856 pixels, not documented).
 IMAGE_SIGNATURES = {
     "image/jpeg": lambda raw: raw.startswith(b"\xff\xd8\xff"),
     "image/png": lambda raw: raw.startswith(b"\x89PNG\r\n\x1a\n"),
@@ -53,7 +54,7 @@ IMAGE_SIGNATURES = {
     "image/gif": lambda raw: raw.startswith((b"GIF87a", b"GIF89a")),
 }
 MAX_IMAGES = 20
-MAX_IMAGE_BASE64 = 10_000_000
+MAX_IMAGE_BASE64 = 23_000_000
 MAX_IMAGES_BASE64 = 100_000_000
 
 

@@ -8,11 +8,13 @@ One small HTTP service that reads food photos:
 - `POST /estimate`: estimates nutrition values from a food's name, without a photo.
 
 It asks Claude Code under a subscription, through this repository's engine. It never uses a paid API key.
+The photo goes inside the question and Claude has no tools at all, so nothing written on a photo can make it open a file.
+A run that has a tool, or does not clearly say that it is not paid overage, gives no answer.
 
 ## Requests and answers
 
 Every request needs the header `Authorization: Bearer <key>`. All four share the limits, the failure reasons and the error codes below.
-They are handled one at a time. A second request waits, and its 80 seconds count from its arrival.
+They are handled one at a time. A second request waits, and its 80 seconds count from its arrival. Its photo waits in `/tmp`, not in our memory.
 `GET /healthz` needs no key and says only that the service is up, not that Claude is signed in.
 
 | Case | HTTP | Body |
@@ -57,7 +59,7 @@ Multipart form with a `photo` as above.
 
     {"state": "ok", "name": "Banana", "sure": true, "also": ["Plantain"]}
 
-Names are as general as in a food composition table, with no brand. `also` has at most two. `{"state": "unknown"}`: nothing could be named.
+Names are as general as in a food composition table, with no brand. "Raw" is said only of food that is normally cooked, and side dishes are left out. `also` has at most two. `{"state": "unknown"}`: nothing could be named.
 
 ### `/estimate`
 
@@ -75,7 +77,7 @@ The values have the same keys and the same contradiction checks as `/label`; wha
     docker build -f apps/kitchen_scale_recognition/Dockerfile -t kitchen-scale-recognition .    # from the repository root, arm64 only
     docker run --read-only --tmpfs /tmp:size=64m -p 127.0.0.1:8080:8080 -e KITCHEN_SCALE_KEY -e CLAUDE_CODE_OAUTH_TOKEN kitchen-scale-recognition
 
-It runs as uid 10001, writes only to `/tmp` and needs no volume. The pod is described in `.infra-k8s/kitchen-scale-recognition.app.yaml`.
+It runs as uid 10001, writes only to `/tmp` and needs no volume. Memory, measured on Linux: about 90 MiB at rest and 430 MiB at most with one 16 MiB photo, 470 with three at once; some 165 MiB of that is file cache. With a limit of 320 MiB these photos still worked. The pod is described in `.infra-k8s/kitchen-scale-recognition.app.yaml`.
 
 | Environment | Meaning |
 |---|---|

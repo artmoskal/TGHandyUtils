@@ -1,6 +1,7 @@
 """The kitchen scale service against a stand-in ``claude`` that answers in the real shapes (Claude Code 2.1.358, 25 Dec 2026)."""
 
 import asyncio
+import io
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 import pytest
 
 from ai_workflow_tools.cli_agents import allowance
-from apps.kitchen_scale_recognition import recognise
+from apps.kitchen_scale_recognition import app as recognise_app, recognise
 from apps.kitchen_scale_recognition.app import OTHER_WAYS_TO_PAY, Settings, SettingsError, create_app
 
 pytestmark = pytest.mark.unit
@@ -24,13 +25,15 @@ META = {"row": "1798473980_35.0g", "photo": "scale 1.jpg", "grams": 35.0,
                     {"grams": 40.0, "parts": [["Rice", 80], ["", 20]]}]}
 
 CLAUDE = """#!%s
-import json, os, sys, time
+import base64, json, os, sys, time
 from pathlib import Path
 here = Path(__file__).parent
 plan = json.loads((here / "plan.json").read_text())
-kind = "allowance" if "stream-json" in sys.argv else "run"
-call = {"kind": kind, "argv": sys.argv[1:], "start": time.time(), "said": sys.stdin.read(),
-        "photos": [p.read_bytes().hex() for p in sorted(Path("inputs").glob("*"))]}
+kind = "run" if "DISABLE_UPDATES" in os.environ else "allowance"  # only a locked run sets it
+call = {"kind": kind, "argv": sys.argv[1:], "start": time.time(), "said": sys.stdin.read(), "photos": []}
+if "--input-format" in sys.argv:
+    *photos, text = json.loads(call["said"])["message"]["content"]
+    call.update(said=text["text"], photos=[base64.b64decode(p["source"]["data"]).hex() for p in photos])
 number = sum(json.loads(line)["kind"] == kind for line in open(here / "calls.jsonl"))
 if kind == "run":
     time.sleep(plan["sleep"])
@@ -38,6 +41,10 @@ call["end"] = time.time()
 with open(here / "calls.jsonl", "a") as log:
     log.write(json.dumps(call) + "\\n")
 answers = plan[kind]
+if kind == "run":
+    print(json.dumps(plan["init"]), flush=True)
+    if plan["event"]:
+        print(json.dumps(plan["event"]), flush=True)
 for line in answers[min(number, len(answers) - 1)]:
     print(json.dumps(line), flush=True)
 sys.exit(plan["exit"])
@@ -61,9 +68,10 @@ def parts(*rows):
     return result(json.dumps({"parts": [{"name": n, "share": s, "sure": sure} for n, s, sure in rows]}))
 
 
-REFUSED = result("Failed to authenticate. API Error: 401 OAuth access token is invalid.", is_error=True,
-                 api_error_status=401, api_error_type="authentication_error")
-NOT_SIGNED_IN = result("Not logged in \u00b7 Please run /login", is_error=True)
+NO_SIGN_IN = {"type": "assistant", "error": "authentication_failed", "message": {"content": []}}
+REFUSED = [NO_SIGN_IN, *result("Failed to authenticate. API Error: 401 OAuth access token is invalid.", is_error=True,
+                               api_error_status=401, api_error_type="authentication_error")]
+NOT_SIGNED_IN = [NO_SIGN_IN, *result("Not logged in \u00b7 Please run /login", is_error=True)]
 
 
 @pytest.fixture
@@ -84,9 +92,10 @@ async def scale(tmp_path, monkeypatch):
     class Scale:
         left = scratch
 
-        def plan(self, *run, allowance=None, sleep=0, exit=0):
-            (folder / "plan.json").write_text(json.dumps(
-                {"run": run, "allowance": [allowance or allowance_answer(0.5)], "sleep": sleep, "exit": exit}))
+        def plan(self, *run, allowance=None, sleep=0, exit=0, init=INIT, event=allowance_answer(0.5)[1]):
+            (folder / "plan.json").write_text(json.dumps({
+                "run": run, "allowance": [allowance or allowance_answer(0.5)], "sleep": sleep, "exit": exit,
+                "init": init, "event": None if exit else event}))
 
         def calls(self, kind="run"):
             calls = [json.loads(line) for line in (folder / "calls.jsonl").read_text().splitlines()]
@@ -127,7 +136,7 @@ async def test_one_ingredient(scale, caplog):
     assert '{"name": "not recognised", "share": 20.0}' in call["said"]
     argv = " ".join(call["argv"])
     assert "--no-session-persistence" in argv and "--model sonnet" in argv
-    assert "--tools Read --allowedTools Read(./inputs/**)" in argv
+    assert "--tools  --safe-mode" in argv and "--allowedTools" not in argv  # no tools at all
     line, = [r.getMessage() for r in caplog.records if r.name == "kitchen_scale_recognition"]
     assert line.startswith("row='1798473980_35.0g' state=ok reason=- duration=")
     assert list(scale.left.iterdir()) == []
@@ -198,6 +207,29 @@ async def test_another_error_of_claude(scale):
     assert (await scale.ask())[1]["reason"] == "model"
 
 
+@pytest.mark.parametrize("wrong, reason", [
+    ({"init": {**INIT, "tools": ["Read"]}}, "model"),
+    ({"init": {**INIT, "apiKeySource": "ANTHROPIC_API_KEY"}}, "model"),
+    ({"event": None}, "allowance"),  # it does not say whether it is paid overage
+    ({"event": {"type": "rate_limit_event", "rate_limit_info": {"isUsingOverage": True}}}, "allowance"),
+])
+async def test_a_run_that_is_not_what_we_asked_for_gives_no_answer(scale, wrong, reason):
+    scale.plan(parts(("Sugar", 100, True)), **wrong)
+    assert await scale.ask() == (200, {**ECHO, "state": "failed", "reason": reason})
+
+
+async def test_a_photo_that_waits_is_not_read_into_memory(scale):
+    scale.plan(named("Banana"), sleep=0.5)
+    recogniser, clock = recognise.Recogniser("claude-p", "sonnet"), asyncio.get_running_loop().time
+    first, second = io.BytesIO(PHOTO), io.BytesIO(PHOTO)
+    running = [asyncio.create_task(recogniser.name(photo, clock())) for photo in (first, second)]
+    while not first.tell():
+        await asyncio.sleep(0.01)
+    assert second.tell() == 0
+    assert [said["state"] for said in await asyncio.gather(*running)] == ["ok", "ok"]
+    assert [call["photos"] for call in scale.calls()] == [[PHOTO.hex()]] * 2
+
+
 async def test_the_time_limit(scale, monkeypatch):
     monkeypatch.setattr(recognise, "ANSWER_LIMIT_S", 1.5)
     scale.plan(parts(("Sugar", 100, True)), sleep=30)
@@ -247,7 +279,10 @@ async def test_what_the_caller_got_wrong(scale):
 
 async def test_a_photo_of_several_megabytes(scale):
     scale.plan(parts(("Sugar", 100, True)))
-    assert (await scale.ask(photo=PHOTO[:-2] + bytes(5_000_000) + PHOTO[-2:]))[0] == 200
+    for size in (5_000_000, recognise_app.MAX_REQUEST_BYTES - 10_000):  # the largest that the service takes
+        big = PHOTO[:-2] + bytes(size - len(PHOTO)) + PHOTO[-2:]
+        assert (await scale.ask(photo=big))[1]["state"] == "ok"
+        assert scale.calls()[-1]["photos"] == [big.hex()]
     assert list(scale.left.iterdir()) == []
 
 

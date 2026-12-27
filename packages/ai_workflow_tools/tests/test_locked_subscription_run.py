@@ -390,7 +390,7 @@ async def test_twelve_photos_of_two_and_a_half_megabytes_arrive_whole(claude, ca
     ([photo(), photo(raw=STARTS["image/webp"])], "photo 2: it is given as image/jpeg, but its bytes are image/webp"),
     ([photo(raw=b"<html>")], "photo 1: .* none of the known types"),
     ([photo()] * 21, "21 photos, at most 20"),
-    ([photo(), photo(size=7_500_001)], "photo 2: 10,000,\\d+ bytes as base64, at most 10,000,000"),
+    ([photo(), photo(size=17_250_001)], "photo 2: 23,000,\\d+ bytes as base64, at most 23,000,000"),
     ([photo(size=7_000_000)] * 11, "photo 11: with it the photos have .* at most 100,000,000 together"),
 ])
 def test_a_photo_that_cannot_be_sent_is_refused_by_its_position(images, reason):

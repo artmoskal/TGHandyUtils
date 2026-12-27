@@ -6,8 +6,9 @@ import asyncio
 from dataclasses import dataclass
 import hmac
 import logging
+import os
 import sys
-from typing import Annotated, Mapping
+from typing import IO, Annotated, Mapping
 
 from aiohttp import web
 from pydantic import AfterValidator, BaseModel, StringConstraints, ValidationError
@@ -78,12 +79,17 @@ async def _form(request: web.Request) -> Mapping:
         raise Refused(400, "not a readable multipart form") from None
 
 
-def _jpeg(photo: web.FileField, /, **echo: str) -> bytes:
-    with photo.file:
-        data = photo.file.read()
-    if not (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")):
+def _jpeg(photo: web.FileField, /, **echo: str) -> IO[bytes]:
+    """The upload's file, looked at but not read: aiohttp keeps a larger one on disk, and closes it after the request."""
+
+    file = photo.file
+    start, size = file.read(3), file.seek(0, os.SEEK_END)
+    file.seek(max(0, size - 2))
+    end = file.read()
+    file.seek(0)
+    if (start, end) != (b"\xff\xd8\xff", b"\xff\xd9"):
         raise Refused(415, "the photo is not a JPEG", **echo)
-    return data
+    return file
 
 
 def create_app(settings: Settings) -> web.Application:
@@ -105,7 +111,7 @@ def create_app(settings: Settings) -> web.Application:
         answer = await recogniser.addition(_jpeg(photo, **echo), asked, arrived)
         return {**echo, **answer}, f"row={asked.row!r}"
 
-    async def photo_only(request: web.Request) -> bytes:
+    async def photo_only(request: web.Request) -> IO[bytes]:
         photo = (await _form(request)).get("photo")
         if not isinstance(photo, web.FileField):
             raise Refused(400, "the form needs a file 'photo'")
