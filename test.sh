@@ -227,10 +227,17 @@ mkdir -p test-results
 IMAGE_INPUTS="$(cd "$REPO_ROOT" && cat pyproject.toml uv.lock infra/Dockerfile infra/docker-compose.test.yml packages/*/pyproject.toml 2>/dev/null | cksum | awk '{print $1}')" || true
 export TG_TEST_IMAGE_INPUTS="$IMAGE_INPUTS"
 echo "Test image inputs: $IMAGE_INPUTS"
-BUILT_INPUTS="$(docker image inspect --format '{{index .Config.Labels "tghandyutils.test-image-inputs"}}' "${COMPOSE_PROJECT_NAME}-${TEST_SERVICE}" 2>/dev/null || true)"
+TEST_IMAGE="${COMPOSE_PROJECT_NAME}-${TEST_SERVICE}"
+BUILT_INPUTS="$(docker image inspect --format '{{index .Config.Labels "tghandyutils.test-image-inputs"}}' "$TEST_IMAGE" 2>/dev/null || true)"
 if [ "$BUILT_INPUTS" != "$IMAGE_INPUTS" ]; then
     echo "📦 Building the test image (missing, or its dependencies changed)..."
+    OLD_IMAGE="$(docker image inspect --format '{{.Id}}' "$TEST_IMAGE" 2>/dev/null || true)"
     docker-compose -f docker-compose.test.yml build "$TEST_SERVICE"
+    # The new image takes over the name and Docker keeps the old one without a name: remove it, or
+    # every change of a dependency leaves gigabytes behind. One with another name, or in use, stays.
+    if [ -n "$OLD_IMAGE" ] && [ "$(docker image inspect --format '{{len .RepoTags}}' "$OLD_IMAGE" 2>/dev/null)" = "0" ]; then
+        docker rmi "$OLD_IMAGE" >/dev/null 2>&1 && echo "🧹 Removed the replaced test image." || true
+    fi
 fi
 
 # Function to run tests (with or without batching)
