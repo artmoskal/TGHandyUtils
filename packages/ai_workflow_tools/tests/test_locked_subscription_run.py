@@ -453,20 +453,31 @@ async def test_nothing_of_a_photo_reaches_the_record_of_a_run(claude, tmp_path, 
     assert [body["images"] for body in bodies] == [[{"media_type": "image/png", "bytes": len(base64.b64decode(one.data))}]]
 
 
-async def test_the_engines_own_record_of_the_request_has_only_type_and_size(claude, capability_context):
+@pytest.mark.parametrize("how", ["built", "copied dict", "copied photo", "assigned"])
+@pytest.mark.parametrize("size", [40, 5_000])
+@pytest.mark.filterwarnings("error")
+async def test_the_engines_own_record_of_the_request_has_only_type_and_size(claude, capability_context, how, size):
     details, registry = InMemoryDetailSink(), CapabilityRegistry()
-    ask, one = CliAgentCapability(claude.flavor, name="ask", side_effects=[]), photo(size=5_000)
+    ask = CliAgentCapability(claude.flavor, name="ask", side_effects=[])
     registry.register(ask.spec, ask)
+    one = photo("image/png", size).model_copy(update={"role": "bedroom-of-the-seller", "metadata": {"file": "seller.jpg"}})
     request = CliAgentRequest(
         prompt="What does it cost?", allowed_tools=[], json_schema=SCHEMA, timeout_s=30, locked_subscription_run=True,
-        images=[one.model_copy(update={"role": "bedroom-of-the-seller", "metadata": {"file": "seller.jpg"}})])
+        images=[one] if how == "built" else [])
+    if how.startswith("copied"):
+        request = request.model_copy(update={"images": [one.model_dump() if how == "copied dict" else one]})
+    elif how == "assigned":
+        request.images = (one,)
     with workflow_usage_scope(WorkflowUsageContext(capability_context.run_context, claude.summary, WorkflowBudget())):
         done = await CapabilityRuntime(registry, detail_sink=details, capture_detail_text=True).invoke(
             "ask", request, capability_context)
-    assert done.status == "accepted", done.error
+    assert done.status == "accepted", done.error  # the run checks the photo itself
+    assert one.data in claude.seen["stdin"]
     record, = [detail for detail in details.details if detail.kind == "tool_payload"]
     record = record.model_dump_json()
-    assert '{"media_type":"image/jpeg","bytes":5004}' in record.replace(" ", "")
+    assert "What does it cost?" in record
+    assert ('{"media_type":"image/png","bytes":%d}' % len(base64.b64decode(one.data)) in record) == (how == "built")
+    assert ("unchecked photo, left out" in record) == (how != "built")
     for hidden in (one.data[:30], one.fingerprint()["sha12"], "seller"):
         assert hidden not in record
 

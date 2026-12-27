@@ -146,7 +146,7 @@ class CliAgentCapability:
         elif request.locked_subscription_run or request.images:
             # The lists of a built request can still be changed. Check it again, and use only this copy.
             try:
-                request = CliAgentRequest.model_validate(request.model_dump())
+                request = CliAgentRequest.model_validate(request.model_dump(warnings=False))
             except ValidationError as refused:
                 reasons = "; ".join(error["msg"] for error in refused.errors(include_input=False, include_url=False))
                 return CapabilityResult(

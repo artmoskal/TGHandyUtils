@@ -181,6 +181,20 @@ class CliAgentRequest(BaseModel):
             )
         return self
 
+    @property
+    def fingerprint(self) -> Any:
+        """What a run's record keeps of a request with photos; None without photos, then it keeps the fields.
+
+        The engine writes that record before the run checks the request again, and ``model_copy`` or an
+        assignment can have put in anything. So a photo that is not a checked one is left out here.
+        """
+
+        if not self.images:
+            return None
+        kept = [image.fingerprint() if isinstance(image, _QuestionPhoto) else "unchecked photo, left out"
+                for image in self.images]
+        return lambda: {name: kept if name == "images" else getattr(self, name) for name in type(self).model_fields}
+
     @field_serializer("images")
     def _images_as_a_list(self, images: Tuple[ImageInput, ...]) -> List[ImageInput]:
         return list(images)  # a dumped request can be the input of a run, which takes JSON types only
