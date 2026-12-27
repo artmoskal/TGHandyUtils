@@ -457,8 +457,8 @@ async def test_a_pack_with_everything_on_it(scale, caplog):
     assert call["photos"] == [PHOTO.hex()] and "{label_rules}" not in call["said"]
     for rule in ("A decimal comma is a decimal point.", "No brand, variety, amount or comment."):  # those of /label and /name
         assert rule in call["said"]
-    line, = [r.getMessage() for r in caplog.records if r.name == "kitchen_scale_recognition"]
-    assert line.startswith("photo state=ok reason=- duration=")
+    *_, line = [r.getMessage() for r in caplog.records if r.name == "kitchen_scale_recognition"]
+    assert line.startswith("photo state=ok reason=- duration=") and "Oat" not in line and "4006" not in line
 
 
 async def test_units_are_not_multiplied(scale):
