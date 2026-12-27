@@ -4887,23 +4887,29 @@ async def test_child_window_reaps_process_backed_descendant(tmp_path):
             workflow_type="parent", safety=SafetyPolicy(allowed_side_effects=["external_call"])
         ),
     )
-    result = await engine.run(
-        "parent",
-        dict(  # S1: run data is plain JSON; the capability builds its request
-            command=[
-                sys.executable,
-                # These two synthetic programs use ONLY stdlib. Do not spend
-                # their unchanged 0.5s containment window on site/.pth hooks.
-                "-S",
-                "-c",
-                parent_script,
-                child_script,
-                str(descendant_pid_file),
-                str(escaped),
-                str(started),
-            ],
-        ),
-    )
+    # On a busy machine the descendant's own interpreter may not start within the real 0.5s window
+    # (3 of 400 runs, 27 Dec 2026). Such a run says nothing about reaping, so only this set-up is
+    # tried again. Every assertion below is checked once, on the run in which the descendant started.
+    for _ in range(10):
+        result = await engine.run(
+            "parent",
+            dict(  # S1: run data is plain JSON; the capability builds its request
+                command=[
+                    sys.executable,
+                    # These two synthetic programs use ONLY stdlib. Do not spend
+                    # their unchanged 0.5s containment window on site/.pth hooks.
+                    "-S",
+                    "-c",
+                    parent_script,
+                    child_script,
+                    str(descendant_pid_file),
+                    str(escaped),
+                    str(started),
+                ],
+            ),
+        )
+        if descendant_pid_file.exists():
+            break
 
     # POSITIVE start evidence first: a spawn failure must not pass this test.
     assert started.exists(), "the process never started; this test would prove nothing about reaping"
