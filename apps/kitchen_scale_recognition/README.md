@@ -65,7 +65,8 @@ JSON body `{"name": "Cooked white rice"}`: one line, 1 to 100 characters.
     {"state": "ok", "basis": "100 g", "values": {"energy_kcal": {"value": 130}, "energy_kj": {"value": 543.9}, "proteins": {"value": 2.7}},
      "estimate": true, "confidence": "high"}
 
-The values have the same keys and the same contradiction checks as `/label`; what Claude cannot estimate is left out. Our code computes kJ from kcal and sodium from salt.
+The values have the same keys and the same contradiction checks as `/label`; what Claude cannot estimate is left out.
+`carbohydrates` are always without fiber, as on labels in the EU, and `fiber` is a value of its own. (`/label` copies what the pack prints: on an American pack, total carbohydrate includes the fiber.) Our code computes kJ from kcal and sodium from salt.
 `{"state": "unknown"}`: not a food, or too vague.
 
 ## Run

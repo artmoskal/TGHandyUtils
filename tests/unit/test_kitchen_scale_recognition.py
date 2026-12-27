@@ -345,6 +345,17 @@ async def test_what_lowers_the_confidence(scale, changed, confidence):
     assert (await scale.post("/label"))[1]["confidence"] == "low"
 
 
+async def test_energy_from_fiber_is_no_contradiction(scale):
+    husk = {"energy_kcal": 200, "proteins": 2, "carbohydrates": 2, "fat": 1, "fiber": 85}  # psyllium: 170 kcal are fiber
+    scale.plan(result(json.dumps({**RICE, **husk})))
+    assert (await scale.post("/estimate", NAME_JSON))[1]["confidence"] == "high"
+    rows = [row("energy", 200, "kcal"), *(row(key, value) for key, value in husk.items() if key != "energy_kcal")]
+    scale.plan(label(rows))
+    assert (await scale.post("/label"))[1]["confidence"] == "high"
+    scale.plan(label(rows[:-1]))  # without the fiber the energy has no source
+    assert (await scale.post("/label"))[1]["confidence"] == "low"
+
+
 @pytest.mark.parametrize("salts", [(0.9, 9), (9, 0.9)])
 async def test_a_value_read_twice_differently_is_not_sure(scale, salts):
     scale.plan(label([row("fat", 15), *(row("salt", salt) for salt in salts)]))
@@ -371,6 +382,7 @@ async def test_an_estimate_from_a_name(scale):
             "proteins": 2.7, "salt": 0.01, "sodium": 0.004}.items()}}
     call, = scale.calls()
     assert call["photos"] == [] and '\n"Cooked white rice"\n' in call["said"]
+    assert "WITHOUT fiber" in call["said"]
 
     scale.plan(result(json.dumps({**RICE, "sugars": 40})))
     assert (await scale.post("/estimate", NAME_JSON))[1]["confidence"] == "low"

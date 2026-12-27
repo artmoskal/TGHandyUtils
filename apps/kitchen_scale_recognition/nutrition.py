@@ -65,7 +65,7 @@ class Guess(BaseModel):
     energy_kcal: float | None = Field(ge=0)
     fat: float | None = Field(ge=0)
     saturated_fat: float | None = Field(ge=0)
-    carbohydrates: float | None = Field(ge=0)
+    carbohydrates: float | None = Field(ge=0, description="without fiber")
     sugars: float | None = Field(ge=0)
     fiber: float | None = Field(ge=0)
     proteins: float | None = Field(ge=0)
