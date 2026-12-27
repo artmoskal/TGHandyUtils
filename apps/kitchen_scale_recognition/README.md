@@ -43,12 +43,12 @@ Multipart form with a `photo` as above.
      "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": true}],
      "confidence": "high", "derived_from_serving": false, "name": "Oat biscuits"}
 
-- `values` holds what is printed of `energy_kcal`, `energy_kj`, `fat`, `saturated_fat`, `carbohydrates`, `sugars`, `fiber`, `proteins`, `salt` and `sodium`. All are grams except energy; milligrams on the pack are converted. "<0.5 g" is given as 0.5 and a trace as 0.
+- `values` holds what is printed of `energy_kcal`, `energy_kj`, `fat`, `saturated_fat`, `carbohydrates`, `sugars`, `fiber`, `proteins`, `salt` and `sodium`. All are grams except energy; milligrams on the pack are converted. "<0.5 g" is given as 0.5 and a trace as 0, both not sure.
 - `other` keeps the printed unit. Names are Open Food Facts' keys where our list has one, otherwise plain English.
 - `basis` is `100 g` or `100 ml`. With no column per 100, our code computes the values from the serving size in g or ml, and `derived_from_serving` is true.
 - `as` is empty for the food as sold, which is taken if the pack has both. Otherwise it is the state the table is for, such as `prepared` or `drained`.
-- `confidence` is `high`, `medium` or `low`. It is at most `medium` if a value is not sure, and `low` if the numbers contradict each other: sugars above carbohydrates, saturated fat above fat, kJ far from kcal, or energy far from what protein, carbohydrates and fat give. That sum knows neither alcohol nor sugar alcohols, so drinks and sweets with much of them come out `low`.
-- `{"state": "unreadable"}` and nothing else: blurred, cut off, no table, or values only per serving without a size in g or ml.
+- `confidence` is `high`, `medium` or `low`. It is at most `medium` if one of the `values` is not sure, and `low` if the numbers contradict each other: the same value read twice differently, sugars above carbohydrates, saturated fat above fat, kJ far from kcal, or energy far from what protein, carbohydrates and fat give. That sum knows neither alcohol nor sugar alcohols, so drinks and sweets with much of them come out `low`.
+- `{"state": "unreadable"}` and nothing else: blurred, cut off, no table, or no g or ml to say what the values are for.
 
 ### `/name`
 

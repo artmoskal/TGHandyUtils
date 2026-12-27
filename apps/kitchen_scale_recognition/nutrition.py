@@ -43,7 +43,7 @@ class Row(BaseModel):
 
 class Label(BaseModel):
     readable: bool
-    per_100_unit: Unit | None = Field(description="g or ml of the column per 100; null if there is no such column")
+    per_100_unit: Unit | None = Field(description="g or ml, as printed with the 100; null if there is no such column")
     serving_size: float | None = Field(ge=0, description="printed serving size in g or ml, only the number")
     serving_unit: Unit | None
     serving_sure: bool
@@ -75,15 +75,13 @@ class Guess(BaseModel):
 
 def label_answer(label: Label) -> dict:
     derived = all(row.per_100 is None for row in label.rows)
-    if derived:
-        if not label.serving_size or not label.serving_unit:
-            return {"state": "unreadable"}
-        basis, factor = label.serving_unit, 100 / label.serving_size
-    else:
-        basis, factor = label.per_100_unit or "g", 1
+    basis, size = (label.serving_unit, label.serving_size) if derived else (label.per_100_unit, 100)
+    if not basis or not size:  # g or ml is never assumed
+        return {"state": "unreadable"}
+    factor = 100 / size
     values: dict[str, dict] = {}
     other: list[dict] = []
-    all_clear = True
+    all_clear, conflict = True, False
     for row in label.rows:
         printed = row.per_serving if derived else row.per_100
         if printed is None:
@@ -103,13 +101,15 @@ def label_answer(label: Label) -> dict:
         if key is None or scale is None:  # a unit that cannot be right, such as fat in %
             all_clear = False
             continue
-        values.setdefault(key, {"value": _times(printed, factor * scale), "sure": sure})
+        value = {"value": _times(printed, factor * scale), "sure": sure}
+        if values.setdefault(key, value)["value"] != value["value"]:  # the same nutrient read twice, differently
+            values[key]["sure"], conflict = False, True
     if not label.readable or not values:
         return {"state": "unreadable"}
     confidence = label.confidence
     if confidence == "high" and not (all_clear and all(value["sure"] for value in values.values())):
         confidence = "medium"
-    if contradictory({key: value["value"] for key, value in values.items()}):
+    if conflict or contradictory({key: value["value"] for key, value in values.items()}):
         confidence = "low"
     return {"state": "ok", "basis": f"100 {basis}", "as": label.prepared_as.strip()[:MAX_NAME].rstrip(),
             "values": values, "other": other[:MAX_OTHER], "confidence": confidence,

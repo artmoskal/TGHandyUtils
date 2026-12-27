@@ -277,7 +277,7 @@ READINGS = [("/label", None, label()), ("/name", None, named("Banana")), ("/esti
 
 async def test_a_label_as_printed(scale, caplog):
     scale.plan(label([*BISCUITS, row("vitamin-c", 12, "mg", name="Ascorbic acid"), row("other", 3, "mg", name="Lutein", sure=False),
-                      row("sodium", 360, "mg"), row("fat", 99)]))
+                      row("sodium", 360, "mg"), row("salt", 900, "mg")]))
     with caplog.at_level(logging.INFO, logger="kitchen_scale_recognition"):
         status, said = await scale.post("/label")
     assert status == 200
@@ -311,13 +311,15 @@ async def test_a_label_with_values_per_serving_only(scale):
     assert not any(value["sure"] for value in said["values"].values()) and said["confidence"] == "medium"
 
     # A printed column per 100 is used as it is, whatever the serving says.
-    scale.plan(label([row("fat", 11, serving=3)], **serving))
+    scale.plan(label([row("fat", 11, serving=3)], **{**serving, "per_100_unit": "g"}))
     _, said = await scale.post("/label")
-    assert said["values"] == {"fat": {"value": 11, "sure": True}} and said["derived_from_serving"] is False
+    assert said["values"] == {"fat": {"value": 11, "sure": True}}
+    assert (said["basis"], said["derived_from_serving"]) == ("100 g", False)
 
 
 @pytest.mark.parametrize("what", [
     {"readable": False}, {"rows": []}, {"rows": [row("fat", None)]},
+    {"per_100_unit": None}, {"per_100_unit": None, "serving_size": 30, "serving_unit": "ml", "serving_sure": True},
     {"rows": [row("fat", None, serving=3)]}, {"rows": [row("fat", None, serving=3)], "serving_size": 0, "serving_unit": "g"},
 ])
 async def test_an_unreadable_label_has_no_values(scale, what):
@@ -341,6 +343,14 @@ async def test_what_lowers_the_confidence(scale, changed, confidence):
     assert (await scale.post("/label"))[1]["confidence"] == confidence
     scale.plan(label(list(given.values()), confidence="low"))  # our checks never raise it
     assert (await scale.post("/label"))[1]["confidence"] == "low"
+
+
+@pytest.mark.parametrize("salts", [(0.9, 9), (9, 0.9)])
+async def test_a_value_read_twice_differently_is_not_sure(scale, salts):
+    scale.plan(label([row("fat", 15), *(row("salt", salt) for salt in salts)]))
+    _, said = await scale.post("/label")
+    assert said["values"] == {"fat": {"value": 15, "sure": True}, "salt": {"value": salts[0], "sure": False}}
+    assert said["confidence"] == "low"
 
 
 async def test_one_food_by_name(scale):
