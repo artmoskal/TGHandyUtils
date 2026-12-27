@@ -14,7 +14,7 @@ from ai_workflow_engine.usage_contract import (
     ProviderInvocationId,
     UsageError,
 )
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_serializer, model_validator
 
 
 class CliFlavor(BaseModel):
@@ -180,6 +180,10 @@ class CliAgentRequest(BaseModel):
                 f"{', '.join(LOCKED_RUN_EXTRA_FLAGS)}, each with its value as the next item"
             )
         return self
+
+    @field_serializer("images")
+    def _images_as_a_list(self, images: Tuple[ImageInput, ...]) -> List[ImageInput]:
+        return list(images)  # a dumped request can be the input of a run, which takes JSON types only
 
     @model_validator(mode="wrap")
     @classmethod

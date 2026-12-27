@@ -411,6 +411,13 @@ async def test_photos_need_the_locked_run_and_are_checked_again_at_the_start(cla
     assert done.status == "failed" and "photo 2" in done.error and not claude.started
 
 
+def test_a_dumped_request_has_json_types_only():
+    assert CliAgentRequest(prompt="p").model_dump()["images"] == []
+    request = CliAgentRequest(prompt="p", allowed_tools=[], locked_subscription_run=True, images=[photo()])
+    dumped = request.model_dump()
+    assert dumped == json.loads(json.dumps(dumped)) and CliAgentRequest.model_validate(dumped) == request
+
+
 @pytest.mark.parametrize("flavor", ["claude_p", "codex_exec"])
 async def test_photos_added_later_to_an_ordinary_run_do_not_start_it(claude, capability_context, tmp_path, flavor):
     flavor = claude.flavor.model_copy(update={"name": flavor})
