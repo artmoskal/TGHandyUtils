@@ -445,6 +445,18 @@ async def test_one_food_by_name(scale):
     assert await scale.post("/name") == (200, {"state": "unknown"})
 
 
+async def test_a_long_name_comes_back_whole_and_fits_an_estimate(scale):
+    dish, longest = "Salt cod with scrambled eggs and fried potatoes", "x" * 100
+    scale.plan(seen(food=named(dish, longest + "y"), label=label(product=longest + "y")))
+    _, said = await scale.post("/photo")
+    assert (said["food"]["name"], said["food"]["also"], said["label"]["name"]) == (dish, [longest], longest)
+    for name in (dish, longest):
+        scale.plan(named(name))
+        assert (await scale.post("/name"))[1]["name"] == name
+        scale.plan(result(json.dumps(RICE)))
+        assert (await scale.post("/estimate", json.dumps({"name": name})))[1]["state"] == "ok"
+
+
 async def test_a_pack_with_everything_on_it(scale, caplog):
     scale.plan(label())
     _, as_label = await scale.post("/label")

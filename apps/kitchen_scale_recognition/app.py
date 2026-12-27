@@ -14,6 +14,7 @@ from aiohttp import web
 from pydantic import AfterValidator, BaseModel, StringConstraints, ValidationError
 
 from .jpeg import NotAJpeg
+from .nutrition import MAX_FOOD_NAME
 from .recognise import ROUTES, Meta, Recogniser
 
 logger = logging.getLogger("kitchen_scale_recognition")
@@ -70,7 +71,7 @@ def _printable(text: str) -> str:
 
 
 class Food(BaseModel):
-    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_FOOD_NAME),
                     AfterValidator(_printable)]
 
 

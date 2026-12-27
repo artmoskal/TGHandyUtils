@@ -11,7 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 MAX_NAME = 40
-MAX_PRODUCT = 80
+MAX_FOOD_NAME = 100  # of a food or pack; /estimate takes a name as long as this back
 MAX_OTHER = 40
 KJ_PER_KCAL = 4.184
 SODIUM_PER_SALT = 1 / 2.5
@@ -138,11 +138,11 @@ def label_answer(label: Label) -> dict:
     return {"state": "ok", "basis": f"100 {basis}", "as": label.prepared_as.strip()[:MAX_NAME].rstrip(),
             "values": values, "other": other[:MAX_OTHER], "confidence": confidence,
             "derived_from_serving": derived, "fiber_included": label.fiber_included and "fiber" in values,
-            "name": label.product.strip()[:MAX_PRODUCT].rstrip()}
+            "name": label.product.strip()[:MAX_FOOD_NAME].rstrip()}
 
 
 def name_answer(named: Named) -> dict:
-    name, *also = (text.strip()[:MAX_NAME].rstrip() for text in [named.name, *named.also])
+    name, *also = (text.strip()[:MAX_FOOD_NAME].rstrip() for text in [named.name, *named.also])
     if not name:
         return {"state": "unknown"}
     others = {text.lower(): text for text in also if text and text.lower() != name.lower()}
