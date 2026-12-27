@@ -1,4 +1,4 @@
-"""The four readings over HTTP, and ``GET /healthz`` that only says the service is up."""
+"""The five readings over HTTP, and ``GET /healthz`` that only says the service is up."""
 
 from __future__ import annotations
 
@@ -123,6 +123,9 @@ def create_app(settings: Settings) -> web.Application:
     async def name(request: web.Request, arrived: float) -> tuple[dict, str]:
         return await recogniser.name(await photo_only(request), arrived), "name"
 
+    async def photo(request: web.Request, arrived: float) -> tuple[dict, str]:
+        return await recogniser.photo(await photo_only(request), arrived), "photo"
+
     async def estimate(request: web.Request, arrived: float) -> tuple[dict, str]:
         try:
             food = Food.model_validate_json(await request.read())
@@ -149,7 +152,7 @@ def create_app(settings: Settings) -> web.Application:
         return web.json_response({"ok": True})
 
     app = web.Application(client_max_size=MAX_REQUEST_BYTES)
-    app.add_routes([web.post(f"/{handler.__name__}", endpoint(handler)) for handler in (recognise, label, name, estimate)])
+    app.add_routes([web.post(f"/{handler.__name__}", endpoint(handler)) for handler in (recognise, label, name, photo, estimate)])
     app.add_routes([web.get("/healthz", healthz)])
     return app
 

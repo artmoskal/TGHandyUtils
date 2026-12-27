@@ -1,10 +1,11 @@
-"""Nutrition values: what Claude fills in, and the answers of ``/label``, ``/name`` and ``/estimate`` made from it.
+"""What Claude fills in, and the answers of ``/label``, ``/name``, ``/estimate`` and ``/photo`` made from it.
 
 Claude copies or estimates numbers. All arithmetic is here.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -17,6 +18,7 @@ SODIUM_PER_SALT = 1 / 2.5
 
 Confidence = Literal["high", "medium", "low"]
 Unit = Literal["g", "ml"]
+PACK_UNITS = {"g": ("g", 1), "kg": ("g", 1000), "ml": ("ml", 1), "cl": ("ml", 10), "dl": ("ml", 100), "l": ("ml", 1000)}
 GRAMS = {"g": 1, "mg": 1e-3, "µg": 1e-6, "μg": 1e-6, "ug": 1e-6, "mcg": 1e-6}  # both Unicode signs for micro
 ENERGY = {"kcal": "energy_kcal", "cal": "energy_kcal", "calories": "energy_kcal", "kj": "energy_kj"}
 
@@ -72,6 +74,27 @@ class Guess(BaseModel):
     proteins: float | None = Field(ge=0)
     salt: float | None = Field(ge=0)
     confidence: Confidence
+
+
+class NetQuantity(BaseModel):
+    value: float = Field(ge=0)
+    unit: Literal["g", "kg", "ml", "cl", "dl", "l"]
+    sure: bool
+
+
+class Units(NetQuantity):
+    count: int = Field(ge=1)
+
+
+class Seen(BaseModel):
+    barcode_seen: bool
+    barcode_digits: str | None = Field(description="every printed digit, left to right")
+    label: Label | None
+    food: Named | None
+    packed: bool
+    net_quantity: NetQuantity | None = Field(description="printed total of the whole pack")
+    units: Units | None = Field(description="printed number of units and the amount in one of them")
+    portion_grams: float | None = Field(ge=0)
 
 
 def label_answer(label: Label) -> dict:
@@ -135,6 +158,43 @@ def estimate_answer(guess: Guess) -> dict:
         values["sodium"] = _times(guess.salt, SODIUM_PER_SALT)
     return {"state": "ok", "basis": f"100 {guess.per}", "values": {key: {"value": value} for key, value in values.items()},
             "estimate": True, "confidence": "low" if contradictory(values) else guess.confidence}
+
+
+def photo_answer(seen: Seen) -> dict:
+    label = label_answer(seen.label) if seen.label else None
+    food = name_answer(seen.food) if seen.food else None
+    if food and food["state"] == "unknown":
+        food = None
+    kinds = [kind for kind, shown in (("barcode", seen.barcode_seen), ("label", label), ("food", food)) if shown]
+    if not kinds:
+        return {"state": "unreadable"}
+    portion = seen.portion_grams if food and not seen.packed else None
+    return {"state": "ok", "kinds": kinds, "barcode": barcode(seen.barcode_digits or "") if seen.barcode_seen else None,
+            "barcode_seen": seen.barcode_seen, "label": label, "food": food, "net_quantity": _printed(seen.net_quantity),
+            "units": _printed(seen.units),
+            "portion_grams": {"value": round(portion), "sure": False} if portion else None}
+
+
+def _printed(amount: NetQuantity | None) -> dict | None:
+    """In g or ml. Units are never multiplied into a total: that is the caller's decision."""
+
+    if amount is None or not amount.value:
+        return None
+    unit, factor = PACK_UNITS[amount.unit]
+    count = {"count": amount.count} if isinstance(amount, Units) else {}
+    return {**count, "value": _times(amount.value, factor), "unit": unit, "sure": amount.sure}
+
+
+def barcode(printed: str) -> str | None:
+    """The digits of an EAN-13, EAN-8 or UPC-A whose check digit is right.
+
+    Only spaces, dashes and the ">" of an EAN-13 are taken out. Anything else, such as "?", stands for a digit that was not read.
+    """
+    digits = re.sub(r"[\s>-]", "", printed)
+    if not re.fullmatch(r"[0-9]{8}|[0-9]{12,13}", digits):
+        return None
+    total = sum(int(digit) * (3 if place % 2 else 1) for place, digit in enumerate(reversed(digits)))
+    return digits if total and total % 10 == 0 else None
 
 
 def contradictory(values: dict[str, float]) -> bool:

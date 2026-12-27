@@ -5,6 +5,7 @@ import io
 import json
 import logging
 import os
+import struct
 import sys
 import tempfile
 import time
@@ -16,6 +17,7 @@ import pytest
 from ai_workflow_tools.cli_agents import allowance
 from apps.kitchen_scale_recognition import app as recognise_app, recognise
 from apps.kitchen_scale_recognition.app import OTHER_WAYS_TO_PAY, Settings, SettingsError, create_app
+from apps.kitchen_scale_recognition.jpeg import without_metadata
 
 pytestmark = pytest.mark.unit
 
@@ -318,8 +320,16 @@ def named(name, *also, sure=True):
     return result(json.dumps({"name": name, "sure": sure, "also": also}))
 
 
+def seen(**what):
+    """What Claude says about a photo; ``label`` and ``food`` take the answers that ``label()`` and ``named()`` make."""
+    what = {key: json.loads(value[0]["result"]) if key in ("label", "food") else value for key, value in what.items()}
+    return result(json.dumps({"barcode_seen": bool(what.get("barcode_digits")), "barcode_digits": None, "label": None, "food": None,
+                              "packed": True, "net_quantity": None, "units": None, "portion_grams": None, **what}))
+
+
 NAME_JSON = json.dumps({"name": "Cooked white rice"})
-READINGS = [("/label", None, label()), ("/name", None, named("Banana")), ("/estimate", NAME_JSON, result(json.dumps(RICE)))]
+READINGS = [("/label", None, label()), ("/name", None, named("Banana")), ("/photo", None, seen(food=named("Banana"))),
+            ("/estimate", NAME_JSON, result(json.dumps(RICE)))]
 
 
 async def test_a_label_as_printed(scale, caplog):
@@ -426,6 +436,96 @@ async def test_one_food_by_name(scale):
     assert call["photos"] == [PHOTO.hex()] and "You name the one food" in call["said"]
     scale.plan(named("", "Mango"))
     assert await scale.post("/name") == (200, {"state": "unknown"})
+
+
+async def test_a_pack_with_everything_on_it(scale, caplog):
+    scale.plan(label())
+    _, as_label = await scale.post("/label")
+    scale.plan(named("Oat biscuits", "Cookies"))
+    _, as_name = await scale.post("/name")
+
+    scale.plan(seen(barcode_digits="4 006381 333931 >", label=label(), food=named("Oat biscuits", "Cookies"),
+                    net_quantity={"value": 0.5, "unit": "kg", "sure": True},
+                    units={"count": 4, "value": 125, "unit": "g", "sure": False}, portion_grams=300))
+    with caplog.at_level(logging.INFO, logger="kitchen_scale_recognition"):
+        said = await scale.post("/photo")
+    assert said == (200, {
+        "state": "ok", "kinds": ["barcode", "label", "food"], "barcode": "4006381333931", "barcode_seen": True,
+        "label": as_label, "food": as_name, "net_quantity": {"value": 500, "unit": "g", "sure": True},
+        "units": {"count": 4, "value": 125, "unit": "g", "sure": False}, "portion_grams": None})  # a pack is no portion
+    call = scale.calls()[-1]
+    assert call["photos"] == [PHOTO.hex()] and "{label_rules}" not in call["said"]
+    for rule in ("A decimal comma is a decimal point.", "No brand, variety, amount or comment."):  # those of /label and /name
+        assert rule in call["said"]
+    line, = [r.getMessage() for r in caplog.records if r.name == "kitchen_scale_recognition"]
+    assert line.startswith("photo state=ok reason=- duration=")
+
+
+async def test_units_are_not_multiplied(scale):
+    scale.plan(seen(food=named("Milk"), units={"count": 4, "value": 25, "unit": "cl", "sure": True}))
+    _, said = await scale.post("/photo")
+    assert said["net_quantity"] is None and said["units"] == {"count": 4, "value": 250, "unit": "ml", "sure": True}
+
+
+async def test_a_food_without_a_pack_has_a_portion(scale):
+    scale.plan(seen(food=named("Banana"), packed=False, portion_grams=118.4))
+    assert await scale.post("/photo") == (200, {
+        "state": "ok", "kinds": ["food"], "barcode": None, "barcode_seen": False, "label": None,
+        "food": {"state": "ok", "name": "Banana", "sure": True, "also": []}, "net_quantity": None, "units": None,
+        "portion_grams": {"value": 118, "sure": False}})
+
+
+@pytest.mark.parametrize("printed, digits", [
+    ("4006381333931", "4006381333931"), ("96385074", "96385074"), ("0 36000 29145 2", "036000291452"),
+    ("4006381333932", None), ("400638133393", None), ("00000000", None), ("", None), (None, None),
+    ("40063813339?31", None), ("?036000291452", None),  # a digit that was not read is never dropped to make the rest fit
+])
+async def test_only_digits_with_a_right_check_digit(scale, printed, digits):
+    scale.plan(seen(barcode_seen=True, barcode_digits=printed))
+    _, said = await scale.post("/photo")
+    assert (said["kinds"], said["barcode"], said["barcode_seen"]) == (["barcode"], digits, True)
+
+
+async def test_a_photo_that_shows_nothing_of_use(scale):
+    for what in ({}, {"food": named("")}, {"net_quantity": {"value": 5, "unit": "g", "sure": True}}):
+        scale.plan(seen(**what))
+        assert await scale.post("/photo") == (200, {"state": "unreadable"})
+    scale.plan(seen(label=label(readable=False)))  # a table is there, but its numbers cannot be read
+    _, said = await scale.post("/photo")
+    assert (said["state"], said["kinds"], said["label"]) == ("ok", ["label"], {"state": "unreadable"})
+
+
+def block(marker, body):
+    return bytes([0xFF, marker]) + (len(body) + 2).to_bytes(2) + body
+
+
+def exif(*entries, order=">"):
+    head = {">": b"MM", "<": b"II"}[order] + struct.pack(order + "HIH", 42, 8, len(entries))
+    return block(0xE1, b"Exif\0\0" + head + b"".join(struct.pack(order + "HHIHH", *entry, 0) for entry in entries) + b"GPS 38.7 N")
+
+
+JFIF, ICC, ADOBE = block(0xE0, b"JFIF\0\1\1"), block(0xE2, b"ICC_PROFILE\0\1\1P3"), block(0xEE, b"Adobe\0d")
+PICTURE = block(0xDB, b"table") + block(0xDA, b"scan") + b"\x12\xff\x00\x34\xff\xd0\x56" + block(0xC4, b"more") + block(0xDA, b"scan") + b"\x78\xff\xd9"
+ROTATION, PLACE = (0x0112, 3, 1, 6), (0x8825, 4, 1, 0)
+TURNED = block(0xE1, b"Exif\0\0MM\0*\0\0\0\x08\0\1\1\x12\0\3\0\0\0\1\0\6\0\0\0\0\0\0")
+
+
+@pytest.mark.parametrize("before, after", [
+    (JFIF + ICC + ADOBE + PICTURE, JFIF + ICC + ADOBE + PICTURE),  # nothing to take out
+    (JFIF + exif(PLACE, ROTATION) + ICC + PICTURE, JFIF + TURNED + ICC + PICTURE),
+    (exif(ROTATION, PLACE, order="<") + PICTURE, TURNED + PICTURE),
+    (exif(PLACE) + PICTURE, PICTURE),
+    (block(0xE1, b"http://ns.adobe.com/xap/1.0/\0GPS") + block(0xED, b"Photoshop GPS") + block(0xFE, b"GPS") + PICTURE, PICTURE),
+    (block(0xE2, b"MPF\0GPS") + PICTURE + b"\xff\xd8" + exif(PLACE) + PICTURE, PICTURE),  # the second picture of a phone
+    *((block(0xE1, b"Exif\0\0" + broken) + PICTURE, PICTURE) for broken in (b"", b"GPS 38.7 N", b"MM\0*\xff\xff\xff\xffGPS", b"MM\0*\0\0\0\x08\0\x09GPS")),
+    (b"\xff\xe1\xff\xffExif", b"\xff\xe1\xff\xffExif"),  # not built like a JPEG
+])
+async def test_claude_gets_the_photo_without_metadata(scale, before, after):
+    before, after = (b"\xff\xd8" + photo + (b"" if photo.endswith(b"\xff\xd9") else b"\xff\xd9") for photo in (before, after))
+    scale.plan(named("Banana"))
+    assert (await scale.post("/name", photo=before))[1]["state"] == "ok"
+    assert scale.calls()[-1]["photos"] == [after.hex()]
+    assert without_metadata(after) == after
 
 
 async def test_an_estimate_from_a_name(scale):

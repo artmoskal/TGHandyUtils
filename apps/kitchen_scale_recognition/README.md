@@ -5,6 +5,7 @@ One small HTTP service that reads food photos:
 - `POST /recognise`: names what the newest addition to a kitchen scale brought in, usually food but any object is named, with rough shares.
 - `POST /label`: reads the nutrition table on a pack.
 - `POST /name`: names one food or object.
+- `POST /photo`: says which of these a photo shows, and returns all of it in one answer: barcode, nutrition table, food, amount.
 - `POST /estimate`: estimates nutrition values from a food's name, without a photo.
 
 It asks Claude Code under a subscription, through this repository's engine. It never uses a paid API key.
@@ -17,7 +18,7 @@ Paid overage shows only after a call has begun, so one such call can happen. To 
 
 ## Requests and answers
 
-Every request needs the header `Authorization: Bearer <key>`. All four share the limits, the failure reasons and the error codes below.
+Every request needs the header `Authorization: Bearer <key>`. All five share the limits, the failure reasons and the error codes below.
 They are handled one at a time. A second request waits, and its 80 seconds count from its arrival. Until then our code does not read its photo: above 1 MiB it waits as a file in `/tmp`.
 `GET /healthz` needs no key and says only that the service is up, not that Claude is signed in.
 
@@ -64,6 +65,22 @@ Multipart form with a `photo` as above.
     {"state": "ok", "name": "Banana", "sure": true, "also": ["Plantain"]}
 
 Names are as general as in a food composition table, with no brand. "Raw" is said only of food that is normally cooked, and side dishes are left out. `also` has at most two. `{"state": "unknown"}`: nothing could be named.
+
+### `/photo`
+
+Multipart form with a `photo` as above.
+
+    {"state": "ok", "kinds": ["barcode", "label", "food"], "barcode": "4006381333931", "barcode_seen": true,
+     "label": {"state": "ok", "basis": "100 g", ...}, "food": {"state": "ok", "name": "Plain yoghurt", "sure": true, "also": []},
+     "net_quantity": {"value": 500, "unit": "g", "sure": true}, "units": {"count": 4, "value": 125, "unit": "g", "sure": true},
+     "portion_grams": null}
+
+- `kinds` lists what was found. `{"state": "unreadable"}` and nothing else: none of the three.
+- `barcode` holds the printed digits of an EAN-13, EAN-8 or UPC-A, only when our code finds the check digit right. Otherwise it is null, and `barcode_seen` says whether one is in the photo. One wrong reading in ten passes a check digit by chance, so compare the product you find with `food`.
+- `label` is exactly the answer of `/label`, so it can be `{"state": "unreadable"}`; null without a table.
+- `food` is exactly the answer of `/name`, also when only the pack's text says what is inside. It is null for anything that is not food, and when it cannot be told.
+- `net_quantity` is the printed total of the pack in `g` or `ml`, never computed. `units` is what a pack prints as "4 x 125 g". With only one of the two printed, the other is null. We do not multiply.
+- `portion_grams`, such as `{"value": 118, "sure": false}`, is only for food without a pack. It is a guess from one picture and never sure. On 18 plates that were weighed (67 to 558 g, from the public Nutrition5k set) half of the guesses were within 18% of the weight, and the worst was 89% off.
 
 ### `/estimate`
 
@@ -113,6 +130,7 @@ It stops asking when 2% of the subscription's allowance is left. To learn that, 
 
 - Log: one line per request with the row (or which reading it was), state, reason and duration. No photo, prompt, value or food name.
 - Anthropic gets the photo, and for `/recognise` the grams and the names, shares and grams of the earlier rows. For `/estimate` it gets only the name.
+- Before Claude sees a photo, our code takes out what the camera wrote into it: place, time, device, comments, and the second picture that phones add. Only the rotation and the colour profile stay. The picture itself is not changed.
 - The photo is a temporary file during the call and is deleted afterwards, also after an error. Claude is told to keep no session.
 
 ## Tests

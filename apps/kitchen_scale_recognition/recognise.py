@@ -20,7 +20,9 @@ from ai_workflow_tools.cli_agents import (
     AllowanceError, AllowanceUnknown, CliAgentCapability, CliAgentRequest, ConsoleCliError, ConsoleLLMClient,
     check_subscription_allowance, claude_p, codex_exec)
 
-from .nutrition import MAX_NAME, Guess, Label, Named, estimate_answer, label_answer, name_answer
+from .jpeg import without_metadata
+from .nutrition import (
+    MAX_NAME, Guess, Label, Named, Seen, estimate_answer, label_answer, name_answer, photo_answer)
 
 ANSWER_LIMIT_S = 80.0  # from the request's arrival: waiting in line and the second model call included. The caller waits 90 s
 ALLOWANCE_FLOOR = 0.02
@@ -118,13 +120,14 @@ class Recogniser:
         def node(prompt: str, output_model: type[BaseModel], *inputs: str) -> StructuredVisionLLMNode:
             return StructuredVisionLLMNode(
                 name=f"kitchen_scale_{prompt}", config=None, output_model=output_model, input_variables=list(inputs),
-                prompt_template=Path(__file__).with_name(f"{prompt}.md").read_text(encoding="utf-8"),
+                prompt_template=_prompt(prompt),
                 llm=llm, pre_parse=WEAK_MODEL_CLEANER, max_repair_rounds=1)
 
         self._addition = node("prompt", Answer, "grams", "earlier")
         self._label = node("label", Label)
         self._name = node("name", Named)
         self._estimate = node("estimate", Guess, "name")
+        self._photo = node("photo", Seen)
 
     # Each returns the answer's ``state`` with its fields or ``reason``. ``arrived`` is the event loop's time of the request.
 
@@ -142,6 +145,9 @@ class Recogniser:
         return await self._ask(
             self._estimate, {"name": json.dumps(name, ensure_ascii=False)}, None, arrived, estimate_answer)
 
+    async def photo(self, photo: IO[bytes], arrived: float) -> dict:
+        return await self._ask(self._photo, {}, photo, arrived, photo_answer)
+
     async def _ask(self, node: StructuredVisionLLMNode, values: dict[str, str], photo: IO[bytes] | None, arrived: float,
                    to_answer: Callable[[Any], dict]) -> dict:
         try:
@@ -154,7 +160,8 @@ class Recogniser:
                     raise
                 # Read only now: a photo that waits for its turn stays in /tmp.
                 images = [] if photo is None else [ImageInput(
-                    source="base64", data=base64.b64encode(photo.read()).decode("ascii"), media_type="image/jpeg")]
+                    source="base64", data=base64.b64encode(without_metadata(photo.read())).decode("ascii"),
+                    media_type="image/jpeg")]
                 return to_answer(await node.run(values, images=images))
         except AllowanceError:
             return _failed("allowance")
@@ -171,6 +178,18 @@ class Recogniser:
             return _failed("allowance" if category == "quota_capacity_rate_limit" else "model")
         except Exception:
             return _failed("model")
+
+
+def _prompt(name: str) -> str:
+    """The prompt's text. The one for ``/photo`` takes the rules of ``/label`` and ``/name`` from their own prompts."""
+
+    def text(name: str) -> str:
+        return Path(__file__).with_name(f"{name}.md").read_text(encoding="utf-8")
+
+    def rules(name: str) -> str:
+        return text(name).split("Rules:\n")[1].split("\n\n{format_instructions}")[0]
+
+    return text(name).replace("{label_rules}", rules("label")).replace("{name_rules}", rules("name"))
 
 
 def _failed(reason: str) -> dict:
