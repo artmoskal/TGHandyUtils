@@ -1,4 +1,4 @@
-"""One recognition: photo and earlier rows in, a list of parts or the reason of a failure out."""
+"""One question to Claude, with a photo or a name: the answer or the reason of a failure out."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 from pathlib import Path
+from typing import Any, Callable
 
 from pydantic import BaseModel, Field
 
@@ -16,10 +17,11 @@ from ai_workflow_engine.transport_models import ImageInput
 from ai_workflow_engine.vision import StructuredVisionLLMNode
 from ai_workflow_tools.cli_agents import AllowanceError, AllowanceUnknown, ConsoleCliError, ConsoleLLMClient, claude_p, codex_exec
 
+from .nutrition import MAX_NAME, Guess, Label, Named, estimate_answer, label_answer, name_answer
+
 ANSWER_LIMIT_S = 80.0  # from the request's arrival: waiting in line and the second model call included. The caller waits 90 s
 ALLOWANCE_FLOOR = 0.02
 MAX_PARTS = 6
-MAX_NAME = 40
 
 ROUTES = {
     "claude-p": (claude_p, (
@@ -80,28 +82,45 @@ class Recogniser:
         self._bare = ConsoleLLMClient(
             flavor, model="haiku" if route == "claude-p" else model, timeout_s=ANSWER_LIMIT_S,
             extra_argv=extra_argv, external_runner=self._runner)
-        self._node = StructuredVisionLLMNode(
-            name="kitchen_scale_recognition",
-            config=None,
-            output_model=Answer,
-            prompt_template=Path(__file__).with_name("prompt.md").read_text(encoding="utf-8"),
-            input_variables=["grams", "earlier"],
-            llm=ConsoleLLMClient(
-                flavor, model=model, timeout_s=ANSWER_LIMIT_S, extra_argv=extra_argv,
-                external_runner=self._runner, allowance_floor=ALLOWANCE_FLOOR),
-            pre_parse=WEAK_MODEL_CLEANER,
-            max_repair_rounds=1,
-        )
+        llm = ConsoleLLMClient(
+            flavor, model=model, timeout_s=ANSWER_LIMIT_S, extra_argv=extra_argv,
+            external_runner=self._runner, allowance_floor=ALLOWANCE_FLOOR)
 
-    async def __call__(self, photo: bytes, meta: Meta, arrived: float) -> dict:
-        """The answer's ``state`` and ``parts`` or ``reason``. ``arrived`` is the event loop's time of the request."""
+        def node(prompt: str, output_model: type[BaseModel], *inputs: str) -> StructuredVisionLLMNode:
+            return StructuredVisionLLMNode(
+                name=f"kitchen_scale_{prompt}", config=None, output_model=output_model, input_variables=list(inputs),
+                prompt_template=Path(__file__).with_name(f"{prompt}.md").read_text(encoding="utf-8"),
+                llm=llm, pre_parse=WEAK_MODEL_CLEANER, max_repair_rounds=1)
 
-        image = ImageInput(source="base64", data=base64.b64encode(photo).decode("ascii"), media_type="image/jpeg")
+        self._addition = node("prompt", Answer, "grams", "earlier")
+        self._label = node("label", Label)
+        self._name = node("name", Named)
+        self._estimate = node("estimate", Guess, "name")
+
+    # Each returns the answer's ``state`` with its fields or ``reason``. ``arrived`` is the event loop's time of the request.
+
+    async def addition(self, photo: bytes, meta: Meta, arrived: float) -> dict:
         values = {"grams": f"{meta.grams:g}", "earlier": _earlier_text(meta.earlier)}
+        return await self._ask(self._addition, values, photo, arrived, _parts_answer)
+
+    async def label(self, photo: bytes, arrived: float) -> dict:
+        return await self._ask(self._label, {}, photo, arrived, label_answer)
+
+    async def name(self, photo: bytes, arrived: float) -> dict:
+        return await self._ask(self._name, {}, photo, arrived, name_answer)
+
+    async def estimate(self, name: str, arrived: float) -> dict:
+        return await self._ask(
+            self._estimate, {"name": json.dumps(name, ensure_ascii=False)}, None, arrived, estimate_answer)
+
+    async def _ask(self, node: StructuredVisionLLMNode, values: dict[str, str], photo: bytes | None, arrived: float,
+                   to_answer: Callable[[Any], dict]) -> dict:
+        images = [] if photo is None else [
+            ImageInput(source="base64", data=base64.b64encode(photo).decode("ascii"), media_type="image/jpeg")]
         try:
             async with asyncio.timeout_at(arrived + ANSWER_LIMIT_S), self._one_at_a_time:
                 try:
-                    answer = await self._node.run(values, images=[image])
+                    return to_answer(await node.run(values, images=images))
                 except AllowanceUnknown:
                     # A refused sign-in shows here first, as "unknown". One tiny text call tells the two apart.
                     await self._bare(LLMRequest(user="Reply ok"))
@@ -119,12 +138,15 @@ class Recogniser:
             return _failed("allowance" if category == "quota_capacity_rate_limit" else "model")
         except Exception:
             return _failed("model")
-        parts = tidy(answer.parts)
-        return {"state": "ok" if parts else "unknown", "parts": parts}
 
 
 def _failed(reason: str) -> dict:
     return {"state": "failed", "reason": reason}
+
+
+def _parts_answer(answer: Answer) -> dict:
+    parts = tidy(answer.parts)
+    return {"state": "ok" if parts else "unknown", "parts": parts}
 
 
 def _earlier_text(rows: list[Earlier]) -> str:

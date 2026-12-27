@@ -1,11 +1,28 @@
 # Kitchen scale recognition
 
-One small HTTP service. It takes a photo of what is on a kitchen scale, usually food but any object is named, and names what the newest addition brought in, with rough shares.
+One small HTTP service that reads food photos:
+
+- `POST /recognise`: names what the newest addition to a kitchen scale brought in, usually food but any object is named, with rough shares.
+- `POST /label`: reads the nutrition table on a pack.
+- `POST /name`: names one food or object.
+- `POST /estimate`: estimates nutrition values from a food's name, without a photo.
+
 It asks Claude Code under a subscription, through this repository's engine. It never uses a paid API key.
 
-## Request and answer
+## Requests and answers
 
-`POST /recognise`, multipart form, header `Authorization: Bearer <key>`:
+Every request needs the header `Authorization: Bearer <key>`. All four share the limits, the failure reasons and the error codes below.
+They are handled one at a time. A second request waits, and its 80 seconds count from its arrival.
+`GET /healthz` needs no key and says only that the service is up, not that Claude is signed in.
+
+| Case | HTTP | Body |
+|---|---|---|
+| No answer | 200 | `"state": "failed", "reason": "allowance"`, `"timeout"`, `"signin"` or `"model"` (any other error) |
+| Wrong key; bad form or JSON; not a JPEG | 401; 400; 415 | `"error": "..."` |
+
+### `/recognise`
+
+Multipart form:
 
 - `photo`: a complete JPEG (its start and end markers are checked), at most 16 MiB for the whole request.
 - `meta`: `{"row": "...", "photo": "<file name>", "grams": 35.0, "earlier": [{"grams": 120.0, "parts": [["Tomatoes", 100]]}]}`
@@ -14,12 +31,42 @@ It asks Claude Code under a subscription, through this repository's engine. It n
 |---|---|---|
 | Named | 200 | `"state": "ok", "parts": [["Lettuce", 60, true], ["", 40, false]]`: name (empty: seen, not recognised), whole percent, sure |
 | Nothing could be named | 200 | `"state": "unknown", "parts": []` |
-| No answer | 200 | `"state": "failed", "reason": "allowance"`, `"timeout"`, `"signin"` or `"model"` (any other error) |
-| Wrong key; bad form; not a JPEG | 401; 400; 415 | `"error": "..."`; `row` and `photo` only with 415 |
 
-The shares add up to 100. There are at most six parts; with more, the five largest stay and the rest becomes "Other".
-Photos are handled one at a time. A second request waits, and its 80 seconds count from its arrival.
-`GET /healthz` needs no key and says only that the service is up, not that Claude is signed in.
+A 401 or 400 has no `row` and `photo`. The shares add up to 100. There are at most six parts; with more, the five largest stay and the rest becomes "Other".
+
+### `/label`
+
+Multipart form with a `photo` as above.
+
+    {"state": "ok", "basis": "100 g", "as": "",
+     "values": {"energy_kj": {"value": 1046, "sure": true}, "energy_kcal": {"value": 250, "sure": true}, "fat": {"value": 3.5, "sure": true}},
+     "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": true}],
+     "confidence": "high", "derived_from_serving": false, "name": "Oat biscuits"}
+
+- `values` holds what is printed of `energy_kcal`, `energy_kj`, `fat`, `saturated_fat`, `carbohydrates`, `sugars`, `fiber`, `proteins`, `salt` and `sodium`. All are grams except energy; milligrams on the pack are converted. "<0.5 g" is given as 0.5 and a trace as 0.
+- `other` keeps the printed unit. Names are Open Food Facts' keys where our list has one, otherwise plain English.
+- `basis` is `100 g` or `100 ml`. With no column per 100, our code computes the values from the serving size in g or ml, and `derived_from_serving` is true.
+- `as` is empty for the food as sold, which is taken if the pack has both. Otherwise it is the state the table is for, such as `prepared` or `drained`.
+- `confidence` is `high`, `medium` or `low`. It is at most `medium` if a value is not sure, and `low` if the numbers contradict each other: sugars above carbohydrates, saturated fat above fat, kJ far from kcal, or energy far from what protein, carbohydrates and fat give. That sum knows neither alcohol nor sugar alcohols, so drinks and sweets with much of them come out `low`.
+- `{"state": "unreadable"}` and nothing else: blurred, cut off, no table, or values only per serving without a size in g or ml.
+
+### `/name`
+
+Multipart form with a `photo` as above.
+
+    {"state": "ok", "name": "Banana", "sure": true, "also": ["Plantain"]}
+
+Names are as general as in a food composition table, with no brand. `also` has at most two. `{"state": "unknown"}`: nothing could be named.
+
+### `/estimate`
+
+JSON body `{"name": "Cooked white rice"}`: one line, 1 to 100 characters.
+
+    {"state": "ok", "basis": "100 g", "values": {"energy_kcal": {"value": 130}, "energy_kj": {"value": 543.9}, "proteins": {"value": 2.7}},
+     "estimate": true, "confidence": "high"}
+
+The values have the same keys and the same contradiction checks as `/label`; what Claude cannot estimate is left out. Our code computes kJ from kcal and sodium from salt.
+`{"state": "unknown"}`: not a food, or too vague.
 
 ## Run
 
@@ -37,12 +84,12 @@ It runs as uid 10001, writes only to `/tmp` and needs no volume. The pod is desc
 | `BIND`, `PORT` | `0.0.0.0` and `8080` in the image |
 
 It does not start while `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_BASE_URL` is set.
-It stops asking when 2% of the subscription's allowance is left. To learn that, it makes one tiny Claude call at most every 30 minutes, and only when a photo arrives.
+It stops asking when 2% of the subscription's allowance is left. To learn that, it makes one tiny Claude call at most every 30 minutes, and only when a request arrives.
 
 ## What it logs and what leaves it
 
-- Log: one line per request with row, state, reason and duration. No photo, prompt or food name.
-- Anthropic gets the photo, the grams, and the names, shares and grams of the earlier rows.
+- Log: one line per request with the row (or which reading it was), state, reason and duration. No photo, prompt, value or food name.
+- Anthropic gets the photo, and for `/recognise` the grams and the names, shares and grams of the earlier rows. For `/estimate` it gets only the name.
 - The photo is a temporary file during the call and is deleted afterwards, also after an error. Claude is told to keep no session.
 
 ## Tests

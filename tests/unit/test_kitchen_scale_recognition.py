@@ -92,6 +92,16 @@ async def scale(tmp_path, monkeypatch):
             calls = [json.loads(line) for line in (folder / "calls.jsonl").read_text().splitlines()]
             return [call for call in calls if call["kind"] == kind]
 
+        async def post(self, path, body=None, key="right", photo=PHOTO):
+            """One of the readings without ``meta``; ``body`` is sent instead of a photo."""
+            form = body
+            if body is None:
+                form = aiohttp.FormData({"note": "no file"})
+                if photo is not None:
+                    form.add_field("photo", photo, filename="x.jpg", content_type="image/jpeg")
+            async with client.post(path, data=form, headers={"Authorization": f"Bearer {key}"}) as said:
+                return said.status, await said.json()
+
         async def ask(self, key="right", photo=PHOTO, meta=None):
             form = aiohttp.FormData()
             if photo is not None:
@@ -239,6 +249,153 @@ async def test_a_photo_of_several_megabytes(scale):
     scale.plan(parts(("Sugar", 100, True)))
     assert (await scale.ask(photo=PHOTO[:-2] + bytes(5_000_000) + PHOTO[-2:]))[0] == 200
     assert list(scale.left.iterdir()) == []
+
+
+def row(nutrient, per_100, unit="g", *, serving=None, sure=True, name=""):
+    return {"nutrient": nutrient, "name": name, "per_100": per_100, "per_serving": serving, "unit": unit, "sure": sure}
+
+
+BISCUITS = [row("energy", 1870, "kJ"), row("energy", 445, "kcal"), row("fat", 15), row("saturated_fat", 1.5),
+            row("carbohydrates", 66), row("sugars", 20), row("fiber", 7), row("proteins", 8), row("salt", 0.9)]
+RICE = {"known": True, "per": "g", "energy_kcal": 130, "fat": 0.3, "saturated_fat": 0.1, "carbohydrates": 28,
+        "sugars": 0.1, "fiber": 0.4, "proteins": 2.7, "salt": 0.01, "confidence": "high"}
+
+
+def label(rows=BISCUITS, **more):
+    return result(json.dumps({"readable": True, "per_100_unit": "g", "serving_size": None, "serving_unit": None,
+                              "serving_sure": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
+                              "confidence": "high", **more}))
+
+
+def named(name, *also, sure=True):
+    return result(json.dumps({"name": name, "sure": sure, "also": also}))
+
+
+NAME_JSON = json.dumps({"name": "Cooked white rice"})
+READINGS = [("/label", None, label()), ("/name", None, named("Banana")), ("/estimate", NAME_JSON, result(json.dumps(RICE)))]
+
+
+async def test_a_label_as_printed(scale, caplog):
+    scale.plan(label([*BISCUITS, row("vitamin-c", 12, "mg", name="Ascorbic acid"), row("other", 3, "mg", name="Lutein", sure=False),
+                      row("sodium", 360, "mg"), row("fat", 99)]))
+    with caplog.at_level(logging.INFO, logger="kitchen_scale_recognition"):
+        status, said = await scale.post("/label")
+    assert status == 200
+    assert said.pop("values") == {
+        key: {"value": value, "sure": True} for key, value in {
+            "energy_kj": 1870, "energy_kcal": 445, "fat": 15, "saturated_fat": 1.5, "carbohydrates": 66, "sugars": 20,
+            "fiber": 7, "proteins": 8, "salt": 0.9, "sodium": 0.36}.items()}
+    assert said == {"state": "ok", "basis": "100 g", "as": "", "confidence": "high", "derived_from_serving": False,
+                    "name": "Oat biscuits", "other": [{"name": "vitamin-c", "value": 12, "unit": "mg", "sure": True},
+                                                      {"name": "Lutein", "value": 3, "unit": "mg", "sure": False}]}
+    call, = scale.calls()
+    assert call["photos"] == [PHOTO.hex()] and "You copy the nutrition table" in call["said"]
+    assert "--no-session-persistence" in call["argv"] and "sonnet" in call["argv"]
+    line, = [r.getMessage() for r in caplog.records if r.name == "kitchen_scale_recognition"]
+    assert line.startswith("label state=ok reason=- duration=")
+
+
+async def test_a_label_with_values_per_serving_only(scale):
+    rows = [row("energy", None, "kcal", serving=90), row("fat", None, serving=3), row("sodium", None, "mg", serving=50),
+            row("iron", None, "mg", serving=1.5), row("proteins", None)]
+    serving = dict(per_100_unit=None, serving_size=30, serving_unit="ml", serving_sure=True, prepared_as="prepared")
+    scale.plan(label(rows, **serving))
+    _, said = await scale.post("/label")
+    assert (said["basis"], said["as"], said["derived_from_serving"], said["confidence"]) == ("100 ml", "prepared", True, "high")
+    assert said["values"] == {"energy_kcal": {"value": 300, "sure": True}, "fat": {"value": 10, "sure": True},
+                              "sodium": {"value": 0.1667, "sure": True}}
+    assert said["other"] == [{"name": "iron", "value": 5, "unit": "mg", "sure": True}]
+
+    scale.plan(label(rows, **{**serving, "serving_sure": False}))
+    _, said = await scale.post("/label")
+    assert not any(value["sure"] for value in said["values"].values()) and said["confidence"] == "medium"
+
+    # A printed column per 100 is used as it is, whatever the serving says.
+    scale.plan(label([row("fat", 11, serving=3)], **serving))
+    _, said = await scale.post("/label")
+    assert said["values"] == {"fat": {"value": 11, "sure": True}} and said["derived_from_serving"] is False
+
+
+@pytest.mark.parametrize("what", [
+    {"readable": False}, {"rows": []}, {"rows": [row("fat", None)]},
+    {"rows": [row("fat", None, serving=3)]}, {"rows": [row("fat", None, serving=3)], "serving_size": 0, "serving_unit": "g"},
+])
+async def test_an_unreadable_label_has_no_values(scale, what):
+    scale.plan(label(**what))
+    assert await scale.post("/label") == (200, {"state": "unreadable"})
+
+
+@pytest.mark.parametrize("changed, confidence", [
+    ([], "high"),
+    ([row("salt", 0.9, sure=False)], "medium"),
+    ([row("salt", 15, "%")], "medium"),
+    ([row("sugars", 67)], "low"),
+    ([row("saturated_fat", 15.1)], "low"),
+    ([row("energy", 1070, "kJ")], "low"),
+    ([row("energy", 245, "kcal"), row("energy", 1025, "kJ")], "low"),  # the two agree, the rest does not
+    ([row("fat", 1.5)], "low"),
+])
+async def test_what_lowers_the_confidence(scale, changed, confidence):
+    given = {(one["nutrient"], one["unit"] == "kJ"): one for one in [*BISCUITS, *changed]}
+    scale.plan(label(list(given.values())))
+    assert (await scale.post("/label"))[1]["confidence"] == confidence
+    scale.plan(label(list(given.values()), confidence="low"))  # our checks never raise it
+    assert (await scale.post("/label"))[1]["confidence"] == "low"
+
+
+async def test_one_food_by_name(scale):
+    scale.plan(named(" Banana ", "banana", "", "Plantain", "Mango", "Melon"))
+    assert await scale.post("/name") == (200, {"state": "ok", "name": "Banana", "sure": True, "also": ["Plantain", "Mango"]})
+    call, = scale.calls()
+    assert call["photos"] == [PHOTO.hex()] and "You name the one food" in call["said"]
+    scale.plan(named("", "Mango"))
+    assert await scale.post("/name") == (200, {"state": "unknown"})
+
+
+async def test_an_estimate_from_a_name(scale):
+    scale.plan(result(json.dumps({**RICE, "saturated_fat": None})))
+    _, said = await scale.post("/estimate", NAME_JSON)
+    assert said == {"state": "ok", "basis": "100 g", "estimate": True, "confidence": "high", "values": {
+        key: {"value": value} for key, value in {
+            "energy_kcal": 130, "energy_kj": 543.9, "fat": 0.3, "carbohydrates": 28, "sugars": 0.1, "fiber": 0.4,
+            "proteins": 2.7, "salt": 0.01, "sodium": 0.004}.items()}}
+    call, = scale.calls()
+    assert call["photos"] == [] and '\n"Cooked white rice"\n' in call["said"]
+
+    scale.plan(result(json.dumps({**RICE, "sugars": 40})))
+    assert (await scale.post("/estimate", NAME_JSON))[1]["confidence"] == "low"
+    scale.plan(result(json.dumps({**RICE, "known": False})))
+    assert await scale.post("/estimate", NAME_JSON) == (200, {"state": "unknown"})
+
+
+@pytest.mark.parametrize("path, body, good", READINGS)
+async def test_the_other_readings_share_limits_and_reasons(scale, monkeypatch, path, body, good):
+    scale.plan(good)
+    assert await scale.post(path, body, key="wrong") == (401, {"error": "wrong key"})
+    bad = ["", "[]", "{}", *(json.dumps({"name": name}) for name in ("", "  ", "x" * 101, "two\nlines", "\ud800", 5))]
+    refused = [await scale.post(path, text) for text in bad] if body else [await scale.post(path, photo=None)]
+    assert {status for status, _ in refused} == {400}
+    if not body:
+        assert await scale.post(path, photo=PHOTO[:-2]) == (415, {"error": "the photo is not a JPEG"})
+    assert scale.calls() == [] and scale.calls("allowance") == []
+
+    scale.plan(good, allowance=allowance_answer(0.98))
+    assert await scale.post(path, body) == (200, {"state": "failed", "reason": "allowance"})
+    monkeypatch.setattr(allowance, "_KEPT", {})
+    scale.plan(result("no JSON"), good)
+    assert (await scale.post(path, body))[1]["state"] == "ok"
+    scale.plan(NOT_SIGNED_IN, exit=1)
+    assert await scale.post(path, body) == (200, {"state": "failed", "reason": "signin"})
+    monkeypatch.setattr(recognise, "ANSWER_LIMIT_S", 0.5)
+    scale.plan(good, sleep=30)
+    assert await scale.post(path, body) == (200, {"state": "failed", "reason": "timeout"})
+
+
+async def test_all_readings_stand_in_one_line(scale):
+    scale.plan(named("Banana"), sleep=0.4)  # the wrong shape for most of them; only the order matters here
+    await asyncio.gather(scale.ask(), *(scale.post(path, body) for path, body, _ in READINGS))
+    calls = scale.calls()
+    assert len(calls) >= 4 and all(later["start"] >= earlier["end"] for earlier, later in zip(calls, calls[1:]))
 
 
 @pytest.mark.parametrize("env", [

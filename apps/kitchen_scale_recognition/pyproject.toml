@@ -1,7 +1,7 @@
 [project]
 name = "kitchen-scale-recognition"
 version = "0"
-description = "Names the food on a kitchen scale photo, with Claude under a subscription."
+description = "Names food on photos and reads nutrition tables, with Claude under a subscription."
 requires-python = ">=3.14"
 dependencies = ["aiohttp>=3.13", "ai-workflow-engine", "ai-workflow-tools"]
 

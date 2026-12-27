@@ -1,0 +1,159 @@
+"""Nutrition values: what Claude fills in, and the answers of ``/label``, ``/name`` and ``/estimate`` made from it.
+
+Claude copies or estimates numbers. All arithmetic is here.
+"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+MAX_NAME = 40
+MAX_PRODUCT = 80
+MAX_OTHER = 40
+KJ_PER_KCAL = 4.184
+SODIUM_PER_SALT = 1 / 2.5
+
+Confidence = Literal["high", "medium", "low"]
+Unit = Literal["g", "ml"]
+GRAMS = {"g": 1, "mg": 1e-3, "µg": 1e-6, "μg": 1e-6, "ug": 1e-6, "mcg": 1e-6}  # both Unicode signs for micro
+ENERGY = {"kcal": "energy_kcal", "cal": "energy_kcal", "calories": "energy_kcal", "kj": "energy_kj"}
+
+MAIN = ("fat", "saturated_fat", "carbohydrates", "sugars", "fiber", "proteins", "salt", "sodium")
+# As Open Food Facts spells them (its nutrient list, 27 Dec 2026).
+LISTED = (
+    "monounsaturated-fat", "polyunsaturated-fat", "trans-fat", "omega-3-fat", "omega-6-fat", "cholesterol",
+    "added-sugars", "starch", "polyols", "soluble-fiber", "insoluble-fiber", "beta-glucan",
+    "vitamin-a", "beta-carotene", "vitamin-d", "vitamin-e", "vitamin-k", "vitamin-c", "vitamin-b1", "vitamin-b2",
+    "vitamin-pp", "vitamin-b6", "vitamin-b9", "vitamin-b12", "biotin", "pantothenic-acid",
+    "potassium", "chloride", "calcium", "phosphorus", "iron", "magnesium", "zinc", "copper", "manganese", "fluoride",
+    "selenium", "chromium", "molybdenum", "iodine", "bicarbonate", "caffeine", "taurine", "choline",
+)
+
+
+class Row(BaseModel):
+    nutrient: Literal["energy", *MAIN, *LISTED, "other"]
+    name: str = Field(description="only for other: the printed name in short plain English; else empty")
+    per_100: float | None = Field(ge=0, description="number in the column per 100 g or 100 ml; null if not printed")
+    per_serving: float | None = Field(ge=0, description="number in the column per serving; null if not printed")
+    unit: str = Field(description="unit printed with the number: kcal, kJ, g, mg, µg, IU")
+    sure: bool
+
+
+class Label(BaseModel):
+    readable: bool
+    per_100_unit: Unit | None = Field(description="g or ml of the column per 100; null if there is no such column")
+    serving_size: float | None = Field(ge=0, description="printed serving size in g or ml, only the number")
+    serving_unit: Unit | None
+    serving_sure: bool
+    prepared_as: str = Field(description="empty when the copied column is for the food as sold")
+    rows: list[Row]
+    product: str = Field(description="printed product name, or empty")
+    confidence: Confidence
+
+
+class Named(BaseModel):
+    name: str = Field(description="empty when not recognised")
+    sure: bool
+    also: list[str] = Field(description="up to two other plausible names")
+
+
+class Guess(BaseModel):
+    known: bool
+    per: Unit
+    energy_kcal: float | None = Field(ge=0)
+    fat: float | None = Field(ge=0)
+    saturated_fat: float | None = Field(ge=0)
+    carbohydrates: float | None = Field(ge=0)
+    sugars: float | None = Field(ge=0)
+    fiber: float | None = Field(ge=0)
+    proteins: float | None = Field(ge=0)
+    salt: float | None = Field(ge=0)
+    confidence: Confidence
+
+
+def label_answer(label: Label) -> dict:
+    derived = all(row.per_100 is None for row in label.rows)
+    if derived:
+        if not label.serving_size or not label.serving_unit:
+            return {"state": "unreadable"}
+        basis, factor = label.serving_unit, 100 / label.serving_size
+    else:
+        basis, factor = label.per_100_unit or "g", 1
+    values: dict[str, dict] = {}
+    other: list[dict] = []
+    all_clear = True
+    for row in label.rows:
+        printed = row.per_serving if derived else row.per_100
+        if printed is None:
+            continue
+        sure = row.sure and (label.serving_sure or not derived)
+        unit = row.unit.strip()
+        if row.nutrient == "other" or row.nutrient in LISTED:
+            name = row.name.strip()[:MAX_NAME].rstrip() if row.nutrient == "other" else row.nutrient
+            if name:
+                other.append({"name": name, "value": _times(printed, factor),
+                              "unit": unit[:10], "sure": sure})
+            continue
+        if row.nutrient == "energy":
+            key, scale = ENERGY.get(unit.lower()), 1
+        else:
+            key, scale = row.nutrient, GRAMS.get(unit.lower())
+        if key is None or scale is None:  # a unit that cannot be right, such as fat in %
+            all_clear = False
+            continue
+        values.setdefault(key, {"value": _times(printed, factor * scale), "sure": sure})
+    if not label.readable or not values:
+        return {"state": "unreadable"}
+    confidence = label.confidence
+    if confidence == "high" and not (all_clear and all(value["sure"] for value in values.values())):
+        confidence = "medium"
+    if contradictory({key: value["value"] for key, value in values.items()}):
+        confidence = "low"
+    return {"state": "ok", "basis": f"100 {basis}", "as": label.prepared_as.strip()[:MAX_NAME].rstrip(),
+            "values": values, "other": other[:MAX_OTHER], "confidence": confidence,
+            "derived_from_serving": derived, "name": label.product.strip()[:MAX_PRODUCT].rstrip()}
+
+
+def name_answer(named: Named) -> dict:
+    name, *also = (text.strip()[:MAX_NAME].rstrip() for text in [named.name, *named.also])
+    if not name:
+        return {"state": "unknown"}
+    others = {text.lower(): text for text in also if text and text.lower() != name.lower()}
+    return {"state": "ok", "name": name, "sure": named.sure, "also": list(others.values())[:2]}
+
+
+def estimate_answer(guess: Guess) -> dict:
+    if not guess.known or guess.energy_kcal is None:
+        return {"state": "unknown"}
+    values = guess.model_dump(exclude={"known", "per", "confidence"}, exclude_none=True)
+    values["energy_kj"] = _times(guess.energy_kcal, KJ_PER_KCAL)
+    if guess.salt is not None:
+        values["sodium"] = _times(guess.salt, SODIUM_PER_SALT)
+    return {"state": "ok", "basis": f"100 {guess.per}", "values": {key: {"value": value} for key, value in values.items()},
+            "estimate": True, "confidence": "low" if contradictory(values) else guess.confidence}
+
+
+def contradictory(values: dict[str, float]) -> bool:
+    """Whether the numbers cannot all be right. A check whose numbers are missing is left out."""
+
+    get = values.get
+    kcal, kj = get("energy_kcal"), get("energy_kj")
+    if kcal is not None and kj is not None and abs(kj - kcal * KJ_PER_KCAL) > 10 + 0.05 * kj:
+        return True
+    for part, whole in (("sugars", "carbohydrates"), ("saturated_fat", "fat")):
+        if part in values and whole in values and values[part] > values[whole]:
+            return True
+    if kcal is None and kj is not None:
+        kcal = kj / KJ_PER_KCAL
+    if kcal is None or not {"proteins", "carbohydrates", "fat"} <= values.keys():
+        return False
+    expected = 4 * values["proteins"] + 4 * values["carbohydrates"] + 9 * values["fat"]
+    fiber = values.get("fiber", 0)  # counted inside the carbohydrates (USA) or beside them (EU), with less energy
+    slack = 20 + 0.15 * max(kcal, expected)  # labels round
+    return not expected - 4 * fiber - slack <= kcal <= expected + 2 * fiber + slack
+
+
+def _times(value: float, factor: float) -> float:
+    return value if factor == 1 else float(f"{value * factor:.4g}")

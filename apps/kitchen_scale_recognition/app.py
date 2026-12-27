@@ -1,4 +1,4 @@
-"""``POST /recognise``, and ``GET /healthz`` that only says the service is up."""
+"""The four readings over HTTP, and ``GET /healthz`` that only says the service is up."""
 
 from __future__ import annotations
 
@@ -7,10 +7,10 @@ from dataclasses import dataclass
 import hmac
 import logging
 import sys
-from typing import Mapping
+from typing import Annotated, Mapping
 
 from aiohttp import web
-from pydantic import ValidationError
+from pydantic import AfterValidator, BaseModel, StringConstraints, ValidationError
 
 from .recognise import ROUTES, Meta, Recogniser
 
@@ -53,40 +53,98 @@ class Settings:
         )
 
 
+class Refused(Exception):
+    """The caller's mistake: an HTTP status and what to say."""
+
+    def __init__(self, status: int, error: str, **echo: str) -> None:
+        self.status, self.body = status, {**echo, "error": error}
+
+
+def _printable(text: str) -> str:
+    if not text.isprintable():
+        raise ValueError("plain text on one line only")
+    return text
+
+
+class Food(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100),
+                    AfterValidator(_printable)]
+
+
+async def _form(request: web.Request) -> Mapping:
+    try:
+        return await request.post()
+    except (web.HTTPException, ValueError):
+        raise Refused(400, "not a readable multipart form") from None
+
+
+def _jpeg(photo: web.FileField, /, **echo: str) -> bytes:
+    with photo.file:
+        data = photo.file.read()
+    if not (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")):
+        raise Refused(415, "the photo is not a JPEG", **echo)
+    return data
+
+
 def create_app(settings: Settings) -> web.Application:
     recogniser = Recogniser(settings.route, settings.model)
     expected = f"Bearer {settings.key}".encode()
 
-    async def recognise(request: web.Request) -> web.Response:
-        clock = asyncio.get_running_loop().time
-        arrived = clock()
-        if not hmac.compare_digest(request.headers.get("Authorization", "").encode(errors="replace"), expected):
-            return web.json_response({"error": "wrong key"}, status=401)
+    # Each handler gives the answer's body and what the log line may say about the request.
+
+    async def recognise(request: web.Request, arrived: float) -> tuple[dict, str]:
+        form = await _form(request)
+        photo, meta = form.get("photo"), form.get("meta")
+        if not isinstance(photo, web.FileField) or not isinstance(meta, str):
+            raise Refused(400, "the form needs a file 'photo' and a text 'meta'")
         try:
-            form = await request.post()
-            photo, meta = form.get("photo"), form.get("meta")
-            if not isinstance(photo, web.FileField) or not isinstance(meta, str):
-                return web.json_response({"error": "the form needs a file 'photo' and a text 'meta'"}, status=400)
             asked = Meta.model_validate_json(meta)
         except ValidationError:
-            return web.json_response({"error": "'meta' does not have the agreed shape"}, status=400)
-        except (web.HTTPException, ValueError):
-            return web.json_response({"error": "not a readable multipart form"}, status=400)
-        with photo.file:
-            data = photo.file.read()
+            raise Refused(400, "'meta' does not have the agreed shape") from None
         echo = {"row": asked.row, "photo": asked.photo}
-        if not (data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")):
-            return web.json_response({**echo, "error": "the photo is not a JPEG"}, status=415)
-        answer = await recogniser(data, asked, arrived)
-        logger.info("row=%r state=%s reason=%s duration=%.1fs", asked.row, answer["state"],
-                    answer.get("reason", "-"), clock() - arrived)
-        return web.json_response({**echo, **answer})
+        answer = await recogniser.addition(_jpeg(photo, **echo), asked, arrived)
+        return {**echo, **answer}, f"row={asked.row!r}"
+
+    async def photo_only(request: web.Request) -> bytes:
+        photo = (await _form(request)).get("photo")
+        if not isinstance(photo, web.FileField):
+            raise Refused(400, "the form needs a file 'photo'")
+        return _jpeg(photo)
+
+    async def label(request: web.Request, arrived: float) -> tuple[dict, str]:
+        return await recogniser.label(await photo_only(request), arrived), "label"
+
+    async def name(request: web.Request, arrived: float) -> tuple[dict, str]:
+        return await recogniser.name(await photo_only(request), arrived), "name"
+
+    async def estimate(request: web.Request, arrived: float) -> tuple[dict, str]:
+        try:
+            food = Food.model_validate_json(await request.read())
+        except (web.HTTPException, ValueError):  # a ValidationError is a ValueError
+            raise Refused(400, "the body must be JSON with a 'name' of 1 to 100 characters on one line") from None
+        return await recogniser.estimate(food.name, arrived), "estimate"
+
+    def endpoint(handler):
+        async def handle(request: web.Request) -> web.Response:
+            clock = asyncio.get_running_loop().time
+            arrived = clock()
+            if not hmac.compare_digest(request.headers.get("Authorization", "").encode(errors="replace"), expected):
+                return web.json_response({"error": "wrong key"}, status=401)
+            try:
+                answer, about = await handler(request, arrived)
+            except Refused as refused:
+                return web.json_response(refused.body, status=refused.status)
+            logger.info("%s state=%s reason=%s duration=%.1fs", about, answer["state"],
+                        answer.get("reason", "-"), clock() - arrived)
+            return web.json_response(answer)
+        return handle
 
     async def healthz(request: web.Request) -> web.Response:
         return web.json_response({"ok": True})
 
     app = web.Application(client_max_size=MAX_REQUEST_BYTES)
-    app.add_routes([web.post("/recognise", recognise), web.get("/healthz", healthz)])
+    app.add_routes([web.post(f"/{handler.__name__}", endpoint(handler)) for handler in (recognise, label, name, estimate)])
+    app.add_routes([web.get("/healthz", healthz)])
     return app
 
 

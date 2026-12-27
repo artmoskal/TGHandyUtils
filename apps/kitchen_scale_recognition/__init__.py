@@ -1,1 +1,1 @@
-"""Names the food on a kitchen scale photo. See the README beside this package."""
+"""Names food on photos, reads nutrition tables and estimates values. See the README beside this package."""
