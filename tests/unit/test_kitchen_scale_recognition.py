@@ -307,8 +307,8 @@ async def test_a_photo_of_several_megabytes(scale):
     assert list(scale.left.iterdir()) == []
 
 
-def row(nutrient, per_100, unit="g", *, serving=None, sure=True, name="", less_than=False):
-    return {"nutrient": nutrient, "name": name, "per_100": per_100, "per_serving": serving, "unit": unit, "sure": sure,
+def row(nutrient, value, unit="g", *, sure=True, name="", less_than=False):
+    return {"nutrient": nutrient, "name": name, "value": value, "unit": unit, "sure": sure,
             "less_than": less_than}
 
 
@@ -323,7 +323,7 @@ RICE = {"known": True, "per": "g", "energy_kcal": 130, "fat": 0.3, "saturated_fa
 
 
 def label(rows=BISCUITS, **more):
-    return result(json.dumps({"readable": True, "per_100_unit": "g", "serving": None, "fiber_included": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
+    return result(json.dumps({"readable": True, "per_100_unit": "g", "serving": None, "column": "per_100", "fiber_included": False, "prepared_as": "", "rows": rows, "product": "Oat biscuits",
                               "confidence": "high", **more}))
 
 
@@ -365,9 +365,8 @@ async def test_a_label_as_printed(scale, caplog):
 
 
 async def test_a_label_with_values_per_serving_only(scale):
-    rows = [row("energy", None, "kcal", serving=90), row("fat", None, serving=3), row("sodium", None, "mg", serving=50),
-            row("iron", None, "mg", serving=1.5), row("proteins", None)]
-    serving = dict(per_100_unit=None, serving=amount(3, "cl", count=None), prepared_as="prepared")
+    rows = [row("energy", 90, "kcal"), row("fat", 3), row("sodium", 50, "mg"), row("iron", 1.5, "mg"), row("proteins", None)]
+    serving = dict(column="per_serving", per_100_unit=None, serving=amount(3, "cl", count=None), prepared_as="prepared")
     scale.plan(label(rows, **serving))
     _, said = await scale.post("/label")
     assert (said["basis"], said["as"], said["derived_from_serving"], said["confidence"]) == ("100 ml", "prepared", True, "high")
@@ -381,7 +380,7 @@ async def test_a_label_with_values_per_serving_only(scale):
     assert not any(value["sure"] for value in said["values"].values()) and said["confidence"] == "medium"
 
     # A printed column per 100 is used as it is, whatever the serving says.
-    scale.plan(label([row("fat", 11, serving=3)], **{**serving, "per_100_unit": "g"}))
+    scale.plan(label([row("fat", 11)], **{**serving, "column": "per_100", "per_100_unit": "g"}))
     _, said = await scale.post("/label")
     assert said["values"] == {"fat": {"value": 11, "sure": True}}
     assert (said["basis"], said["derived_from_serving"]) == ("100 g", False)
@@ -390,7 +389,7 @@ async def test_a_label_with_values_per_serving_only(scale):
 @pytest.mark.parametrize("what", [
     {"readable": False}, {"rows": []}, {"rows": [row("fat", None)]},
     {"per_100_unit": None}, {"per_100_unit": None, "serving": amount(30, "ml", count=4)},
-    {"rows": [row("fat", None, serving=3)]}, {"rows": [row("fat", None, serving=3)], "serving": amount(0, "g", count=4)},
+    {"column": "per_serving"}, {"column": "per_serving", "serving": amount(0, "g", count=4)},
 ])
 async def test_an_unreadable_label_has_no_values(scale, what):
     scale.plan(label(**what))
@@ -427,7 +426,7 @@ async def test_a_value_printed_as_less_than(scale):
     assert said["values"]["salt"] == {"value": 0.01, "sure": True} and said["values"]["fiber"] == {"value": 0, "sure": False}
     assert said["other"] == [{"name": "vitamin-c", "value": 2, "unit": "mg", "sure": True, "less_than": True}]
 
-    scale.plan(label([row("fat", None, serving=0.5, less_than=True)], per_100_unit=None, serving=amount(250, "ml", count=6)))
+    scale.plan(label([row("fat", 0.5, less_than=True)], column="per_serving", per_100_unit=None, serving=amount(250, "ml", count=6)))
     assert (await scale.post("/label"))[1]["values"] == {"fat": {"value": 0.2, "sure": True, "less_than": True}}
 
 
@@ -439,6 +438,7 @@ async def test_a_value_printed_as_less_than(scale):
     ([row("energy", 190, "kcal"), row("fat", 5, less_than=True), row("carbohydrates", 5), row("proteins", 5)], "low"),  # too much, even with 5
     ([row("energy", 20, "kcal", less_than=True), row("energy", 0, "kJ")], "high"),
     ([row("energy", 20, "kcal", less_than=True), row("energy", 400, "kJ")], "low"),
+    ([row("energy", 0, "kcal"), row("fat", 5, less_than=True), row("carbohydrates", 7), row("proteins", 0)], "low"),  # 28 to 73 kcal
     ([row("fat", 0), row("saturated_fat", 0.1, less_than=True)], "high"),
     ([row("fat", 0.5, less_than=True), row("saturated_fat", 1)], "low"),
     ([row("fat", 0.5, less_than=True), row("fat", 0.5)], "low"),  # read twice, differently
@@ -534,7 +534,13 @@ async def test_a_serving_is_no_unit(scale):
 
     for table, pack, one in ((printed, None, amount(250, "ml", count=4)), (None, printed, amount(250, "ml", count=4)),
                              (amount(200, "ml", False, count=2.5), printed, amount(200, "ml", False, count=2.5)),
-                             (amount(200, "ml", count=0), None, amount(200, "ml", count=None))):
+                             (amount(200, "ml", count=0), None, amount(200, "ml", count=None)),
+                             # The number of servings is printed only on the pack: kept for the same size, never for another.
+                             (amount(250, "ml", count=None), printed, amount(250, "ml", count=4)),
+                             (amount(250, "ml", count=None), {**printed, "sure": False}, amount(250, "ml", False, count=4)),
+                             (amount(250, "ml", count=None), amount(250, "ml", False, count=None), amount(250, "ml", count=None)),
+                             (amount(200, "ml", count=None), printed, amount(200, "ml", count=None)),
+                             (amount(250, "g", count=None), printed, amount(250, "g", count=None))):
         scale.plan(seen(label=label(serving=table), serving=pack, units={"count": 2, **amount(500, "ml")}))
         _, said = await scale.post("/photo")
         assert said["serving"] == said["label"]["serving"] == one and said["units"] == {"count": 2, **amount(500, "ml")}

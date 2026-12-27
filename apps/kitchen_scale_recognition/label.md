@@ -4,7 +4,7 @@ Rules:
 - Copy only numbers that are printed and that you can read. Never calculate, convert, estimate or fill in a number from what you know about the product.
 - "readable" is false when the photo is blurred, dark or cut off so that the table's main numbers cannot be read, or when no nutrition table is in the photo. Then return no rows.
 - One row per nutrient. Energy printed in both kJ and kcal is two rows. "Calories" on a pack means kcal.
-- "per_100" is the number in a column for 100 g or 100 ml, "per_serving" the number in a column for one serving. A column that is not on the pack is null in every row: do not work it out from the other one.
+- Copy one column only. "column" is "per_100" when the table has a column for 100 g or 100 ml, also when it has others too; only without one it is "per_serving". "value", "less_than" and "sure" of every row are about the number in that column, never about one beside it. When it has no number for a nutrient, "value" is null: do not work it out from another column.
 - If the table has columns for the food as sold and in another state, copy the one as sold. If it is only for another state, copy that and say which in "prepared_as", in one or two English words, such as "prepared" or "drained". Otherwise "prepared_as" is empty.
 - Ignore percentages of a daily amount.
 - "serving" is the serving that the table or the pack counts by, exactly as printed: value 30 and unit "g" for "2 biscuits (30 g)". It is null if no g or ml is printed. Its "count" is how many servings the pack holds, as printed in the table or beside it: "about 7 servings" is 7, "33 servings of 30 g" is count 33 and value 30. It is null when that number is not printed: never work it out. Its "sure" is about reading these numbers.

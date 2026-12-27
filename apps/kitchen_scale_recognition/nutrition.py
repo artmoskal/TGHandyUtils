@@ -51,8 +51,7 @@ class Serving(Amount):
 class Row(BaseModel):
     nutrient: Literal["energy", *MAIN, *LISTED, "other"]
     name: str = Field(description="only for other: the printed name in short plain English; else empty")
-    per_100: float | None = Field(ge=0, description="number in the column per 100 g or 100 ml; null if not printed")
-    per_serving: float | None = Field(ge=0, description="number in the column per serving; null if not printed")
+    value: float | None = Field(ge=0, description="number in the copied column; null if not printed there")
     unit: str = Field(description="unit printed with the number: kcal, kJ, g, mg, µg, IU")
     less_than: bool = Field(description="whether the number is printed as less than, such as <0.5")
     sure: bool
@@ -62,6 +61,7 @@ class Label(BaseModel):
     readable: bool
     per_100_unit: Unit | None = Field(description="g or ml, as printed with the 100; null if there is no such column")
     serving: Serving | None = Field(description="printed size of one serving")
+    column: Literal["per_100", "per_serving"] = Field(description="the one column that all rows are copied from")
     fiber_included: bool = Field(description="whether the printed carbohydrates include the fiber")
     prepared_as: str = Field(description="empty when the copied column is for the food as sold")
     rows: list[Row]
@@ -102,7 +102,7 @@ class Seen(BaseModel):
 
 
 def label_answer(label: Label) -> dict:
-    derived = all(row.per_100 is None for row in label.rows)
+    derived = label.column == "per_serving"
     serving = _printed(label.serving)
     one = serving or {"unit": None, "value": None, "sure": False}
     basis, size = (one["unit"], one["value"]) if derived else (label.per_100_unit, 100)
@@ -113,8 +113,7 @@ def label_answer(label: Label) -> dict:
     other: list[dict] = []
     all_clear, conflict = True, False
     for row in label.rows:
-        printed = row.per_serving if derived else row.per_100
-        if printed is None:
+        if row.value is None:
             continue
         sure = row.sure and (one["sure"] or not derived)
         below = {"less_than": True} if row.less_than else {}
@@ -122,7 +121,7 @@ def label_answer(label: Label) -> dict:
         if row.nutrient == "other" or row.nutrient in LISTED:
             name = row.name.strip()[:MAX_NAME].rstrip() if row.nutrient == "other" else row.nutrient
             if name:
-                other.append({"name": name, "value": _times(printed, factor),
+                other.append({"name": name, "value": _times(row.value, factor),
                               "unit": unit[:10], "sure": sure, **below})
             continue
         if row.nutrient == "energy":
@@ -132,7 +131,7 @@ def label_answer(label: Label) -> dict:
         if key is None or scale is None:  # a unit that cannot be right, such as fat in %
             all_clear = False
             continue
-        value = {"value": _times(printed, factor * scale), "sure": sure, **below}
+        value = {"value": _times(row.value, factor * scale), "sure": sure, **below}
         first = values.setdefault(key, value)
         if (first["value"], "less_than" in first) != (value["value"], row.less_than):  # the same nutrient read twice, differently
             values[key]["sure"], conflict = False, True
@@ -170,9 +169,12 @@ def estimate_answer(guess: Guess) -> dict:
 
 
 def photo_answer(seen: Seen) -> dict:
-    # One serving for the whole answer. The table's comes first: values per serving are computed from it.
-    serving = seen.label and seen.label.serving or seen.serving
-    label = label_answer(seen.label.model_copy(update={"serving": serving})) if seen.label else None
+    label, serving = None, _printed(seen.serving)
+    if seen.label:  # its values per serving are for the serving of the table, if that has one
+        label = label_answer(seen.label.model_copy(update={"serving": seen.label.serving or seen.serving}))
+        serving = _one_serving(_printed(seen.label.serving), serving)
+        if label["state"] == "ok":
+            label["serving"] = serving
     food = name_answer(seen.food) if seen.food else None
     if food and food["state"] == "unknown":
         food = None
@@ -182,8 +184,18 @@ def photo_answer(seen: Seen) -> dict:
     portion = seen.portion_grams if food and not seen.packed else None
     return {"state": "ok", "kinds": kinds, "barcode": barcode(seen.barcode_digits or "") if seen.barcode_seen else None,
             "barcode_seen": seen.barcode_seen, "label": label, "food": food, "net_quantity": _printed(seen.net_quantity),
-            "units": _printed(seen.units), "serving": _printed(serving),
+            "units": _printed(seen.units), "serving": serving,
             "portion_grams": {"value": round(portion), "sure": False} if portion else None}
+
+
+def _one_serving(table: dict | None, pack: dict | None) -> dict | None:
+    """The table's serving, or else the pack's. A number of servings printed only on the pack is kept if it is for the same size."""
+
+    if not table or not pack:
+        return table or pack
+    if table["count"] is None and (table["value"], table["unit"]) == (pack["value"], pack["unit"]):
+        return {**table, "count": pack["count"], "sure": table["sure"] and (pack["sure"] or pack["count"] is None)}
+    return table
 
 
 def _printed(amount: Amount | None) -> dict | None:
@@ -214,13 +226,14 @@ def barcode(printed: str) -> str | None:
 def contradictory(values: dict[str, float], less_than: Iterable[str] = ()) -> bool:
     """Whether the numbers cannot all be right. A check whose numbers are missing is left out.
 
-    A value in ``less_than`` can be anything from 0 to its number.
+    A value in ``less_than`` can be anything from 0 to its number. So each check takes the two numbers, and the slack
+    for them, that are closest to agreeing.
     """
     least = {**values, **dict.fromkeys(less_than, 0)}
     kcal, kj = values.get("energy_kcal"), values.get("energy_kj")
     least_kcal, least_kj = least.get("energy_kcal"), least.get("energy_kj")
-    if kcal is not None and kj is not None and max(
-            least_kj - kcal * KJ_PER_KCAL, least_kcal * KJ_PER_KCAL - kj) > 10 + 0.05 * kj:
+    if kcal is not None and kj is not None and (least_kj - kcal * KJ_PER_KCAL > 10 + 0.05 * least_kj
+                                                or least_kcal * KJ_PER_KCAL - kj > 10 + 0.05 * kj):
         return True
     for part, whole in (("sugars", "carbohydrates"), ("saturated_fat", "fat")):
         if part in values and whole in values and least[part] > values[whole]:
@@ -231,8 +244,12 @@ def contradictory(values: dict[str, float], less_than: Iterable[str] = ()) -> bo
         return False
     expected, least_expected = (4 * of["proteins"] + 4 * of["carbohydrates"] + 9 * of["fat"] for of in (values, least))
     fiber = values.get("fiber", 0)  # counted inside the carbohydrates (USA) or beside them (EU), with less energy
-    slack = 20 + 0.15 * max(kcal, expected)  # labels round
-    return least_expected - 4 * fiber - slack > kcal or least_kcal > expected + 2 * fiber + slack
+
+    def slack(kcal: float, expected: float) -> float:  # labels round
+        return 20 + 0.15 * max(kcal, expected)
+
+    return (least_expected - 4 * fiber - slack(kcal, least_expected) > kcal
+            or least_kcal > expected + 2 * fiber + slack(least_kcal, expected))
 
 
 def _times(value: float, factor: float) -> float:
