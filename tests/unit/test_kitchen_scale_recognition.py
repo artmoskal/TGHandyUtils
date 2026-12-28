@@ -637,7 +637,10 @@ async def test_words_without_a_photo(scale):
         "serving": None, "portion_grams": {"value": 100, "sure": False}, "conflict": False})
     call, = scale.calls()
     assert call["photos"] == [] and "There is no photo this time" in call["said"] and told in call["said"]
-    scale.plan(more_seen())
+    scale.plan(more_seen(food=named("Rice with egg"), ingredients=[ingredient("Rice", 100), ingredient("Egg", 50)]))
+    _, said = await scale.post("/photo", photos=[], words="rice and an egg", ingredients="1")
+    assert [(one["name"], one["seen"]) for one in said["ingredients"]] == [("Rice", False), ("Egg", False)]
+    scale.plan(more_seen(barcode_digits="4006381333931", other_barcodes=["96385074"]))
     assert await scale.post("/photo", photos=[], words="hello") == (200, {"state": "unreadable"})
 
 
@@ -649,8 +652,9 @@ async def test_photos_of_two_things(scale):
     one, two = "4006381333931", "96385074"
     for printed, others, code, conflict in ((one, [], one, False), (one, [two], None, True), (None, [two, one], None, True),
                                             (one, ["4 006381 333931", "40063813", "?"], one, False),
+                                            (None, [one], one, False), ("4006381333932", ["?", one, one], one, False),
                                             ("036000291452", ["0036000291452"], "036000291452", False)):  # UPC-A and the same as EAN-13
-        scale.plan(more_seen(barcode_seen=True, barcode_digits=printed, other_barcodes=others))
+        scale.plan(more_seen(barcode_seen=printed is not None, barcode_digits=printed, other_barcodes=others))
         _, said = await scale.post("/photo", photos=[PHOTO, OTHER_PHOTO])
         assert (said["barcode"], said["conflict"]) == (code, conflict)
         assert "ingredients" not in said

@@ -217,13 +217,18 @@ def photo_answer(seen: Seen) -> dict:
 def more_answer(seen: SeenMore, *, from_words: bool, ingredients: bool) -> dict:
     """The answer of ``photo_answer`` with ``conflict`` and, if asked for, the ingredients of a food without a pack."""
 
-    if from_words:  # without a photo nothing was printed
-        seen = seen.model_copy(update={"barcode_seen": False, "other_barcodes": [], "label": None, "packed": False,
-                                       "net_quantity": None, "units": None, "serving": None})
+    codes = []
+    if from_words:  # without a photo nothing was printed or seen
+        seen = seen.model_copy(update={
+            "barcode_seen": False, "label": None, "packed": False, "net_quantity": None, "units": None, "serving": None,
+            "ingredients": [row.model_copy(update={"seen": False}) for row in seen.ingredients]})
+    else:
+        codes = [code for printed in [seen.barcode_digits, *seen.other_barcodes] if (code := barcode(printed or ""))]
+        if codes:  # the first right one, also when another photo's digits could not be read
+            seen = seen.model_copy(update={"barcode_seen": True, "barcode_digits": codes[0]})
     answer = photo_answer(seen)
     if answer["state"] != "ok":
         return answer
-    codes = {barcode(printed or "") for printed in [seen.barcode_digits, *seen.other_barcodes]} - {None}
     two = len({code.zfill(13) for code in codes}) > 1  # a UPC-A is an EAN-13 without its first 0
     answer["conflict"] = seen.conflict or two
     if two:
