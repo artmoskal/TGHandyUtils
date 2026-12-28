@@ -138,6 +138,16 @@ About 165 MiB of each peak is file cache, mostly Claude's own program file, whic
 With a limit of 384 MiB both versions answered the largest photos, also three at once. With 320 MiB the new one still did; the old one was killed with three.
 Measured with this image, a limit of 512 MiB, `/tmp` in memory, the real Claude Code 2.1.358 and a stand-in for Anthropic's API. Not measured in a real pod.
 
+Several photos in one request, measured the same way with `3f9b78a` on 28 Dec 2026. Here the file cache of Claude's program was already there and is not counted, so these are not comparable with the table above:
+
+| Request to `/photo` | Highest use in MiB |
+|---|---|
+| One photo of 0.7 MB, 2,000 pixels wide; four of them | 129; 146 |
+| Four photos of 4 MB, 12 or 24 megapixels | 287 to 291 |
+| Two such requests at once; three | 297 to 308; 319 to 322 |
+
+All were answered with a limit of 512 MiB and of 384 MiB.
+
 | Environment | Meaning |
 |---|---|
 | `KITCHEN_SCALE_KEY` | The caller's key. Without it the service does not start |
