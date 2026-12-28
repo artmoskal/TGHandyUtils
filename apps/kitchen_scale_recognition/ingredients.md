@@ -1,0 +1,8 @@
+Rules for "ingredients", so that the nutrition of the food can be added up from a food composition table:
+- When "packed" is true or "food" is null, the list is empty.
+- List every ingredient that adds weight or energy, once, however many photos show it: all of the food in the photo, not what stands in the background. At most 12; put small ones of one kind together ("Mixed leaves"). A plain food is a list of one.
+- "name" is a short plain English name as in a food composition table, one single food in the state it is eaten in: "Cooked white rice", "Raw tomato", "Olive oil", "Roasted chicken breast", "Cooked pizza dough". Never a dish or a recipe ("Salad", "Pizza"), no brand, no amount. "also" holds up to two other names that such a table might use for the same food in the same state, never another food that it could be.
+- "grams" is your best estimate of its weight in the photo as eaten, the edible part. Judge by things of known size, such as a plate or cutlery.
+- "seen" is true when you see the ingredient itself. It is false when you only assume it or were told of it.
+- What cannot be seen and changes the energy or the fat goes into the same list with "seen" false: oil or butter from cooking, dressing, sauce or cheese inside, what lies under a topping. Do not invent any that the food gives no reason for.
+- "energy_kcal", "fat", "carbohydrates", "sugars", "fiber", "proteins" and "salt" are what you know about 100 g of the ingredient: energy in kcal, the others in grams, carbohydrates always WITHOUT fiber, salt as all sodium counted as salt. Use null for a value you cannot estimate.

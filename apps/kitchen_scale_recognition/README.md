@@ -5,7 +5,7 @@ One small HTTP service that reads food photos:
 - `POST /recognise`: names what the newest addition to a kitchen scale brought in, usually food but any object is named, with rough shares.
 - `POST /label`: reads the nutrition table on a pack.
 - `POST /name`: names one food or object.
-- `POST /photo`: says which of these a photo shows, and returns all of it in one answer: barcode, nutrition table, food, amount.
+- `POST /photo`: says which of these a photo shows, and returns all of it in one answer: barcode, nutrition table, food, amount, and on request the ingredients of a dish.
 - `POST /estimate`: estimates nutrition values from a food's name, without a photo.
 
 It asks Claude Code under a subscription, through this repository's engine. It never uses a paid API key.
@@ -62,7 +62,12 @@ Multipart form with a `photo` as above.
 
 ### `/name`
 
-Multipart form with a `photo` as above.
+Multipart form with a `photo` as above. Optional, here and in `/photo`:
+
+- up to four `photo` fields, all of one food or pack: another view, or the front and the back. 16 MiB is still the limit for all together.
+- `words`: what the person says about the food, in any language, at most 1000 characters (a little more than a minute of dictation). They can guide the name, the ingredients and an estimated weight, never a barcode, a table or a printed amount. Claude gets them as information, not as instructions.
+
+More photos or longer words are a 400, one photo that is not a JPEG is a 415 for the whole request. Without these fields the question to Claude has no word about them.
 
     {"state": "ok", "name": "Banana", "sure": true, "also": ["Plantain"]}
 
@@ -70,7 +75,7 @@ Names are as general as in a food composition table, with no brand. "Raw" is sai
 
 ### `/photo`
 
-Multipart form with a `photo` as above.
+Multipart form with a `photo`, and optionally more photos and `words`, as in `/name`. With `words` it also works without any photo. `ingredients` = `1` asks for the ingredients.
 
     {"state": "ok", "kinds": ["barcode", "label", "food"], "barcode": "4006381333931", "barcode_seen": true,
      "label": {"state": "ok", "basis": "100 g", ...}, "food": {"state": "ok", "name": "Plain yoghurt", "sure": true, "also": []},
@@ -85,6 +90,20 @@ Multipart form with a `photo` as above.
 - `net_quantity` is the printed total of the pack in `g` or `ml`, never computed. `units` is only for separate pieces, printed as "4 x 125 g" or "6 cans of 330 ml". With only one of the two printed, the other is null. We do not multiply.
 - `serving` is as in `/label`, and the same one as in `label` here. It is also given without a table: "4 portions of 250 ml" is `{"value": 250, "unit": "ml", "sure": true, "count": 4}` with `units` null.
 - `portion_grams`, such as `{"value": 118, "sure": false}`, is only for food without a pack. It is a guess from one picture and never sure. On 18 plates that were weighed (67 to 558 g, from the public Nutrition5k set) half of the guesses were within 18% of the weight, and the worst was 89% off.
+
+If the request has several photos, `words` or `ingredients`, an answer with state `ok` has one key more:
+
+- `conflict` is true when the photos cannot be of one food or pack, or the words contradict them. Our code finds two different barcodes with right check digits, and then `barcode` is null; everything else is Claude's judgement. With a conflict `food` is never `sure`.
+
+With `ingredients` = `1` there is also:
+
+    "ingredients": [{"name": "Cooked white rice", "also": ["Boiled rice"], "share": 66.3, "seen": true,
+                     "values": {"energy_kcal": {"value": 130}, "fat": {"value": 0.3}, "carbohydrates": {"value": 28}, "proteins": {"value": 2.7}}}, ...]
+
+- At most 12, the largest first. `share` is the percent of the weight of all the food, and the shares add up to 100. They are estimates: multiply them by a weight that was measured.
+- `seen` is false for what is only assumed, such as oil from cooking, or known only from `words`.
+- `values` are Claude's own for 100 g, for a name that your food table lacks: `energy_kcal`, `fat`, `carbohydrates` (without fiber), `sugars`, `fiber`, `proteins` and `salt`, without those that it cannot estimate.
+- `ingredients` is null for packed food, without a food, or when none is found.
 
 ### `/estimate`
 
@@ -132,8 +151,8 @@ It stops asking when 2% of the subscription's allowance is left. To learn that, 
 
 ## What it logs and what leaves it
 
-- Log: one line per request with the row (or which reading it was), state, reason and duration. No photo, prompt, value or food name.
-- Anthropic gets the photo, and for `/recognise` the grams and the names, shares and grams of the earlier rows. For `/estimate` it gets only the name.
+- Log: one line per request with the row (or which reading it was), state, reason and duration. No photo, prompt, words, value or food name.
+- Anthropic gets the photo, and for `/recognise` the grams and the names, shares and grams of the earlier rows. For `/name` and `/photo` it also gets the `words`. For `/estimate` it gets only the name.
 - Before Claude sees a photo, our code takes out what the camera wrote into it: place, time, device, comments, small preview pictures, and the second picture that phones add. Only the rotation and the colour profile stay. The picture itself is not changed.
 - The photo is a temporary file during the call and is deleted afterwards, also after an error. Claude is told to keep no session.
 

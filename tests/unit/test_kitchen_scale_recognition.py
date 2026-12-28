@@ -110,12 +110,14 @@ async def scale(tmp_path, monkeypatch):
             calls = [json.loads(line) for line in (folder / "calls.jsonl").read_text().splitlines()]
             return [call for call in calls if call["kind"] == kind]
 
-        async def post(self, path, body=None, key="right", photo=PHOTO):
+        async def post(self, path, body=None, key="right", photo=PHOTO, photos=None, **fields):
             """One of the readings without ``meta``; ``body`` is sent instead of a photo."""
             form = body
             if body is None:
-                form = aiohttp.FormData({"note": "no file"})
-                if photo is not None:
+                form = aiohttp.FormData({"note": "no file", **fields})
+                for photo in [photo] if photos is None else photos:
+                    if photo is None:
+                        continue
                     form.add_field("photo", photo, filename="x.jpg", content_type="image/jpeg")
             async with client.post(path, data=form, headers={"Authorization": f"Bearer {key}"}) as said:
                 return said.status, await said.json()
@@ -243,7 +245,7 @@ async def test_a_photo_that_waits_is_not_read_into_memory(scale):
     scale.plan(named("Banana"), sleep=0.5)
     recogniser, clock = recognise.Recogniser("claude-p", "sonnet"), asyncio.get_running_loop().time
     first, second = io.BytesIO(PHOTO), io.BytesIO(PHOTO)
-    running = [asyncio.create_task(recogniser.name(photo, clock())) for photo in (first, second)]
+    running = [asyncio.create_task(recogniser.name([photo], "", clock())) for photo in (first, second)]
     while not first.tell():
         await asyncio.sleep(0.01)
     assert second.tell() == 0
@@ -337,6 +339,11 @@ def seen(**what):
     return result(json.dumps({"barcode_seen": bool(what.get("barcode_digits")), "barcode_digits": None, "label": None, "food": None,
                               "packed": True, "net_quantity": None, "units": None, "serving": None, "portion_grams": None,
                               **what}))
+
+
+def more_seen(**what):
+    """The same for several photos, or when the ingredients are asked for."""
+    return seen(**{"other_barcodes": [], "conflict": False, "ingredients": [], **what})
 
 
 NAME_JSON = json.dumps({"name": "Cooked white rice"})
@@ -579,6 +586,106 @@ async def test_only_digits_with_a_right_check_digit(scale, printed, digits):
     scale.plan(seen(barcode_seen=True, barcode_digits=printed))
     _, said = await scale.post("/photo")
     assert (said["kinds"], said["barcode"], said["barcode_seen"]) == (["barcode"], digits, True)
+
+
+OTHER_PHOTO = PHOTO.replace(b"not a real", b"another   ")
+
+
+@pytest.mark.parametrize("path, good", [("/name", named("Banana")), ("/photo", seen(food=named("Banana")))])
+async def test_several_photos_and_words_of_one_food(scale, caplog, path, good):
+    with_place = PHOTO.replace(JFIF, JFIF + exif(PLACE))
+    said = "домашній, \"no dressing\"\n{more} }"
+    scale.plan(good)
+    with caplog.at_level(logging.INFO, logger="kitchen_scale_recognition"):
+        plain, blank = await scale.post(path), await scale.post(path, words=" \n ")
+        scale.plan(good if path == "/name" else more_seen(food=named("Banana")))
+        with_words = await scale.post(path, words=f" {said} ")
+        both = await scale.post(path, photos=[with_place, OTHER_PHOTO, PHOTO, PHOTO], words=said)
+    assert plain == blank and with_words == both and plain[1]["state"] == "ok"
+    assert both[1] == {**plain[1], **({"conflict": False} if path == "/photo" else {})}
+
+    plain, blank, with_words, both = scale.calls()
+    assert plain["said"] == blank["said"]  # who sends none of it asks as before
+    for new in ("What the person who eats", "There is no photo", "photos all show ONE", "{more}", "ingredients", "other_barcodes", "conflict"):
+        assert new not in plain["said"]
+    for call in (with_words, both):
+        assert f"\n{json.dumps(said, ensure_ascii=False)}\n" in call["said"]
+    assert "photos all show" not in with_words["said"] and "The 4 photos all show ONE food" in both["said"]
+    assert both["photos"] == [photo.hex() for photo in (PHOTO, OTHER_PHOTO, PHOTO, PHOTO)]  # in order, without metadata
+    assert "домашній" not in caplog.text and list(scale.left.iterdir()) == []
+
+
+async def test_wrong_photos_words_or_ingredients(scale):
+    scale.plan(named("Banana"))
+    for path in ("/name", "/photo"):
+        for wrong in ({"photos": []}, {"photos": [PHOTO] * 5}, {"words": "x" * 1001}):
+            status, said = await scale.post(path, **wrong)
+            assert status == 400 and "x" * 20 not in said["error"]
+        for photos in ([PHOTO, PHOTO[:-2]], [PHOTO, b"\xff\xd8\xff" + b"no blocks" + b"\xff\xd9"]):  # one bad photo is enough
+            assert await scale.post(path, photos=photos) == (415, {"error": "the photo is not a JPEG"})
+    assert (await scale.post("/photo", ingredients="yes"))[0] == (await scale.post("/name", photos=[], words="eggs"))[0] == 400
+    assert scale.calls() == []
+
+
+async def test_words_without_a_photo(scale):
+    told = "два варених яйця"
+    scale.plan(more_seen(food=named("Boiled eggs"), portion_grams=100, packed=True, barcode_digits="96385074", label=label(),
+                         net_quantity=amount(1, "kg"), serving=amount(1, "g", count=None)))  # Claude cannot have read these anywhere
+    assert await scale.post("/photo", photos=[], words=told) == (200, {
+        "state": "ok", "kinds": ["food"], "barcode": None, "barcode_seen": False, "label": None,
+        "food": {"state": "ok", "name": "Boiled eggs", "sure": True, "also": []}, "net_quantity": None, "units": None,
+        "serving": None, "portion_grams": {"value": 100, "sure": False}, "conflict": False})
+    call, = scale.calls()
+    assert call["photos"] == [] and "There is no photo this time" in call["said"] and told in call["said"]
+    scale.plan(more_seen())
+    assert await scale.post("/photo", photos=[], words="hello") == (200, {"state": "unreadable"})
+
+
+async def test_photos_of_two_things(scale):
+    scale.plan(more_seen(food=named("Banana"), conflict=True))
+    _, said = await scale.post("/photo", photos=[PHOTO, OTHER_PHOTO])
+    assert said["conflict"] is True and said["food"]["sure"] is False
+
+    one, two = "4006381333931", "96385074"
+    for printed, others, code, conflict in ((one, [], one, False), (one, [two], None, True), (None, [two, one], None, True),
+                                            (one, ["4 006381 333931", "40063813", "?"], one, False),
+                                            ("036000291452", ["0036000291452"], "036000291452", False)):  # UPC-A and the same as EAN-13
+        scale.plan(more_seen(barcode_seen=True, barcode_digits=printed, other_barcodes=others))
+        _, said = await scale.post("/photo", photos=[PHOTO, OTHER_PHOTO])
+        assert (said["barcode"], said["conflict"]) == (code, conflict)
+        assert "ingredients" not in said
+
+
+def ingredient(name, grams, *also, seen=True):
+    return {"name": name, "also": also, "grams": grams, "seen": seen, "energy_kcal": 130, "fat": 0.3, "carbohydrates": 28,
+            "sugars": None, "fiber": 0.4, "proteins": 2.7, "salt": 0.01}
+
+
+async def test_the_ingredients_of_a_dish(scale):
+    dish = [ingredient("Olive oil", 1.5, seen=False), ingredient(" Cooked white rice ", 200, "cooked white rice", "Boiled rice"),
+            ingredient("Raw tomato", 100), ingredient("", 50), ingredient("Salt", 0), ingredient("Parsley", 0.1)]
+    scale.plan(more_seen(food=named("Rice with tomato"), packed=False, portion_grams=300, ingredients=dish))
+    _, said = await scale.post("/photo", ingredients="1")
+    values = {"energy_kcal": {"value": 130}, "fat": {"value": 0.3}, "carbohydrates": {"value": 28}, "fiber": {"value": 0.4},
+              "proteins": {"value": 2.7}, "salt": {"value": 0.01}}
+    assert said["ingredients"] == [
+        {"name": "Cooked white rice", "also": ["Boiled rice"], "share": 66.3, "seen": True, "values": values},
+        {"name": "Raw tomato", "also": [], "share": 33.2, "seen": True, "values": values},
+        {"name": "Olive oil", "also": [], "share": 0.5, "seen": False, "values": values}]
+    assert 'Rules for "ingredients"' in scale.calls()[-1]["said"]
+
+    scale.plan(more_seen(food=named("Rice"), packed=False, ingredients=[ingredient(f"Food {n}", n) for n in range(1, 15)]))
+    _, said = await scale.post("/photo", ingredients="1")
+    assert len(said["ingredients"]) == 12 and round(sum(one["share"] for one in said["ingredients"]), 1) == 100
+
+    for what in ({"food": named("Rice")}, {"food": None, "barcode_digits": "96385074", "packed": False},
+                 {"food": named("Rice"), "packed": False, "ingredients": []}):  # a pack; no food; nothing listed
+        what = {"ingredients": dish, **what}
+        scale.plan(more_seen(**{key: value for key, value in what.items() if value is not None}))
+        _, said = await scale.post("/photo", ingredients="1")
+        assert said["state"] == "ok" and said["ingredients"] is None
+    scale.plan(more_seen(ingredients=dish))
+    assert await scale.post("/photo", ingredients="1") == (200, {"state": "unreadable"})
 
 
 async def test_a_photo_that_shows_nothing_of_use(scale):

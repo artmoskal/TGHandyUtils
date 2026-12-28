@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 MAX_NAME = 40
 MAX_FOOD_NAME = 100  # of a food or pack; /estimate takes a name as long as this back
 MAX_OTHER = 40
+MAX_INGREDIENTS = 12
 KJ_PER_KCAL = 4.184
 SODIUM_PER_SALT = 1 / 2.5
 
@@ -101,6 +102,28 @@ class Seen(BaseModel):
     portion_grams: float | None = Field(ge=0)
 
 
+class Ingredient(BaseModel):
+    name: str
+    also: list[str] = Field(description="up to two other names for the same food")
+    grams: float = Field(ge=0)
+    seen: bool
+    energy_kcal: float | None = Field(ge=0, description="per 100 g, as the rest below")
+    fat: float | None = Field(ge=0)
+    carbohydrates: float | None = Field(ge=0, description="without fiber")
+    sugars: float | None = Field(ge=0)
+    fiber: float | None = Field(ge=0)
+    proteins: float | None = Field(ge=0)
+    salt: float | None = Field(ge=0)
+
+
+class SeenMore(Seen):
+    """For a request with several photos, with words, or for the ingredients."""
+
+    other_barcodes: list[str] = Field(description="every printed digit of any further product barcode that differs from barcode_digits")
+    conflict: bool = Field(description="whether the photos cannot be of one food or pack, or the words contradict them")
+    ingredients: list[Ingredient] = Field(description="empty when no rules for it are given")
+
+
 def label_answer(label: Label) -> dict:
     derived = label.column == "per_serving"
     serving = _printed(label.serving)
@@ -150,11 +173,14 @@ def label_answer(label: Label) -> dict:
 
 
 def name_answer(named: Named) -> dict:
-    name, *also = (text.strip()[:MAX_FOOD_NAME].rstrip() for text in [named.name, *named.also])
-    if not name:
-        return {"state": "unknown"}
+    name, also = _names(named)
+    return {"state": "ok", "name": name, "sure": named.sure, "also": also} if name else {"state": "unknown"}
+
+
+def _names(food: Named | Ingredient) -> tuple[str, list[str]]:
+    name, *also = (text.strip()[:MAX_FOOD_NAME].rstrip() for text in [food.name, *food.also])
     others = {text.lower(): text for text in also if text and text.lower() != name.lower()}
-    return {"state": "ok", "name": name, "sure": named.sure, "also": list(others.values())[:2]}
+    return name, list(others.values())[:2]
 
 
 def estimate_answer(guess: Guess) -> dict:
@@ -186,6 +212,45 @@ def photo_answer(seen: Seen) -> dict:
             "barcode_seen": seen.barcode_seen, "label": label, "food": food, "net_quantity": _printed(seen.net_quantity),
             "units": _printed(seen.units), "serving": serving,
             "portion_grams": {"value": round(portion), "sure": False} if portion else None}
+
+
+def more_answer(seen: SeenMore, *, from_words: bool, ingredients: bool) -> dict:
+    """The answer of ``photo_answer`` with ``conflict`` and, if asked for, the ingredients of a food without a pack."""
+
+    if from_words:  # without a photo nothing was printed
+        seen = seen.model_copy(update={"barcode_seen": False, "other_barcodes": [], "label": None, "packed": False,
+                                       "net_quantity": None, "units": None, "serving": None})
+    answer = photo_answer(seen)
+    if answer["state"] != "ok":
+        return answer
+    codes = {barcode(printed or "") for printed in [seen.barcode_digits, *seen.other_barcodes]} - {None}
+    two = len({code.zfill(13) for code in codes}) > 1  # a UPC-A is an EAN-13 without its first 0
+    answer["conflict"] = seen.conflict or two
+    if two:
+        answer["barcode"] = None
+    if answer["conflict"] and answer["food"]:
+        answer["food"]["sure"] = False
+    if ingredients:
+        answer["ingredients"] = _shares(seen.ingredients) or None if answer["food"] and not seen.packed else None
+    return answer
+
+
+def _shares(ingredients: list[Ingredient]) -> list[dict]:
+    """The largest first, with shares of the weight that add up to 100. Claude's grams are too rough to pass on."""
+
+    rows = sorted((row for row in ingredients if row.name.strip() and row.grams), key=lambda row: -row.grams)[:MAX_INGREDIENTS]
+    total = sum(row.grams for row in rows)
+    shares = [round(row.grams * 100 / total, 1) for row in rows]
+    if shares:
+        shares[0] = round(100 - sum(shares[1:]), 1)
+    answer = []
+    for row, share in zip(rows, shares):
+        if share:
+            name, also = _names(row)
+            values = row.model_dump(exclude={"name", "also", "grams", "seen"}, exclude_none=True)
+            answer.append({"name": name, "also": also, "share": share, "seen": row.seen,
+                           "values": {key: {"value": value} for key, value in values.items()}})
+    return answer
 
 
 def _one_serving(table: dict | None, pack: dict | None) -> dict | None:

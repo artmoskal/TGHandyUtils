@@ -19,6 +19,8 @@ from .recognise import ROUTES, Meta, Recogniser
 
 logger = logging.getLogger("kitchen_scale_recognition")
 
+MAX_PHOTOS = 4  # of one food, for /name and /photo
+MAX_WORDS = 1000
 MAX_REQUEST_BYTES = 16 * 1024 * 1024  # aiohttp's own limit of 1 MiB is less than many photos
 NOT_A_JPEG = "the photo is not a JPEG"
 OTHER_WAYS_TO_PAY = {
@@ -132,11 +134,27 @@ def create_app(settings: Settings) -> web.Application:
     async def label(request: web.Request, arrived: float) -> tuple[dict, str]:
         return await _read(recogniser.label(await photo_only(request), arrived)), "label"
 
+    async def one_food(request: web.Request, words_alone: bool = False) -> tuple[list[IO[bytes]], str, Mapping]:
+        """The photos and words of /name and /photo, and the form for what else is in it."""
+
+        form = await _form(request)
+        photos, words = form.getall("photo", []), form.get("words", "")
+        if not isinstance(words, str) or len(words := words.strip()) > MAX_WORDS:
+            raise Refused(400, f"'words' must be text of at most {MAX_WORDS} characters")
+        fewest = 0 if words_alone and words else 1
+        if not fewest <= len(photos) <= MAX_PHOTOS or not all(isinstance(photo, web.FileField) for photo in photos):
+            raise Refused(400, f"the form needs 1 to {MAX_PHOTOS} files 'photo'" + (", or 'words'" if words_alone else ""))
+        return [_jpeg(photo) for photo in photos], words, form
+
     async def name(request: web.Request, arrived: float) -> tuple[dict, str]:
-        return await _read(recogniser.name(await photo_only(request), arrived)), "name"
+        photos, words, _ = await one_food(request)
+        return await _read(recogniser.name(photos, words, arrived)), "name"
 
     async def photo(request: web.Request, arrived: float) -> tuple[dict, str]:
-        return await _read(recogniser.photo(await photo_only(request), arrived)), "photo"
+        photos, words, form = await one_food(request, words_alone=True)
+        if (ingredients := form.get("ingredients")) not in (None, "1"):
+            raise Refused(400, "'ingredients' can only be 1")
+        return await _read(recogniser.photo(photos, words, bool(ingredients), arrived)), "photo"
 
     async def estimate(request: web.Request, arrived: float) -> tuple[dict, str]:
         try:
